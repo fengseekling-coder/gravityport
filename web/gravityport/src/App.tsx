@@ -5,9 +5,9 @@ import ColumnControl from "./ColumnControl"
 import ImageViewer from "./ImageViewer"
 import { PINTEREST_CHROME_IDLE, PinterestPinDetail, PinterestView, openExternalPinterestLink, type PinterestChrome, type PinterestViewHandle } from "./PinterestView"
 import { pinterestFormat, pinterestText } from "./pinterest-strings"
-import type { PinterestStatus } from "./pinterest-api"
+import type { PinterestPin, PinterestStatus } from "./pinterest-api"
 import { translate, type Language } from "./i18n"
-import { buildContextMenu, buildGroupMenu, buildLearningLibraryMenu, type MenuContext, type MenuEntry } from "./context-menus"
+import { buildContextMenu, buildGroupMenu, buildLearningLibraryMenu, buildPinterestPinMenu, type MenuContext, type MenuEntry } from "./context-menus"
 import { createStack, renameStack, dissolveStack, removeAssetsFromStack, addAssetsToStack, reorderStack, assignStackToGroup, trashStack, restoreAssets, permanentlyDeleteAssets, emptyTrash, listStackMemberIds, listStackMemberPaths, dropAssetsOnCard } from "./library-actions"
 import { planStackDropUndo, runStackDropUndo } from "./stack-drop-undo"
 import { describeError, importFailureTail, messageForErrorCode, errorMessage } from "./error-messages"
@@ -320,7 +320,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   // The context menu carries its target with it: stack menus act on the
   // right-clicked stack without touching the selection, so the handlers read
   // the menu state instead of guessing from the focused asset.
-  const [menu, setMenu] = useState<{ x: number; y: number; entries: MenuEntry[]; target: MenuContext["target"] | "group" | "learning-library"; selectionCount: number; stackId: string; stackName: string; stackCount: number; groupName?: string; learningLibrary?: { id: string; name: string } } | null>(null)
+  const [menu, setMenu] = useState<{ x: number; y: number; entries: MenuEntry[]; target: MenuContext["target"] | "group" | "learning-library" | "pinterest-pin"; selectionCount: number; stackId: string; stackName: string; stackCount: number; groupName?: string; learningLibrary?: { id: string; name: string }; pin?: PinterestPin } | null>(null)
   // The menu clamps into the window by its real rendered size, not a row
   // estimate: the effect measures after mount and corrects before paint.
   const menuRef = useRef<HTMLDivElement>(null)
@@ -4054,6 +4054,24 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     setMenu({ x, y, entries, target: "group", selectionCount: 0, stackId: "", stackName: "", stackCount: 0, groupName: name })
   }
 
+  // Pinterest Pin（卡片或查看器里）的右键菜单：只打开和复制链接，不存内容。
+  const openPinterestPinMenu = (pin: PinterestPin, x: number, y: number, inViewer: boolean) => {
+    menuRequestRef.current += 1
+    const entries = translateMenuEntries(buildPinterestPinMenu({ inViewer, hasLink: Boolean(pin.link) }), 0)
+    setMenu({ x, y, entries, target: "pinterest-pin", selectionCount: 0, stackId: "", stackName: "", stackCount: 0, pin })
+  }
+  const runPinterestPinMenuAction = (pin: PinterestPin, id: string) => {
+    const open = (url: string) => {
+      void openExternalPinterestLink(url).then(ok => { if (!ok) notify("无法打开链接") })
+    }
+    if (id === "pinterest-open-viewer") pinterestViewRef.current?.openPin(pin.id)
+    else if (id === "pinterest-open-pin") open(pin.pin_url)
+    else if (id === "pinterest-open-link" && pin.link) open(pin.link)
+    else if (id === "pinterest-copy-pin-link") {
+      writeText(pin.pin_url).then(() => notify("已复制 Pin 链接")).catch(() => notify("无法复制链接"))
+    }
+  }
+
   // 任务 459：侧栏学习库行的右键菜单（重命名 / 删除）。
   const openLearningLibraryMenu = (id: string, name: string, x: number, y: number) => {
     menuRequestRef.current += 1
@@ -4289,6 +4307,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     if (!target) return
     if (target.target === "group") { if (target.groupName) runGroupMenuAction(target.groupName, id); return }
     if (target.target === "learning-library") { if (target.learningLibrary) runLearningLibraryMenuAction(target.learningLibrary, id); return }
+    if (target.target === "pinterest-pin") { if (target.pin) runPinterestPinMenuAction(target.pin, id); return }
     const ids = [...batchIds]
     // Asset menu
     if (id === "open-viewer") setPreview(true)
@@ -5082,6 +5101,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
             onSelectPin={() => setDetail(true)}
             onChrome={setPinterestChrome}
             onOpenSettings={() => { setSettingTab("连接"); setSettingsRevealCard("pinterest"); setSettings(true) }}
+            onPinContextMenu={openPinterestPinMenu}
           />
         ) : (
           <>

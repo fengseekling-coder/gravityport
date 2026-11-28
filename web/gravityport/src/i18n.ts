@@ -72,6 +72,8 @@ const english: Record<string, string> = {
   // ── 素材详情（区域四）──
   "素材详情": "Asset details", "关闭素材详情": "Close asset details",
   "在查看器中打开": "Open in viewer", "在素材库中显示": "Show in library",
+  "在 Pinterest 打开": "Open in Pinterest", "打开来源网页": "Open source page", "复制 Pin 链接": "Copy Pin link",
+  "已复制 Pin 链接": "Pin link copied", "无法复制链接": "Couldn’t copy link", "无法打开链接": "Couldn’t open link",
   "收藏素材": "Favorite asset",
   "格式": "Format", "尺寸": "Dimensions", "宽高比": "Aspect ratio", "大小": "Size",
   "时长": "Duration",

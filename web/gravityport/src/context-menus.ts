@@ -354,3 +354,25 @@ export function buildLearningLibraryMenu(): MenuEntry[] {
     [{ kind: "item", id: "learning-library-delete", label: "删除学习库", icon: "trash", danger: true }],
   ])
 }
+
+export type PinterestPinMenuContext = {
+  /** Right-clicked inside the big-image viewer: 在查看器中打开 is moot there. */
+  inViewer: boolean
+  /** The Pin links to a source page (pin.link). */
+  hasLink: boolean
+}
+
+/** Right-click menu for a Pinterest Pin card or the Pin open in the viewer.
+ * Pinterest content is browse-only (decided 2026-10-14 / 11-17): the API terms
+ * forbid storing anything fetched through it, so the menu only opens and links
+ * — no copy-image, save, or add-to-library entries. */
+export function buildPinterestPinMenu(ctx: PinterestPinMenuContext): MenuEntry[] {
+  return buildSectionedMenu([
+    [
+      ...(ctx.inViewer ? [] : [{ kind: "item" as const, id: "pinterest-open-viewer", label: "在查看器中打开", icon: "external" }]),
+      { kind: "item" as const, id: "pinterest-open-pin", label: "在 Pinterest 打开", icon: "external" },
+      ...(ctx.hasLink ? [{ kind: "item" as const, id: "pinterest-open-link", label: "打开来源网页", icon: "external" }] : []),
+    ],
+    [{ kind: "item" as const, id: "pinterest-copy-pin-link", label: "复制 Pin 链接", icon: "link" }],
+  ])
+}

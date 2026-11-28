@@ -4,10 +4,12 @@
  * PinterestView is the only component the app needs to mount; the exported
  * PinterestGuide / PinterestBoardGrid / PinterestPinGrid / PinterestPinDetail
  * are stateless presentational pieces kept separate so unit tests can render
- * them without network access. No library operations live here: no context
- * menu, nothing draggable, and no Pinterest content ever reaches the asset
- * library or localStorage. A Pin can be selected (outline, shown in the
- * gallery's right column by App) and opened in the shared ImageViewer.
+ * them without network access. No library operations live here: nothing
+ * draggable, and no Pinterest content ever reaches the asset library or
+ * localStorage. A Pin can be selected (outline, shown in the gallery's right
+ * column by App) and opened in the shared ImageViewer. Right-clicking a Pin
+ * (card or viewer) hands it to App's context menu, which only opens and links
+ * (buildPinterestPinMenu): Pinterest's API terms forbid storing its content.
  */
 
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type ReactNode } from "react";
@@ -187,6 +189,8 @@ export type PinterestPinGridProps = {
   onSelectPin?: (pin: PinterestPin) => void;
   /** Double-click: open the Pin in the shared viewer. */
   onOpenPin: (pin: PinterestPin) => void;
+  /** Right-click: App's Pin context menu at the pointer. */
+  onPinContextMenu?: (pin: PinterestPin, x: number, y: number) => void;
   onRetry: () => void;
 };
 
@@ -205,12 +209,14 @@ function PinterestPinCard({
   selected,
   onSelectPin,
   onOpenPin,
+  onContextMenu,
 }: {
   pin: PinterestPin;
   language: Language;
   selected: boolean;
   onSelectPin?: (pin: PinterestPin) => void;
   onOpenPin: (pin: PinterestPin) => void;
+  onContextMenu?: (pin: PinterestPin, x: number, y: number) => void;
 }) {
   const t = (text: string) => pinterestText(text, language);
   const src = pinCardImage(pin);
@@ -230,6 +236,10 @@ function PinterestPinCard({
         (onSelectPin ?? onOpenPin)(pin);
       }}
       onDoubleClick={() => onOpenPin(pin)}
+      onContextMenu={onContextMenu ? (event) => {
+        event.preventDefault();
+        onContextMenu(pin, event.clientX, event.clientY);
+      } : undefined}
       draggable={false}
     >
       {src ? (
@@ -252,6 +262,7 @@ export function PinterestPinGrid({
   selectedPinId = null,
   onSelectPin,
   onOpenPin,
+  onPinContextMenu,
   onRetry,
 }: PinterestPinGridProps) {
   const t = (text: string) => pinterestText(text, language);
@@ -289,6 +300,7 @@ export function PinterestPinGrid({
                 selected={pin.id === selectedPinId}
                 onSelectPin={onSelectPin}
                 onOpenPin={onOpenPin}
+                onContextMenu={onPinContextMenu}
               />
             ))}
           </div>
@@ -449,6 +461,8 @@ export type PinterestViewHandle = {
   /** Viewer → board, board → board list. */
   back: () => void;
   openViewer: () => void;
+  /** The Pin context menu's 在查看器中打开: open this Pin of the current board. */
+  openPin: (pinId: string) => void;
 };
 
 export type PinterestViewProps = {
@@ -464,6 +478,9 @@ export type PinterestViewProps = {
   onChrome?: (chrome: PinterestChrome) => void;
   onOpenSettings?: () => void;
   onBoardCountChange?: (count: number, complete: boolean) => void;
+  /** Right-click on a Pin card (inViewer false) or in the viewer (true). The
+   * card's Pin is selected first, like a gallery card's right-click. */
+  onPinContextMenu?: (pin: PinterestPin, x: number, y: number, inViewer: boolean) => void;
 };
 
 const EMPTY_BOARDS_STATE: PinterestPagerState<PinterestBoard> = {
@@ -480,7 +497,7 @@ const EMPTY_PINS_STATE: PinterestPagerState<PinterestPin> = {
 };
 
 export const PinterestView = forwardRef<PinterestViewHandle, PinterestViewProps>(function PinterestView(
-  { language, columns, fullscreen = false, onToggleFullscreen, suspended = false, onSelectPin, onChrome, onOpenSettings, onBoardCountChange },
+  { language, columns, fullscreen = false, onToggleFullscreen, suspended = false, onSelectPin, onChrome, onOpenSettings, onBoardCountChange, onPinContextMenu },
   handleRef
 ) {
   const [statusPhase, setStatusPhase] = useState<"loading" | "ready" | "error">("loading");
@@ -641,8 +658,12 @@ export const PinterestView = forwardRef<PinterestViewHandle, PinterestViewProps>
       openViewer: () => {
         if (selectedPin) openViewerFor(selectedPin);
       },
+      openPin: (pinId: string) => {
+        const pin = pins.find((entry) => entry.id === pinId);
+        if (pin) openViewerFor(pin);
+      },
     }),
-    [viewing, closeBoard, selectedPin, openViewerFor]
+    [viewing, closeBoard, selectedPin, openViewerFor, pins]
   );
 
   // Report the top bar / right column state to App before paint so keyboard
@@ -749,6 +770,10 @@ export const PinterestView = forwardRef<PinterestViewHandle, PinterestViewProps>
             onSelectPin?.();
           }}
           onOpenPin={openViewerFor}
+          onPinContextMenu={onPinContextMenu ? (pin, x, y) => {
+            setSelectedPinId(pin.id);
+            onPinContextMenu(pin, x, y, false);
+          } : undefined}
           onRetry={retryList}
         />
         {pinsState.loading && pinsState.items.length > 0 ? (
@@ -782,7 +807,7 @@ export const PinterestView = forwardRef<PinterestViewHandle, PinterestViewProps>
 
   // The viewer replaces the Pin grid (as it does the gallery); the grid's
   // scroll position is restored on the way back. Pinterest content is
-  // read-only: no drag, no context menu.
+  // read-only: no drag; the context menu only opens and links.
   if (board && viewing && selectedPin) {
     const src = selectedPin.image?.url || selectedPin.thumbnail?.url || selectedPin.video_cover_url;
     return (
@@ -796,7 +821,7 @@ export const PinterestView = forwardRef<PinterestViewHandle, PinterestViewProps>
         fullscreen={fullscreen}
         onNavigate={navigateViewer}
         onToggleFullscreen={() => onToggleFullscreen?.()}
-        onContextMenu={() => {}}
+        onContextMenu={(x, y) => onPinContextMenu?.(selectedPin, x, y, true)}
         onOpenLocation={() => {}}
         message=""
         openLocationLabel=""
