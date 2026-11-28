@@ -139,6 +139,12 @@
   font-size: var(--type-body-size);
 }
 
+/* 步骤末尾的「查看图文安装教程」：随说明文字的灰色加下划线（`.web-capture-note a`），
+   和上面的步骤隔开一档。 */
+.web-capture-note .web-capture-guide {
+  margin: var(--space-2) 0 0;
+}
+
 /* 待重试、空间提示和错误提示收成一组，组内 8px，和卡片其他区块之间 12px。 */
 .web-capture-messages {
   display: flex;

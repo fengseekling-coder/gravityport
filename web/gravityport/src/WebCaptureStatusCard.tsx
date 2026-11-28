@@ -17,6 +17,7 @@ import {
 import { translate, type Language } from "./i18n.js"
 import { bundledExtensionVersion } from "./bundled-extension-version.js"
 import { desktopAPI, writeTextToClipboard } from "./desktop.js"
+import { handleExternalLinkClick } from "./external-link.js"
 import "./web-capture-status.css"
 
 // The extension posts a queue status about once a minute (a chrome.alarms
@@ -26,6 +27,15 @@ export const EXTENSION_ACTIVE_WINDOW_MS = 5 * 60 * 1000
 
 const LAST_ERROR_MAX_CHARS = 120
 const RETRIED_RESET_MS = 4000
+
+/** The website's illustrated install guide (2026-11-28) in the card's language.
+ * The website only explains how to load the extension; it offers no package,
+ * so the card links the guide and never a download. */
+export function extensionGuideUrl(language: Language): string {
+  return language === "en"
+    ? "https://gravityport.azhuilab.com/en/guide/"
+    : "https://gravityport.azhuilab.com/guide/"
+}
 
 /** Latest instant the extension demonstrably talked to this server. */
 export function extensionLastActiveAt(bridge: MosaWebCaptureStatus | null): number | null {
@@ -163,6 +173,15 @@ export function WebCaptureStatusCardView({
       <p>{t("然后在扩展设置里打开「自动收录」。")}</p>
     </div>
   )
+  // 11-28：安装、换装两组步骤的末尾各一行，链到官网图文教程（配图、Edge、常见问题）。
+  const guideUrl = extensionGuideUrl(language)
+  const guideLink = (
+    <p className="web-capture-guide">
+      <a href={guideUrl} target="_blank" rel="noreferrer" onClick={(event) => handleExternalLinkClick(event, guideUrl)}>
+        {t("查看图文安装教程")}
+      </a>
+    </p>
+  )
   const loading = status === undefined
   const extensionVersion = status?.lastExtensionVersion || ""
   const versionGap = extensionVersion && bundledVersion
@@ -283,6 +302,7 @@ export function WebCaptureStatusCardView({
         <div className="web-capture-note">
           <p className="web-capture-lead">{t("安装浏览器扩展（装一次，以后跟随 App 自动更新）：")}</p>
           {installationSteps}
+          {guideLink}
         </div>
       ) : null}
       {migrate ? (
@@ -290,6 +310,7 @@ export function WebCaptureStatusCardView({
           <p className="web-capture-lead">{t("按以下步骤重新加载一次扩展，之后将跟随 App 自动更新：")}</p>
           {installationSteps}
           <p className="web-capture-tip">{t("不要先移除旧扩展，直接加载这个文件夹就行，等待入库的图片会保留。换好后，旧的扩展文件夹可以删掉。")}</p>
+          {guideLink}
         </div>
       ) : null}
       {messages.length > 0 ? <div className="web-capture-messages">{messages}</div> : null}

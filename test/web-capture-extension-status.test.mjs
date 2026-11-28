@@ -624,11 +624,34 @@ test("the last failed capture is a sentence with the raw reason in brackets", ()
   assert.match(en, /The latest capture couldn’t be collected \(image exceeds 64MB limit\)/);
 });
 
-test("the install notes offer no website download: the extension ships with the App only", () => {
+test("the install notes link the website's illustrated guide and offer no download", () => {
   const managed = { available: true, path: "/private/test/chrome", version: "0.15.46", installId: "abc", extensionManaged: false };
+  const guideLine = (url, text) => new RegExp(
+    `<p class="web-capture-guide"><a href="${url.replace(/[.\/]/g, "\\$&")}" target="_blank" rel="noreferrer">${text}</a></p></div>`
+  );
+  assert.equal(card.extensionGuideUrl("zh"), "https://gravityport.azhuilab.com/guide/");
+  assert.equal(card.extensionGuideUrl("en"), "https://gravityport.azhuilab.com/en/guide/");
+
+  // First install: the guide is the last line under the three steps.
   const zh = renderCard({ status: bridgeStatus({ managedExtension: managed }) });
   assert.match(zh, /加载已解压的扩展程序/);
-  assert.doesNotMatch(zh, /其他安装方式|前往官网|gravityport\.azhuilab\.com/);
+  assert.match(zh, guideLine("https://gravityport.azhuilab.com/guide/", "查看图文安装教程"));
+  assert.doesNotMatch(zh, /其他安装方式|前往官网|#download|downloads\//);
   const en = renderCard({ language: "en", status: bridgeStatus({ managedExtension: managed }) });
-  assert.doesNotMatch(en, /Other ways to install|Download from website/);
+  assert.match(en, guideLine("https://gravityport.azhuilab.com/en/guide/", "See the illustrated install guide"));
+  assert.doesNotMatch(en, /Other ways to install|Download from website|#download/);
+
+  // Switching from an older unpacked copy: the guide follows the keep-queued tip.
+  const migrate = renderCard({ active: true, status: bridgeStatus({
+    lastExtensionId: "hjcildpmialbefmcdpdooenlojecjpli", lastExtensionVersion: "0.15.45", managedExtension: managed,
+  }) });
+  assert.match(migrate, /旧的扩展文件夹可以删掉。<\/p><p class="web-capture-guide">/);
+  assert.equal(migrate.split("查看图文安装教程").length - 1, 1);
+
+  // Nothing to install from here: no guide line.
+  const followsApp = renderCard({ active: true, status: bridgeStatus({
+    lastExtensionVersion: "0.15.46", managedExtension: { ...managed, extensionManaged: true },
+  }) });
+  assert.doesNotMatch(followsApp, /web-capture-guide|gravityport\.azhuilab\.com/);
+  assert.doesNotMatch(renderCard({ active: false }), /web-capture-guide/);
 });
