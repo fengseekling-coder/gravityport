@@ -151,7 +151,8 @@ before(async () => {
   assert.equal(typeof card.WebCaptureStatusCardView, "function");
   assert.equal(typeof card.isExtensionRecentlyActive, "function");
   assert.equal(typeof card.compareExtensionVersions, "function");
-  assert.equal(card.DOWNLOAD_PAGE_URL, "https://gravityport.azhuilab.com/#download");
+  // The extension ships with the App only (2026-11-28): the card links no website download.
+  assert.equal(card.DOWNLOAD_PAGE_URL, undefined);
   // Outside the bundler there is no injected version.
   assert.equal(bundledVersionModule.bundledExtensionVersion(), "");
 });
@@ -227,13 +228,14 @@ test("loading state shows 正在加载… and neither verdict", () => {
   assert.doesNotMatch(html, /未连接/);
 });
 
-test("not connected shows the verdict, the install guidance, and the download link", () => {
+test("not connected without the App's own extension asks to reinstall GravityPort, with no website link", () => {
   const html = renderCard({ active: false });
   assert.match(html, /未连接/);
-  assert.match(html, /前往官网安装浏览器扩展/);
-  assert.match(html, /「自动收录」/);
-  assert.match(html, new RegExp(String.raw`href="${card.DOWNLOAD_PAGE_URL.replace(/[/.#]/g, "\\$&")}"`));
+  assert.match(html, /<p class="settings-card-desc">未找到 GravityPort 自带的浏览器扩展，请重新安装 GravityPort。<\/p>/);
+  assert.doesNotMatch(html, /gravityport\.azhuilab\.com|前往官网/);
   assert.doesNotMatch(html, /v0\.15\.36/);
+  const en = renderCard({ language: "en", active: false });
+  assert.match(en, /GravityPort’s built-in browser extension was not found\. Reinstall GravityPort\./);
 });
 
 test("managed folder when disconnected shows one-time loading instructions", () => {
@@ -278,14 +280,25 @@ test("connected shows the verdict and the version row", () => {
   assert.doesNotMatch(html, /有新版扩展/);
 });
 
-test("a version older than the bundled one offers the download link", () => {
+test("an older extension the App cannot replace asks to reinstall GravityPort, with no website link", () => {
   const html = renderCard({
     active: true,
     bundledVersion: "0.15.37",
     status: bridgeStatus({ lastExtensionVersion: "0.15.36" }),
   });
-  assert.match(html, /有新版扩展/);
-  assert.match(html, new RegExp(String.raw`href="${card.DOWNLOAD_PAGE_URL.replace(/[/.#]/g, "\\$&")}"`));
+  assert.match(html, /有新版扩展，请重新安装 GravityPort 后按提示重新加载扩展。/);
+  assert.doesNotMatch(html, /<a [^>]*web-capture-update|gravityport\.azhuilab\.com/);
+  // A store-installed extension updates itself through the store: no hint.
+  const store = renderCard({
+    active: true,
+    bundledVersion: "0.15.47",
+    status: bridgeStatus({
+      lastExtensionId: "bhjibabaiccjjfcdbimeeaoaikhcfncc",
+      lastExtensionVersion: "0.15.45",
+      managedExtension: { available: true, path: "/private/test/chrome", version: "0.15.47", installId: "abc", extensionManaged: false },
+    }),
+  });
+  assert.doesNotMatch(store, /有新版扩展/);
 });
 
 test("equal or newer extension versions, a missing bundled version, or a missing report never hint", () => {
@@ -536,8 +549,8 @@ test("the head row carries the name, the state and 刷新 only; the update link 
   assert.match(head, /浏览器扩展/);
   assert.match(head, /已连接 · v0\.15\.36/);
   assert.match(head, /刷新/);
-  assert.doesNotMatch(head, /有新版扩展/, "the update link no longer wraps inside the title row");
-  assert.match(html, /<p class="settings-card-desc"><a class="web-capture-update-link"[^>]*>有新版扩展<\/a><\/p>/);
+  assert.doesNotMatch(head, /有新版扩展/, "the update hint no longer wraps inside the title row");
+  assert.match(html, /<p class="settings-card-desc web-capture-update-note">有新版扩展，请重新安装 GravityPort 后按提示重新加载扩展。<\/p>/);
   // The card and its buttons use the shared settings-card pieces.
   assert.match(html, /<section class="settings-section settings-card web-capture-status-card"/);
   assert.match(html, /class="settings-action-btn web-capture-refresh"/);
@@ -611,12 +624,11 @@ test("the last failed capture is a sentence with the raw reason in brackets", ()
   assert.match(en, /The latest capture couldn’t be collected \(image exceeds 64MB limit\)/);
 });
 
-test("the install notes end with one lead-in and the download link, not the same phrase twice", () => {
+test("the install notes offer no website download: the extension ships with the App only", () => {
   const managed = { available: true, path: "/private/test/chrome", version: "0.15.46", installId: "abc", extensionManaged: false };
   const zh = renderCard({ status: bridgeStatus({ managedExtension: managed }) });
-  // Full-width colon, then the link directly: no space in Chinese.
-  assert.match(zh, /<small>其他安装方式：<a [^>]*>前往官网下载<\/a><\/small>/);
-  assert.doesNotMatch(zh, /也可以去官网下载/);
+  assert.match(zh, /加载已解压的扩展程序/);
+  assert.doesNotMatch(zh, /其他安装方式|前往官网|gravityport\.azhuilab\.com/);
   const en = renderCard({ language: "en", status: bridgeStatus({ managedExtension: managed }) });
-  assert.match(en, /<small>Other ways to install: <a [^>]*>Download from website<\/a><\/small>/);
+  assert.doesNotMatch(en, /Other ways to install|Download from website/);
 });

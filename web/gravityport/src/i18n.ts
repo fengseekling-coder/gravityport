@@ -456,8 +456,8 @@ const english: Record<string, string> = {
   "浏览器扩展": "Browser extension",
   "已连接": "Connected",
   "未知": "Unknown",
-  "有新版扩展": "A newer extension is available",
-  "前往官网安装浏览器扩展，并在扩展设置中开启「自动收录」。": "Install the browser extension from the GravityPort website, then turn on auto-capture in its settings.",
+  "有新版扩展，请重新安装 GravityPort 后按提示重新加载扩展。": "A newer extension is available. Reinstall GravityPort, then reload the extension as prompted.",
+  "未找到 GravityPort 自带的浏览器扩展，请重新安装 GravityPort。": "GravityPort’s built-in browser extension was not found. Reinstall GravityPort.",
   "1 个素材等待重试": "1 asset waiting to retry",
   "{count} 个素材等待重试": "{count} assets waiting to retry",
   "已请求重试": "Retry requested",
@@ -476,7 +476,6 @@ const english: Record<string, string> = {
   // 句式对齐 Mac 那句。
   "3. 点「加载已解压的扩展程序」，选这个文件夹。（Windows：在选择窗口上方的地址栏粘贴位置，按回车。）": "3. Select Load unpacked and choose this folder. (Windows: paste the location into the address bar at the top of the window and press Enter.)",
   "然后在扩展设置里打开「自动收录」。": "Then turn on auto-capture in the extension settings.",
-  "其他安装方式：": "Other ways to install: ",
   "按以下步骤重新加载一次扩展，之后将跟随 App 自动更新：": "Reload the extension once using the steps below. After that, it updates automatically with the app:",
   "不要先移除旧扩展，直接加载这个文件夹就行，等待入库的图片会保留。换好后，旧的扩展文件夹可以删掉。": "Don’t remove the old extension first. Load this folder directly to preserve queued captures. After switching, you may delete the old extension folder.",
   "（跟随 App 自动更新）": " (automatically updated with the app)",

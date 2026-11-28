@@ -16,7 +16,6 @@ import {
 } from "./mosa-api.js"
 import { translate, type Language } from "./i18n.js"
 import { bundledExtensionVersion } from "./bundled-extension-version.js"
-import { handleExternalLinkClick } from "./external-link.js"
 import { desktopAPI, writeTextToClipboard } from "./desktop.js"
 import "./web-capture-status.css"
 
@@ -24,7 +23,6 @@ import "./web-capture-status.css"
 // minute beat, plus one right after each capture), so five minutes of silence
 // means it is really gone while one delayed alarm beat does not.
 export const EXTENSION_ACTIVE_WINDOW_MS = 5 * 60 * 1000
-export const DOWNLOAD_PAGE_URL = "https://gravityport.azhuilab.com/#download"
 
 const LAST_ERROR_MAX_CHARS = 120
 const RETRIED_RESET_MS = 4000
@@ -170,7 +168,10 @@ export function WebCaptureStatusCardView({
   const versionGap = extensionVersion && bundledVersion
     ? compareExtensionVersions(extensionVersion, bundledVersion)
     : null
-  const outdated = active && !extensionManaged && !migrate && versionGap !== null && versionGap < 0
+  // The extension ships with the App only (2026-11-28). An older extension that
+  // is not the App's own copy, while the App has no copy to offer, can only be
+  // fixed by reinstalling GravityPort; a store-installed one updates itself.
+  const outdated = active && !available && versionGap !== null && versionGap < 0
   const pending = status?.queue.pending ?? 0
   const lastError = status?.lastError ? status.lastError.slice(0, LAST_ERROR_MAX_CHARS) : ""
   const stateLabel = loading
@@ -272,30 +273,16 @@ export function WebCaptureStatusCardView({
           </div>
         </div>
         {outdated ? (
-          <p className="settings-card-desc">
-            <a
-              className="web-capture-update-link"
-              href={DOWNLOAD_PAGE_URL}
-              target="_blank"
-              rel="noreferrer"
-              onClick={(event) => handleExternalLinkClick(event, DOWNLOAD_PAGE_URL)}
-            >
-              {t("有新版扩展")}
-            </a>
-          </p>
+          <p className="settings-card-desc web-capture-update-note">{t("有新版扩展，请重新安装 GravityPort 后按提示重新加载扩展。")}</p>
         ) : null}
         {!loading && !active && !available ? (
-          <p className="settings-card-desc">
-            {t("前往官网安装浏览器扩展，并在扩展设置中开启「自动收录」。")}{" "}
-            <a href={DOWNLOAD_PAGE_URL} target="_blank" rel="noreferrer" onClick={(event) => handleExternalLinkClick(event, DOWNLOAD_PAGE_URL)}>{t("前往官网下载")}</a>
-          </p>
+          <p className="settings-card-desc">{t("未找到 GravityPort 自带的浏览器扩展，请重新安装 GravityPort。")}</p>
         ) : null}
       </div>
       {!loading && !active && available ? (
         <div className="web-capture-note">
           <p className="web-capture-lead">{t("安装浏览器扩展（装一次，以后跟随 App 自动更新）：")}</p>
           {installationSteps}
-          <small>{t("其他安装方式：")}<a href={DOWNLOAD_PAGE_URL} target="_blank" rel="noreferrer" onClick={(event) => handleExternalLinkClick(event, DOWNLOAD_PAGE_URL)}>{t("前往官网下载")}</a></small>
         </div>
       ) : null}
       {migrate ? (

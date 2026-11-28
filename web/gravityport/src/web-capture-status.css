@@ -31,13 +31,10 @@
   opacity: 1;
 }
 
-/* 有新版扩展：卡头下一行。说明行里的链接默认随说明文字的灰色，这一个要被看见，
-   用正文色加下划线；不用强调色（浅色主题下强调色不排小字）。 */
-.web-capture-update-link,
-.app .settings-card-desc a.web-capture-update-link {
+/* 有新版扩展：卡头下一行。说明文字默认是灰色，这一句要被看见，用正文色；
+   不用强调色（浅色主题下强调色不排小字）。 */
+.app .settings-card-desc.web-capture-update-note {
   color: var(--ui-text);
-  font-size: var(--type-body-size);
-  text-decoration: underline;
 }
 
 /* 「（跟随 App 自动更新）」接在状态和版本号后面，放不下时折到下一行。全角括号左半边
