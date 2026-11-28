@@ -206,6 +206,47 @@ export function analysisCostMultiple(
   }
 }
 
+// 预设服务测试连接拉到、单价表里没有的模型（11-28）：对话大脑和出图两行按名字
+// 认出能对话 / 能出图的追加在单价表后面，标「单价未知」，新的在前；学习两行
+// 不追加——学习按单价表估价，单价未知的模型在报价时就被拦下，列出来也跑不了。
+// 向量、语音、实时、审核、搜索、视频这类模型名一律不列。
+const NOT_CHAT_MODEL = /(embed|image|imagen|nano-banana|audio|realtime|transcri|tts|speech|search|moderation|instruct|live|translate|omni|robotics|aqa|computer-use|veo|sora|dall-e|whisper|babbage|davinci)/i
+const TESTED_MODEL_PATTERNS: Record<string, { chat: RegExp; image: RegExp | null }> = {
+  claude: { chat: /^claude-/i, image: null },
+  openai: { chat: /^(gpt-|chatgpt-|o\d)/i, image: /^gpt-image-/i },
+  gemini: { chat: /^gemini-/i, image: /^(gemini-.*image|.*nano-banana)/i },
+}
+// 带日期的快照（gpt-x-2026-03-01、claude-x-20260301）在同名别名也在清单里时不重复列。
+const DATED_SNAPSHOT = /^(.+?)-(?:\d{4}-\d{2}-\d{2}|\d{8})$/
+
+function modelVersionKey(id: string): number[] {
+  const match = /\d+(?:[.-]\d+)*/.exec(id)
+  return match ? match[0].split(/[.-]/).map(Number).filter((n) => n < 10000) : []
+}
+
+/** 测试清单里可以追加到某个用途下拉的模型 id，新版本在前（同版本按名字）。 */
+export function testedModelsForRole(family: string, role: ModelRole, ids: readonly string[]): string[] {
+  if (role !== "brain" && role !== "image") return []
+  const patterns = TESTED_MODEL_PATTERNS[family]
+  if (!patterns) return []
+  const all = new Set(ids.filter(Boolean))
+  const picked = [...all].filter((id) => {
+    const snapshot = DATED_SNAPSHOT.exec(id)
+    if (snapshot && all.has(snapshot[1])) return false
+    if (role === "image") return Boolean(patterns.image?.test(id)) && !/(embed|imagen)/i.test(id)
+    return patterns.chat.test(id) && !NOT_CHAT_MODEL.test(id)
+  })
+  return picked.sort((left, right) => {
+    const a = modelVersionKey(left)
+    const b = modelVersionKey(right)
+    for (let index = 0; index < Math.max(a.length, b.length); index += 1) {
+      const diff = (b[index] ?? -1) - (a[index] ?? -1)
+      if (diff) return diff
+    }
+    return left.localeCompare(right)
+  })
+}
+
 export function modelGroups(
   state: AiState,
   role: ModelRole,
@@ -264,14 +305,16 @@ export function modelGroups(
         options.push(hint ? { value: entry.id, label: entry.label, hint } : { value: entry.id, label: entry.label })
       }
 
-      // 预设服务只列单价表里的模型；自定义服务追加测试清单里不在表里的 id。
-      // 在表里、但属于别的用途或别家的 id（如出图模型出现在逐张分析里）不列。
-      if (isCustomService(service)) {
-        for (const id of service.lastTest?.models ?? []) {
-          if (!id || seen.has(id) || allCatalogIds.has(id)) continue
-          seen.add(id)
-          options.push({ value: id, label: id, hint: tr("单价未知") })
-        }
+      // 自定义服务追加测试清单里不在表里的 id；预设服务在对话大脑和出图两行
+      // 追加测试清单里认得出用途的模型（testedModelsForRole）。在表里、但属于
+      // 别的用途或别家的 id（如出图模型出现在逐张分析里）不列。
+      const extra = isCustomService(service)
+        ? service.lastTest?.models ?? []
+        : testedModelsForRole(family, role, service.lastTest?.models ?? [])
+      for (const id of extra) {
+        if (!id || seen.has(id) || allCatalogIds.has(id)) continue
+        seen.add(id)
+        options.push({ value: id, label: id, hint: tr("单价未知") })
       }
     }
 

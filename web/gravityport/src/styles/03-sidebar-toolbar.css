@@ -327,6 +327,9 @@
 }.app .toolbar-select-menu {
   position: fixed;
   z-index: 60;
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: var(--space-1);
   border-radius: var(--radius-control);
   background: var(--ui-raised);

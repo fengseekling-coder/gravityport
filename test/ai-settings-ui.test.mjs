@@ -24,6 +24,7 @@ let priceWithoutMonth;
 let formatMonthUsd;
 let testPurposeFor;
 let rowNoteFor;
+let testedModelsForRole;
 let slotChoiceFor;
 
 before(async () => {
@@ -49,6 +50,7 @@ before(async () => {
     testPurposeFor,
     rowNoteFor,
     slotChoiceFor,
+    testedModelsForRole,
   } = mod);
   after(async () => {
     await rm(compileRoot, { recursive: true, force: true });
@@ -190,7 +192,10 @@ describe("ai-settings-model: modelGroups", () => {
     assert.equal(groups[0].serviceId, "openai");
     assert.equal(groups[0].heading, "OpenAI · 暂不支持学习");
     assert.deepEqual(groups[0].options, [
-      { value: "gpt-5-nano", label: "GPT-5 nano", hint: "默认" },
+      { value: "gpt-6-luna", label: "GPT-6 Luna", hint: "默认" },
+      { value: "gpt-6.1-terra", label: "GPT-6.1 Terra", hint: "单价 10 倍" },
+      { value: "gpt-6.2-sol", label: "GPT-6.2 Sol", hint: "单价 20 倍" },
+      { value: "gpt-5-nano", label: "GPT-5 nano" },
     ]);
   });
 
@@ -268,7 +273,10 @@ describe("ai-settings-model: modelGroups", () => {
 
     const openaiCustom = analysisGroups.find((group) => group.serviceId === "custom-openai");
     assert.deepEqual(openaiCustom.options, [
-      { value: "gpt-5-nano", label: "GPT-5 nano", hint: "默认" },
+      { value: "gpt-6-luna", label: "GPT-6 Luna", hint: "默认" },
+      { value: "gpt-6.1-terra", label: "GPT-6.1 Terra", hint: "单价 10 倍" },
+      { value: "gpt-6.2-sol", label: "GPT-6.2 Sol", hint: "单价 20 倍" },
+      { value: "gpt-5-nano", label: "GPT-5 nano" },
       { value: "flow-model-a", label: "flow-model-a", hint: "单价未知" },
       { value: "flow-model-b", label: "flow-model-b", hint: "单价未知" },
     ]);
@@ -524,5 +532,60 @@ describe("ai-settings-model: slotChoiceFor", () => {
       slot: "image",
       patch: { serviceId: "openai", model: "gpt-image-2" },
     });
+  });
+});
+
+describe("ai-settings-model: tested models beyond the price table (11-28)", () => {
+  const OPENAI_LIST = [
+    "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna", "gpt-5.6-sol", "gpt-5.6-sol-2026-10-01",
+    "gpt-5.4-mini", "o3", "gpt-4o", "gpt-4o-2024-08-06", "gpt-image-2", "gpt-image-3", "dall-e-3",
+    "text-embedding-3-large", "gpt-4o-realtime-preview", "gpt-4o-mini-tts", "gpt-4o-transcribe",
+    "omni-moderation-latest", "gpt-3.5-turbo-instruct", "whisper-1", "sora-2",
+  ];
+  const GEMINI_LIST = [
+    "gemini-4-carbon", "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.1-pro-preview",
+    "gemini-3.8-live", "gemini-3.5-transcribe", "gemini-embedding-001", "gemini-3.1-flash-image",
+    "gemini-3.2-flash-image", "gemini-nano-banana-2.1", "imagen-4.0-generate-001", "veo-3.1-generate", "gemini-omni-1.2-flash",
+  ];
+
+  it("keeps chat models for 对话大脑, newest first, without dated duplicates or non-chat models", () => {
+    assert.deepEqual(testedModelsForRole("openai", "brain", OPENAI_LIST), [
+      "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna", "gpt-5.6-sol", "gpt-5.4-mini", "gpt-4o", "o3",
+    ]);
+    assert.deepEqual(testedModelsForRole("gemini", "brain", GEMINI_LIST), [
+      "gemini-4-carbon", "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.1-pro-preview",
+    ]);
+    assert.deepEqual(testedModelsForRole("claude", "brain", ["claude-opus-4-8", "claude-sonnet-5", "claude-sonnet-5-20260101", "claude-haiku-5-5"]),
+      ["claude-haiku-5-5", "claude-sonnet-5", "claude-opus-4-8"]);
+  });
+
+  it("keeps only generateable image models for 出图", () => {
+    assert.deepEqual(testedModelsForRole("openai", "image", OPENAI_LIST), ["gpt-image-3", "gpt-image-2"]);
+    assert.deepEqual(testedModelsForRole("gemini", "image", GEMINI_LIST), [
+      "gemini-3.2-flash-image", "gemini-3.1-flash-image", "gemini-nano-banana-2.1",
+    ]);
+    assert.deepEqual(testedModelsForRole("claude", "image", ["claude-haiku-5-5"]), []);
+  });
+
+  it("adds nothing to the learning rows: learning is priced from the table", () => {
+    assert.deepEqual(testedModelsForRole("openai", "analysis", OPENAI_LIST), []);
+    assert.deepEqual(testedModelsForRole("openai", "summary", OPENAI_LIST), []);
+  });
+
+  it("preset groups append tested models after the table in 对话大脑 and 出图, marked 单价未知", () => {
+    const state = makeState({
+      servicePatches: {
+        openai: { hasKey: true, last4: "x9Lm", lastTest: { ok: true, code: "ok", at: "2026-11-28T00:00:00Z", models: OPENAI_LIST } },
+      },
+    });
+    const brain = modelGroups(state, "brain").find((group) => group.serviceId === "openai");
+    const brainIds = brain.options.map((option) => option.value);
+    assert.deepEqual(brainIds.slice(0, 5), ["gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-5-mini"]);
+    assert.deepEqual(brainIds.slice(5), ["gpt-5.6-sol", "gpt-5.4-mini", "gpt-4o", "o3"]);
+    assert.ok(brain.options.slice(5).every((option) => option.hint === "单价未知" && option.label === option.value));
+    const image = modelGroups(state, "image").find((group) => group.serviceId === "openai");
+    assert.deepEqual(image.options.map((option) => option.value).filter((id) => !AI_MODELS.some((model) => model.id === id)), ["gpt-image-3"]);
+    const analysis = modelGroups(state, "analysis").find((group) => group.serviceId === "openai");
+    assert.ok(analysis.options.every((option) => AI_MODELS.some((model) => model.id === option.value)));
   });
 });

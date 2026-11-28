@@ -30,7 +30,7 @@ async function makeTempDir(t, prefix) {
 
 // 两模型清单的假响应；status/body 可覆盖。
 function fakeModelListResponse(status = 200, body) {
-  return new Response(body ?? JSON.stringify({ data: [{ id: "gpt-5-nano" }, { id: "extra-model" }] }), {
+  return new Response(body ?? JSON.stringify({ data: [{ id: "gpt-6-luna" }, { id: "extra-model" }] }), {
     status,
     headers: { "content-type": "application/json" },
   });
@@ -107,23 +107,23 @@ test("可信时存、测、改设置、删的整条路走通；返回值里搜�
   assert.equal(openai.last4, "5678");
   assert.equal(openai.keyUrl, "https://platform.openai.com/api-keys");
   assert.deepEqual(state1.slots, {
-    analysis: { serviceId: "openai", model: "gpt-5-nano", summaryModel: "gpt-5-mini", effort: "", summaryEffort: "" },
-    brain: { serviceId: "openai", model: "gpt-5-mini" },
+    analysis: { serviceId: "openai", model: "gpt-6-luna", summaryModel: "gpt-6.2-sol", effort: "", summaryEffort: "" },
+    brain: { serviceId: "openai", model: "gpt-6.2-sol" },
     image: { serviceId: "openai", model: "gpt-image-2" },
   });
 
   // 2. 测试连接（假 fetch 回两条模型）→ 连接正常；逐张分析选的模型在清单里，
-  //    大脑的 gpt-5-mini 不在 → missingModel 提醒。
+  //    汇总和大脑的 gpt-6.2-sol 不在 → missingModel 提醒。
   const tested = await call("ai-test-connection", "openai", "text");
   assert.equal(tested.ok, true);
   assert.equal(tested.code, "ok");
   assert.equal(tested.message, "连接正常 · 可用 2 个模型");
   assert.equal(tested.modelCount, 2);
-  assert.equal(tested.missingModel, "GPT-5 mini");
+  assert.equal(tested.missingModel, "GPT-6.2 Sol");
   assert.equal(deps.fetchCalls.length, 1);
   assert.equal(deps.fetchCalls[0].url, "https://api.openai.com/v1/models");
   const state2 = await call("ai-get-state");
-  assert.deepEqual(state2.services.find((service) => service.id === "openai").lastTest.models, ["gpt-5-nano", "extra-model"]);
+  assert.deepEqual(state2.services.find((service) => service.id === "openai").lastTest.models, ["gpt-6-luna", "extra-model"]);
 
   // 3. 改设置：大脑换用测试清单里的模型；出图换模型。
   const updated = await call("ai-update-settings", { slots: { brain: { serviceId: "openai", model: "extra-model" } } });
@@ -308,16 +308,16 @@ test("ai-get-state 的单价行：分析和汇总两行单价 + 本月合计，�
   assert.equal(state.priceLines.analysis.length, 3);
   assert.deepEqual(state.priceLines.analysis[0], {
     template: "单价 输入 {input} · 输出 {output}（每百万 token）",
-    params: { input: "$0.05", output: "$0.40" },
+    params: { input: "$0.10", output: "$0.50" },
   });
   assert.deepEqual(state.priceLines.analysis[1], {
     template: "单价 输入 {input} · 输出 {output}（每百万 token）",
-    params: { input: "$0.25", output: "$2.00" },
+    params: { input: "$2.00", output: "$10.00" },
   });
   assert.deepEqual(state.priceLines.analysis[2], { template: "本月合计 {month}", params: { month: "$0.00" } });
   assert.deepEqual(state.priceLines.brain, [{
     template: "单价 输入 {input} · 输出 {output}（每百万 token）· 本月 {month}",
-    params: { input: "$0.25", output: "$2.00", month: "$0.00" },
+    params: { input: "$2.00", output: "$10.00", month: "$0.00" },
   }]);
   assert.deepEqual(state.priceLines.image, [{
     template: "单价 图像输出 {output}（每百万 token）· 本月 {month}",
@@ -346,7 +346,7 @@ test("ai-update-settings 逐项校验：不认识的字段丢掉，越界的模�
   const result2 = await handlers.get("ai-update-settings")(trustedEvent, {
     slots: { analysis: { model: "claude-haiku-5-5" } },
   });
-  assert.equal(result2.state.slots.analysis.model, "gpt-5-nano");
+  assert.equal(result2.state.slots.analysis.model, "gpt-6-luna");
 
   // 未知字段直接丢掉，不进文件。
   const result3 = await handlers.get("ai-update-settings")(trustedEvent, {

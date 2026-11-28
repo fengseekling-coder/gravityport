@@ -24,18 +24,22 @@ export default function ToolbarSelect({ label, value, options, onChange, groups,
   const items = sections.flatMap((group, groupIndex) => group.options.map(option => ({ groupIndex, option })))
   const selected = Math.max(0, items.findIndex(item => item.option.value === sections[item.groupIndex].value))
   const [active, setActive] = useState(selected)
-  const [position, setPosition] = useState({ left: 0, top: 0, width: 176 })
+  const [position, setPosition] = useState<{ left: number; top: number; width: number; maxHeight?: number }>({ left: 0, top: 0, width: 176 })
   const headed = Boolean(groups)
   useLayoutEffect(() => {
     if (!open || !trigger.current) return
     const rect = trigger.current.getBoundingClientRect()
     const width = Math.min(Math.max(176, rect.width), window.innerWidth - 16)
     const height = items.length * 32 + 8 + (headed ? sections.length * 32 : 0)
-    setPosition({
-      left: Math.max(8, Math.min(rect.left, window.innerWidth - width - 8)),
-      top: rect.bottom + height + 4 <= window.innerHeight ? rect.bottom + 4 : Math.max(8, rect.top - height - 4),
-      width,
-    })
+    // Below the trigger when it fits, else above; a list taller than either
+    // side (dozens of AI models) takes the roomier side and scrolls inside.
+    const below = window.innerHeight - rect.bottom - 4 - 8
+    const above = rect.top - 4 - 8
+    const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8))
+    if (height <= below) setPosition({ left, top: rect.bottom + 4, width })
+    else if (height <= above) setPosition({ left, top: rect.top - height - 4, width })
+    else if (below >= above) setPosition({ left, top: rect.bottom + 4, width, maxHeight: Math.max(64, below) })
+    else setPosition({ left, top: 8, width, maxHeight: Math.max(64, above) })
   }, [open, items.length, headed, sections.length])
   useEffect(() => {
     if (disabled && open) setOpen(false)
@@ -46,15 +50,26 @@ export default function ToolbarSelect({ label, value, options, onChange, groups,
       if (!trigger.current?.contains(event.target as Node) && !popup.current?.contains(event.target as Node)) setOpen(false)
     }
     const close = () => setOpen(false)
+    // Scrolling the page closes the list; scrolling inside a long list does not.
+    const closeOnScroll = (event: Event) => {
+      if (popup.current?.contains(event.target as Node)) return
+      setOpen(false)
+    }
     document.addEventListener("pointerdown", dismiss)
     window.addEventListener("resize", close)
-    window.addEventListener("scroll", close, true)
+    window.addEventListener("scroll", closeOnScroll, true)
     return () => {
       document.removeEventListener("pointerdown", dismiss)
       window.removeEventListener("resize", close)
-      window.removeEventListener("scroll", close, true)
+      window.removeEventListener("scroll", closeOnScroll, true)
     }
   }, [open])
+  // Keyboard moves (and opening on the chosen option) keep the active row in
+  // view when the list scrolls.
+  useEffect(() => {
+    if (!open) return
+    document.getElementById(`${id}-${active}`)?.scrollIntoView?.({ block: "nearest" })
+  }, [open, active, id])
   const choose = (index: number) => {
     const item = items[index]
     if (!item) return
