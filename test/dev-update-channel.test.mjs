@@ -498,7 +498,7 @@ test("desktop main passes the channel's download base and keeps development buil
   assert.equal((main.match(/expectedServiceIdentity\.distribution === "development"/g) || []).length, 2);
   const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
   const script = pkg.scripts["desktop:release:development"];
-  assert.match(script, /MOSA_RELEASE_DISTRIBUTION=development MOSA_DEV_CHANNEL=1 electron-forge package --platform darwin --arch arm64/);
+  assert.match(script, /MOSA_RELEASE_DISTRIBUTION=development MOSA_DEV_CHANNEL=1 node scripts\/apple-timestamp-retry\.mjs electron-forge package --platform darwin --arch arm64/);
   assert.match(script, /MOSA_DEV_CHANNEL=1 node scripts\/verify-macos-release\.mjs/);
   assert.match(script, /MOSA_DEV_CHANNEL=1 node scripts\/make-macos-update-zip\.mjs$/);
   // The AI switch is the publisher's business, never a checked-in script's.

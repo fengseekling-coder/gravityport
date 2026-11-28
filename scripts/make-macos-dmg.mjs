@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { desktopDistributionFromEnvironment, normalizeDesktopDistribution, requiresMacDeveloperIdSigning } from "../lib/release-distribution.mjs";
+import { DEFAULT_RETRY_DELAY_MS, retryOnAppleTimestamp } from "./apple-timestamp-retry.mjs";
 import { releaseProductNames, resolveReleaseProduct } from "./release-product.mjs";
 import { verifyMacosReleaseApp } from "./verify-macos-release.mjs";
 
@@ -122,7 +123,7 @@ async function verifyMountedDmg({ mountPath, expectedVersion, runner, product })
   assertMacAppMetadata(metadata, expectedVersion, product);
 }
 
-async function signAndNotarizeDmg({ dmgPath, credentials, runner }) {
+async function signAndNotarizeDmg({ dmgPath, credentials, runner, timestampRetryDelayMs }) {
   const codesignArgs = [
     "--force",
     "--sign", credentials.identity,
@@ -132,7 +133,7 @@ async function signAndNotarizeDmg({ dmgPath, credentials, runner }) {
     codesignArgs.push("--keychain", credentials.keychain);
   }
   codesignArgs.push(dmgPath);
-  await runner("/usr/bin/codesign", codesignArgs);
+  await retryOnAppleTimestamp(() => runner("/usr/bin/codesign", codesignArgs), { label: "codesign of the DMG", retryDelayMs: timestampRetryDelayMs });
   await runner("/usr/bin/xcrun", [
     "notarytool", "submit", dmgPath,
     "--keychain-profile", credentials.notaryProfile,
@@ -152,6 +153,7 @@ export async function makeMacosDmg({
   env = process.env,
   product = resolveReleaseProduct(env),
   runner = runCommand,
+  timestampRetryDelayMs = DEFAULT_RETRY_DELAY_MS,
 } = {}) {
   if (platform !== "darwin") throw new Error("macOS DMG creation must run on macOS.");
   if (!MOSA_MAC_ARCHES.includes(arch)) throw new Error(`Unsupported MOSA macOS DMG architecture: ${arch}.`);
@@ -212,7 +214,7 @@ export async function makeMacosDmg({
     await runner("/usr/bin/hdiutil", ["detach", mountPath]);
     mounted = false;
 
-    if (signingRequired) await signAndNotarizeDmg({ dmgPath, credentials, runner });
+    if (signingRequired) await signAndNotarizeDmg({ dmgPath, credentials, runner, timestampRetryDelayMs });
     await access(dmgPath);
     return { dmgPath, appPath, version, bundleId: metadata.bundleId, distribution: normalizedDistribution };
   } finally {

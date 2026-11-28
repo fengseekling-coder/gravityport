@@ -249,6 +249,79 @@ test("make-macos-dmg notarizes with --keychain-profile and never passes --passwo
   }
 });
 
+// Apple's timestamp service fails now and then; the DMG signature is retried
+// once for that error only, and notarization still runs exactly once.
+test("make-macos-dmg signs the DMG once more when Apple's timestamp service is not available", { skip: process.platform === "win32" && "needs POSIX symlinks for the fake DMG mount" }, async () => {
+  const root = await mkdtemp(join(tmpdir(), "mosa-dmg-timestamp-test-"));
+  try {
+    await writeFile(join(root, "package.json"), JSON.stringify({ version: "0.3.0" }));
+    const appDir = join(root, "out", "GravityPort-darwin-arm64", "GravityPort.app");
+    await mkdir(join(appDir, "Contents", "MacOS"), { recursive: true });
+    await writeFile(join(appDir, "Contents", "MacOS", "GravityPort"), "fake-exe");
+    await writeFile(join(appDir, "Contents", "Info.plist"), "fake-plist");
+
+    const commands = [];
+    let dmgSignAttempts = 0;
+    const runner = async (cmd, args) => {
+      commands.push({ cmd, args });
+      if (cmd === "/usr/bin/plutil") {
+        const key = args[1];
+        if (key === "CFBundleIdentifier") return { stdout: "com.azhuilab.mosa\n", stderr: "" };
+        if (key === "CFBundleName") return { stdout: "GravityPort\n", stderr: "" };
+        if (key === "CFBundleExecutable") return { stdout: "GravityPort\n", stderr: "" };
+        if (key === "CFBundleShortVersionString") return { stdout: "0.3.0\n", stderr: "" };
+      }
+      if (cmd === "/usr/bin/codesign" && args.includes("-dv")) {
+        return {
+          stdout: "",
+          stderr: [
+            "Identifier=com.azhuilab.mosa",
+            "CodeDirectory v=20500 size=500 flags=0x10000(runtime) hashes=10+7 location=embedded",
+            "Authority=Developer ID Application: LIANGRUI FENG (B5ZJT8TRPN)",
+            "TeamIdentifier=B5ZJT8TRPN",
+          ].join("\n"),
+        };
+      }
+      if (cmd === "/usr/bin/codesign" && args.some((a) => a.endsWith(".dmg"))) {
+        dmgSignAttempts += 1;
+        if (dmgSignAttempts === 1) throw new Error(`/usr/bin/codesign failed: ${args.at(-1)}: The timestamp service is not available.`);
+      }
+      if (cmd === "/usr/bin/hdiutil" && args[0] === "create") {
+        await writeFile(args.at(-1), "fake-dmg");
+      }
+      if (cmd === "/usr/bin/hdiutil" && args[0] === "attach") {
+        const mountPoint = args[args.indexOf("-mountpoint") + 1];
+        const mountedApp = join(mountPoint, "GravityPort.app");
+        await mkdir(join(mountedApp, "Contents"), { recursive: true });
+        await writeFile(join(mountedApp, "Contents", "Info.plist"), "fake-plist");
+        await symlink("/Applications", join(mountPoint, "Applications"));
+      }
+      return { stdout: "", stderr: "" };
+    };
+
+    await makeMacosDmg({
+      rootDir: root,
+      outDir: "out",
+      distribution: "preview",
+      env: {
+        MOSA_RELEASE_DISTRIBUTION: "preview",
+        MOSA_MACOS_SIGN_IDENTITY: "Developer ID Application: LIANGRUI FENG (B5ZJT8TRPN)",
+        MOSA_MACOS_SIGN_KEYCHAIN: "/Library/Keychains/custom.keychain",
+        APPLE_TEAM_ID: "B5ZJT8TRPN",
+        MOSA_NOTARY_KEYCHAIN_PROFILE: "gravityport-notary",
+      },
+      runner,
+      platform: "darwin",
+      timestampRetryDelayMs: 0,
+    });
+
+    assert.equal(dmgSignAttempts, 2, "the DMG signature is tried once more");
+    assert.equal(commands.filter((c) => c.args.includes("notarytool")).length, 1, "notarization runs once, after the signature succeeds");
+  } finally {
+    await removeTestPath(root, { recursive: true, force: true });
+  }
+});
+
 test("desktop packaging target resolution supports only the approved macOS and Windows targets", () => {
   assert.equal(resolveDesktopPackagingTarget({ platform: "darwin", arch: "arm64", env: {}, argv: [] }).id, "darwin-arm64");
   assert.equal(resolveDesktopPackagingTarget({ platform: "darwin", arch: "x64", env: {}, argv: [] }).id, "darwin-x64");
