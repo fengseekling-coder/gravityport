@@ -366,21 +366,36 @@ function pageSource({ coverId, groupName }) {
     await waitFor(() => selectedId() === '${coverId}', 'stack cover selected');
     const s1before = measure();
     if (!s1before.loaded || s1before.loaded < ${PLAIN_TOTAL}) throw new Error('root window not fully loaded before stack: ' + s1before.loaded);
+    const revisionNow = async () => (await (await fetch('/api/library-revision?project=default', { credentials: 'same-origin', cache: 'no-store' })).json()).revision;
+    const revisionBeforeStack = await revisionNow();
     coverEl.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
     await waitFor(() => loaded() === ${STACK_MEMBERS} && document.querySelector('.viewer-title'), 'stack view opens');
     await settle('stack view');
     const stackTop = Math.round(grid().scrollTop);
     if (stackTop !== 0) throw new Error('stack view did not start at the top: ' + stackTop);
+    // View return cache: coming back to an unchanged library re-fetches no
+    // gallery page (the 341-card window used to come back as 4 serial pages).
+    const pageRequests = [];
+    const fetchBeforeBack = window.fetch;
+    window.fetch = (...args) => {
+      const url = String(args[0] instanceof Request ? args[0].url : args[0]);
+      if (/\\/api\\/assets\\?/.test(url)) pageRequests.push(url);
+      return fetchBeforeBack(...args);
+    };
     document.querySelectorAll('.toolbar-left button')[0].click();
     const backStarted = performance.now();
     await waitFor(() => grid() && !document.querySelector('.viewer-title'), 'back lands in the root gallery');
     await settle('after stack back');
+    window.fetch = fetchBeforeBack;
     const backMs = Math.round(performance.now() - backStarted);
+    const revisionAfterBack = await revisionNow();
+    const libraryUnchanged = revisionAfterBack === revisionBeforeStack;
+    if (libraryUnchanged && pageRequests.length) throw new Error('stack back re-fetched ' + pageRequests.length + ' gallery page(s) for an unchanged library');
     const s1after = measure();
     if (s1after.loaded < s1before.loaded) throw new Error('stack back lost loaded cards: ' + s1after.loaded + ' < ' + s1before.loaded);
     assertSamePosition(s1before, s1after, 'stack back');
     if (selectedId() !== '${coverId}') throw new Error('stack back did not restore the focused cover: ' + selectedId());
-    result.stackBack = { before: s1before, after: s1after, stackTop, selected: selectedId(), backMs, failed: false };
+    result.stackBack = { before: s1before, after: s1after, stackTop, selected: selectedId(), backMs, pageRequests: pageRequests.length, libraryUnchanged, failed: false };
 
     // ── step 4: again, leaving through the blank-menu 返回素材库 ──
     const cover2 = realCard('${coverId}');

@@ -269,6 +269,30 @@ describe("library-sync controller", () => {
     assert.equal(h.baselineAtCommit(), 5);
   });
 
+  it("quiescent: only an idle window with a baseline can be shown again as-is (view return cache)", async () => {
+    const h = createHarness();
+    for (let i = 1; i <= 3; i += 1) h.library.addAsset(`a${i}`);
+    assert.equal(h.sync.quiescent(), false, "no baseline yet");
+    await h.sync.ensureBaseline("default");
+    await h.loadPage(["a3", "a2", "a1"]);
+    await h.settle();
+    assert.equal(h.sync.quiescent(), true, "baseline pinned, nothing in flight");
+    // A sync held inside fetchChanges is not quiescent until it lands.
+    const gate = deferred();
+    const original = h.library.fetchChanges;
+    h.library.fetchChanges = async (...args) => { await gate.promise; return original(...args); };
+    h.library.addAsset("a4");
+    h.sync.schedule();
+    await h.settle();
+    assert.equal(h.sync.quiescent(), false, "sync running");
+    h.library.fetchChanges = original;
+    gate.resolve();
+    await h.settle();
+    assert.equal(h.sync.quiescent(), true, "settled again");
+    h.sync.reset();
+    assert.equal(h.sync.quiescent(), false, "reset drops the baseline");
+  });
+
   it("missed, duplicated and reordered pushes still converge (the delta API is authoritative)", async () => {
     const h = createHarness();
     for (let i = 1; i <= 4; i += 1) h.library.addAsset(`a${i}`);

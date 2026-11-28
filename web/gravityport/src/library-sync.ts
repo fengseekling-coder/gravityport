@@ -128,6 +128,11 @@ export interface LibrarySyncController {
   /** The view changed: drop the baseline, the pin and any buffered push. */
   reset(): void
   getBaseline(): number | null
+  /** True when the loaded window is exactly the library at the baseline:
+   * nothing pinned by the viewer and no sync running, waiting or queued.
+   * A view left in this state can be shown again as-is on return while the
+   * server revision still equals that baseline (App's view return cache). */
+  quiescent(): boolean
   stats(): LibrarySyncStats
   dispose(): void
 }
@@ -596,6 +601,10 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
     },
     getBaseline() {
       return baseline
+    },
+    quiescent() {
+      return baseline != null && pinned.size === 0 && !running && settleTimer == null
+        && !pendingRerun && !pendingAfterPause && pushBuffer == null
     },
     stats() {
       const snapshot: LibrarySyncStats = { ...stats }
