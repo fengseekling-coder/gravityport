@@ -4152,10 +4152,12 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     setMenu({ x, y, entries, target: "group", selectionCount: 0, stackId: "", stackName: "", stackCount: 0, groupName: name })
   }
 
-  // Pinterest Pin（卡片或查看器里）的右键菜单：只打开和复制链接，不存内容。
+  // Pinterest Pin（卡片或查看器里）的右键菜单：打开、复制图片和链接，不存内容。
   const openPinterestPinMenu = (pin: PinterestPin, x: number, y: number, inViewer: boolean) => {
     menuRequestRef.current += 1
-    const entries = translateMenuEntries(buildPinterestPinMenu({ inViewer, hasLink: Boolean(pin.link) }), 0)
+    const canCopyImage = !/video/i.test(pin.media_type) && Boolean(pin.image?.url || pin.thumbnail?.url)
+      && typeof desktopAPI()?.writeClipboardRemoteImage === "function"
+    const entries = translateMenuEntries(buildPinterestPinMenu({ inViewer, hasLink: Boolean(pin.link), canCopyImage }), 0)
     setMenu({ x, y, entries, target: "pinterest-pin", selectionCount: 0, stackId: "", stackName: "", stackCount: 0, pin })
   }
   const runPinterestPinMenuAction = (pin: PinterestPin, id: string) => {
@@ -4165,6 +4167,12 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     if (id === "pinterest-open-viewer") pinterestViewRef.current?.openPin(pin.id)
     else if (id === "pinterest-open-pin") open(pin.pin_url)
     else if (id === "pinterest-open-link" && pin.link) open(pin.link)
+    else if (id === "pinterest-copy-image") {
+      const url = pin.image?.url || pin.thumbnail?.url
+      const copy = desktopAPI()?.writeClipboardRemoteImage
+      if (!url || !copy) return
+      copy(url).then(result => notify(result?.ok ? "已复制图片" : "无法复制图片")).catch(() => notify("无法复制图片"))
+    }
     else if (id === "pinterest-copy-pin-link") {
       writeText(pin.pin_url).then(() => notify("已复制 Pin 链接")).catch(() => notify("无法复制链接"))
     }

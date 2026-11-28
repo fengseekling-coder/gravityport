@@ -94,6 +94,8 @@ type ElectronAPI = {
   pasteImage?: () => Promise<unknown>
   writeClipboardText?: (text: string) => Promise<unknown>
   writeClipboardImage?: (path: string) => Promise<unknown>
+  /** 11-28: a Pinterest Pin image (i.pinimg.com) onto the clipboard, in memory only. */
+  writeClipboardRemoteImage?: (url: string) => Promise<{ ok?: boolean; reason?: string } | undefined>
   writeClipboardFiles?: (paths: string[]) => Promise<{ ok?: boolean; count?: number; skipped?: number; reason?: string }>
   // 任务 239：右键空白处「粘贴」——主进程只回答剪贴板里有没有可导入内容，
   // 再由主进程代按一次粘贴（webContents.paste），剪贴板内容不外传。

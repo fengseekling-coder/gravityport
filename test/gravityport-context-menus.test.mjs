@@ -499,13 +499,22 @@ describe("context-menus / Pinterest Pin", () => {
       "pinterest-open-pin pinterest-open-link | pinterest-copy-pin-link");
   });
 
-  it("never offers to store Pinterest content (API terms: browse only)", () => {
+  it("复制图片 leads the copy section when the Pin is an image and the desktop bridge can copy it", () => {
+    assert.equal(ids(buildPinterestPinMenu({ inViewer: false, hasLink: false, canCopyImage: true })),
+      "pinterest-open-viewer pinterest-open-pin | pinterest-copy-image pinterest-copy-pin-link");
+    assert.equal(ids(buildPinterestPinMenu({ inViewer: true, hasLink: true, canCopyImage: true })),
+      "pinterest-open-pin pinterest-open-link | pinterest-copy-image pinterest-copy-pin-link");
+  });
+
+  it("never offers to store Pinterest content (API terms: hand it to the account owner, store nothing)", () => {
     for (const inViewer of [false, true]) {
       for (const hasLink of [false, true]) {
-        const entries = buildPinterestPinMenu({ inViewer, hasLink });
-        const labels = entries.filter((entry) => entry.kind === "item").map((entry) => entry.label).join(" ");
-        assert.doesNotMatch(labels, /复制图片|复制文件|保存|下载|导出|分组|收藏|学习库/);
-        assert.ok(entries.every((entry) => entry.kind !== "item" || !entry.danger));
+        for (const canCopyImage of [false, true]) {
+          const entries = buildPinterestPinMenu({ inViewer, hasLink, canCopyImage });
+          const labels = entries.filter((entry) => entry.kind === "item").map((entry) => entry.label).join(" ");
+          assert.doesNotMatch(labels, /复制文件|保存|下载|导出|分组|收藏|学习库|堆叠/);
+          assert.ok(entries.every((entry) => entry.kind !== "item" || !entry.danger));
+        }
       }
     }
   });

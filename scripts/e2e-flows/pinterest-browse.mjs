@@ -176,8 +176,10 @@ function pinterestBrowseSource() {
     qa('.pinterest-board-card')[0].click();
     await waitFor(() => qa('.pinterest-pin-card').length === 12, 'board reopened after side-button back');
 
-    // 5b. Right-click: the Pin menu opens and links only — no copy-image, save or
-    // library entries (Pinterest's API terms forbid storing its content).
+    // 5b. Right-click: the Pin menu opens, links and (desktop) copies the image —
+    // no save or library entries (Pinterest's API terms forbid storing its content).
+    const canCopyImage = typeof window.electronAPI?.writeClipboardRemoteImage === 'function';
+    const copyEntry = canCopyImage ? '复制图片|' : '';
     const contextAt = (node) => {
       const box = node.getBoundingClientRect();
       node.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2, clientX: box.left + box.width / 2, clientY: box.top + box.height / 2 }));
@@ -186,7 +188,7 @@ function pinterestBrowseSource() {
     const menuOf = async (label) => { await waitFor(() => q('.context-menu') && menuItems().length > 0, label); return menuItems(); };
     contextAt(qa('.pinterest-pin-card')[0]);
     const cardMenu = await menuOf('Pin card menu');
-    if (cardMenu.join('|') !== '在查看器中打开|在 Pinterest 打开|打开来源网页|复制 Pin 链接') throw new Error('Pin card menu: ' + cardMenu.join('|'));
+    if (cardMenu.join('|') !== '在查看器中打开|在 Pinterest 打开|打开来源网页|' + copyEntry + '复制 Pin 链接') throw new Error('Pin card menu: ' + cardMenu.join('|'));
     if (!qa('.pinterest-pin-card')[0].classList.contains('asset-selected')) throw new Error('right-click did not select the Pin');
     key({ key: 'Escape' });
     await waitFor(() => !q('.context-menu') && qa('.pinterest-pin-card').length === 12, 'Esc closes the Pin menu and stays on the board');
@@ -194,7 +196,7 @@ function pinterestBrowseSource() {
     const pin3 = () => qa('.pinterest-pin-card').find((card) => card.getAttribute('title') === 'Pin 3');
     contextAt(pin3());
     const noLinkMenu = await menuOf('Pin menu without a source link');
-    if (noLinkMenu.join('|') !== '在查看器中打开|在 Pinterest 打开|复制 Pin 链接') throw new Error('Pin menu without a link: ' + noLinkMenu.join('|'));
+    if (noLinkMenu.join('|') !== '在查看器中打开|在 Pinterest 打开|' + copyEntry + '复制 Pin 链接') throw new Error('Pin menu without a link: ' + noLinkMenu.join('|'));
     await waitFor(() => pin3()?.classList.contains('asset-selected'), 'right-click selects Pin 3');
     qa('.context-menu > .menu-row > button').find((node) => node.getAttribute('aria-label') === '在查看器中打开').click();
     await waitFor(() => q('.image-viewer'), 'menu opens the viewer');
@@ -203,9 +205,17 @@ function pinterestBrowseSource() {
     if (!/Pin 3/.test(toolbarTitle()) || !/4 \\/ 12/.test(toolbarTitle())) throw new Error('viewer opened on the wrong Pin: ' + toolbarTitle());
     contextAt(q('.image-viewer .viewer-stage'));
     const viewerMenu = await menuOf('viewer Pin menu');
-    if (viewerMenu.join('|') !== '在 Pinterest 打开|复制 Pin 链接') throw new Error('viewer Pin menu: ' + viewerMenu.join('|'));
+    if (viewerMenu.join('|') !== '在 Pinterest 打开|' + copyEntry + '复制 Pin 链接') throw new Error('viewer Pin menu: ' + viewerMenu.join('|'));
     key({ key: 'Escape' });
     await waitFor(() => !q('.context-menu') && q('.image-viewer'), 'Esc closes the viewer menu only');
+    if (canCopyImage) {
+      // The fake Pins point at a library thumbnail, not i.pinimg.com: the main
+      // process refuses it, so 复制图片 reports failure and copies nothing.
+      contextAt(q('.image-viewer .viewer-stage'));
+      await menuOf('viewer Pin menu for 复制图片');
+      qa('.context-menu > .menu-row > button').find((node) => node.getAttribute('aria-label') === '复制图片').click();
+      await waitFor(() => /无法复制图片/.test(document.body.innerText), '复制图片 refuses a non-Pinterest image');
+    }
     key({ key: 'Escape' });
     await waitFor(() => !q('.image-viewer') && qa('.pinterest-pin-card').length === 12, 'Pin grid back after the viewer menu');
     q('.pinterest-view').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2, clientX: 2, clientY: 2 }));
@@ -217,7 +227,7 @@ function pinterestBrowseSource() {
     await waitFor(() => qa('.pinterest-board-card').length === 3 && !q('.toolbar .viewer-title') && !q('.details'), 'board list back');
 
     window.fetch = realFetch;
-    return { gutters, scrolledTo, scrollAfter, pinterestCalls: pinterestCalls.length };
+    return { gutters, scrolledTo, scrollAfter, pinterestCalls: pinterestCalls.length, canCopyImage };
   })()
   `;
 }

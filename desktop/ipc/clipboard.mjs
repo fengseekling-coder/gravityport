@@ -1,5 +1,7 @@
 // Clipboard and native file-drag IPC handlers moved out of desktop/main.mjs registerIPC (task 396). Pure moves; no behavior changes.
 
+import { fetchRemoteImageBytes } from "../remote-image-clipboard.mjs";
+
 export function registerClipboardIpc(deps) {
   const {
     ipcMain,
@@ -20,6 +22,7 @@ export function registerClipboardIpc(deps) {
     NATIVE_DRAG_FALLBACK_ICON,
     nativeDragIcon,
     getLibraryDir,
+    remoteImageFetch,
   } = deps;
   ipcMain.handle("paste-image", async (event) => {
     if (!trustedRendererEvent(event)) return null;
@@ -88,6 +91,34 @@ export function registerClipboardIpc(deps) {
       return { ok: true };
     } catch {
       return { ok: false, reason: "unavailable" };
+    }
+  });
+
+  // 11-28: a Pinterest Pin image (i.pinimg.com only) straight onto the
+  // clipboard — fetched into memory through the system network, decoded here,
+  // never written to disk (Pinterest's terms forbid storing API content but
+  // allow giving it to the account owner). See remote-image-clipboard.mjs.
+  ipcMain.handle("write-clipboard-remote-image", async (event, url) => {
+    if (!trustedRendererEvent(event)) return { ok: false, reason: "unavailable" };
+    if (typeof remoteImageFetch !== "function") return { ok: false, reason: "unavailable" };
+    let bytes;
+    try {
+      bytes = await fetchRemoteImageBytes(url, { fetch: remoteImageFetch });
+    } catch (error) {
+      return { ok: false, reason: error?.code || "unavailable" };
+    }
+    try {
+      let image = nativeImage.createFromBuffer(bytes);
+      if (image.isEmpty()) {
+        // WebP / GIF / AVIF: nativeImage reads PNG and JPEG only.
+        const { default: sharp } = await import("sharp");
+        image = nativeImage.createFromBuffer(await sharp(bytes, { animated: false }).png().toBuffer());
+      }
+      if (image.isEmpty()) return { ok: false, reason: "unsupported" };
+      clipboard.writeImage(image);
+      return { ok: true };
+    } catch {
+      return { ok: false, reason: "unsupported" };
     }
   });
 
