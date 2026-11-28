@@ -28,10 +28,20 @@ import {
 
 const __dirname = resolve(fileURLToPath(new URL(".", import.meta.url)));
 const REPO_ROOT = resolve(__dirname, "..");
-const LOG_JSON_PATH = resolve(REPO_ROOT, "..", "tasks", "logs", "324-electron-proxy.json");
+// Results stay out of the repository and its parent directory: a temp file by
+// default, or the path named by --results <path> when the run should be kept.
+const LOG_JSON_PATH = resultsPathFromArgs(process.argv.slice(2)) || join(tmpdir(), `mosa-service-proxy-qa-${Date.now()}-${process.pid}.json`);
 const QA_CLIENT_TOKEN = randomBytes(32).toString("base64url");
 const DISABLED_BRIDGES = "cowart,cowartDiscovery,codex,grok";
 const electronBinary = ensureElectronExecutablePath({ rootDir: REPO_ROOT });
+
+function resultsPathFromArgs(argv) {
+  const at = argv.indexOf("--results");
+  if (at === -1) return null;
+  const value = argv[at + 1];
+  if (!value || value.startsWith("--")) throw new Error("--results needs a file path.");
+  return resolve(value);
+}
 
 if (!existsSync(electronBinary)) {
   throw new Error(`Electron binary not found: ${electronBinary}`);
