@@ -368,8 +368,6 @@ test("the Trash snapshot is invisible to provider identity and deletion sync, an
 
   const identity = await store.findAssetByProviderIdentity("default", "chatgpt", providerAssetId, "", "image");
   assert.equal(identity.id, first.asset.id);
-  const deletionMatches = await store.findProviderDeletionMatches("default", "chatgpt", providerAssetId);
-  assert.deepEqual(deletionMatches.map((match) => match.id), [first.asset.id]);
 
   const restored = await store.restoreAsset("default", snapshotId);
   assert.equal(restored.deleted_at, null);

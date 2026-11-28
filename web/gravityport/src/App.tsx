@@ -405,8 +405,8 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   const pairDecidingRef = useRef<Set<string>>(new Set())
   const pairRefreshRef = useRef<() => void>(() => {})
   const pairDecideRef = useRef<(id: string, result: AuthorizationResult) => void>(() => {})
-  // Task 385 — live deletion requests (MCP / Jimeng delete sync asking before
-  // they trash the asset the viewer shows). Same authoritative-list shape as
+  // Task 385 — live deletion requests (an MCP AI assistant asking before it
+  // trashes the asset the viewer shows). Same authoritative-list shape as
   // the pairing queue; both feed one authorization dialog queue.
   const [liveDeleteRequests, setLiveDeleteRequests] = useState<MosaLiveDeletionRequest[]>([])
   // The service clock the queue was fetched against: the countdown computes
@@ -1310,7 +1310,6 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     }).catch(() => {})
   }
   const liveDeleteTimeoutToast = (row: MosaLiveDeletionRequest) => {
-    if (row.requesterKind === "jimeng") return tr("已拒绝「即梦删除同步」的删除请求（超时）")
     if (!row.requesterName) return tr("已拒绝 AI 助手的删除请求（超时）")
     return fillNamed("已拒绝 {name} 的删除请求（超时）", { name: row.requesterName })
   }

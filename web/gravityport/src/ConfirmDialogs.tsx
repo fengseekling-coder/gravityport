@@ -119,17 +119,13 @@ export function ConfirmDialogs(props: ConfirmDialogsProps) {
               primaryLabel: "允许连接",
             } : {
               key: `delete:${row.id}`,
-              title: row.requesterKind === "jimeng"
-                ? "允许「即梦删除同步」删除这张素材吗？"
-                : (row.requesterName
-                  ? fillNamed("允许 {name} 删除这张素材吗？", { name: row.requesterName })
-                  : "允许一个 AI 助手删除这张素材吗？"),
+              title: row.requesterName
+                ? fillNamed("允许 {name} 删除这张素材吗？", { name: row.requesterName })
+                : "允许一个 AI 助手删除这张素材吗？",
               consequence: "允许后，这张素材会被移进回收站。",
-              source: row.requesterKind === "jimeng"
-                ? "来自：即梦删除同步"
-                : (row.requesterName
-                  ? fillNamed("来自：{name}（MCP）", { name: row.requesterName })
-                  : "来自：AI 助手（MCP）"),
+              source: row.requesterName
+                ? fillNamed("来自：{name}（MCP）", { name: row.requesterName })
+                : "来自：AI 助手（MCP）",
               primaryLabel: "允许删除",
               // One clock: the countdown runs against the server's expiresAt.
               timeoutSeconds: Math.max(1, Math.ceil((row.expiresAt - (liveDeleteServerNow || Date.now())) / 1000)),

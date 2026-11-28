@@ -10,10 +10,8 @@
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import {
-  fetchProviderDeletionSettings,
   fetchWebCaptureStatus,
   requestWebCaptureRetry,
-  updateProviderDeletionSettings,
   type MosaWebCaptureStatus,
 } from "./mosa-api.js"
 import { translate, type Language } from "./i18n.js"
@@ -83,12 +81,7 @@ export type WebCaptureStatusCardViewProps = {
   retried: boolean
   onRefresh: () => void
   onRetry: () => void
-  /** undefined while the deletion-sync switch has not loaded yet. */
-  deletionSyncEnabled: boolean | undefined
-  deletionSyncSaving: boolean
-  deletionSyncError: boolean
-  onDeletionSyncChange: (enabled: boolean) => void
-  /** More switch rows about the extension (后台收录), shown above the deletion-sync row. */
+  /** More switch rows about the extension (后台收录), shown at the bottom of the card. */
   children?: ReactNode
 }
 
@@ -102,10 +95,6 @@ export function WebCaptureStatusCardView({
   retried,
   onRefresh,
   onRetry,
-  deletionSyncEnabled,
-  deletionSyncSaving,
-  deletionSyncError,
-  onDeletionSyncChange,
   children,
 }: WebCaptureStatusCardViewProps) {
   const t = (text: string) => translate(text, language)
@@ -318,26 +307,6 @@ export function WebCaptureStatusCardView({
       ) : null}
       {messages.length > 0 ? <div className="web-capture-messages">{messages}</div> : null}
       {children}
-      <div className="settings-card-sub">
-        <div className="settings-card-head">
-          <strong>{t("同步即梦中的删除")}</strong>
-          <button
-            type="button"
-            className={`settings-switch ${deletionSyncEnabled === true ? "enabled" : ""}`}
-            role="switch"
-            aria-checked={deletionSyncEnabled === true}
-            aria-label={t("同步即梦中的删除")}
-            disabled={deletionSyncEnabled === undefined || deletionSyncSaving}
-            onClick={() => onDeletionSyncChange(deletionSyncEnabled !== true)}
-          >
-            <span />
-          </button>
-        </div>
-        <p className="settings-card-desc">
-          {t("在即梦网站中删除的作品，对应素材将移到回收站。在 GravityPort 中收藏、评分、分组或加了标签的素材不会被移动。")}
-        </p>
-        {deletionSyncError ? <p className="web-capture-error">{t("无法保存同步设置")}</p> : null}
-      </div>
     </section>
   )
 }
@@ -347,9 +316,6 @@ export function WebCaptureStatusCard({ language, children }: { language: Languag
   const [refreshing, setRefreshing] = useState(false)
   const [retrying, setRetrying] = useState(false)
   const [retried, setRetried] = useState(false)
-  const [deletionSyncEnabled, setDeletionSyncEnabled] = useState<boolean | undefined>(() => undefined)
-  const [deletionSyncSaving, setDeletionSyncSaving] = useState(false)
-  const [deletionSyncError, setDeletionSyncError] = useState(false)
   const retriedTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   const load = useCallback(() => {
@@ -361,11 +327,6 @@ export function WebCaptureStatusCard({ language, children }: { language: Languag
         if (!controller.signal.aborted) setStatus(null)
       })
       .finally(() => setRefreshing(false))
-    fetchProviderDeletionSettings(controller.signal)
-      .then((next) => setDeletionSyncEnabled(next.jimengDeleteSyncEnabled))
-      .catch(() => {
-        if (!controller.signal.aborted) setDeletionSyncEnabled(undefined)
-      })
     return controller
   }, [])
 
@@ -393,19 +354,6 @@ export function WebCaptureStatusCard({ language, children }: { language: Languag
       .finally(() => setRetrying(false))
   }
 
-  // No optimistic flip: the checkbox keeps the server's last known value until
-  // the save answers, so a failed save never shows a state the server disagrees
-  // with (the switch decides whether captures move to the trash).
-  const changeDeletionSync = (enabled: boolean) => {
-    if (deletionSyncEnabled === undefined || deletionSyncSaving) return
-    setDeletionSyncSaving(true)
-    setDeletionSyncError(false)
-    updateProviderDeletionSettings({ jimengDeleteSyncEnabled: enabled })
-      .then((next) => setDeletionSyncEnabled(next.jimengDeleteSyncEnabled))
-      .catch(() => setDeletionSyncError(true))
-      .finally(() => setDeletionSyncSaving(false))
-  }
-
   return (
     <WebCaptureStatusCardView
       language={language}
@@ -417,10 +365,6 @@ export function WebCaptureStatusCard({ language, children }: { language: Languag
       retried={retried}
       onRefresh={load}
       onRetry={retry}
-      deletionSyncEnabled={deletionSyncEnabled}
-      deletionSyncSaving={deletionSyncSaving}
-      deletionSyncError={deletionSyncError}
-      onDeletionSyncChange={changeDeletionSync}
     >
       {children}
     </WebCaptureStatusCardView>

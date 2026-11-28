@@ -10,7 +10,6 @@ import test from "node:test";
 import sharp from "sharp";
 import { deferTestPathRemoval } from "./test-cleanup.mjs";
 import { createSqliteAssetStore } from "../lib/sqlite-asset-store.mjs";
-import { applyProviderDeletions } from "../lib/provider-deletion-sync.mjs";
 import { ingestWebCapture } from "../lib/web-capture-ingest.js";
 
 const ONE_PIXEL_PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M/wHwAF/gL+1CBR3wAAAABJRU5ErkJggg==", "base64");
@@ -224,41 +223,4 @@ test("setAssetsCurated leaves Unorganized, keeps the note, and reports the prior
   assert.deepEqual(await unorganizedIds(store), [first.id]);
   const noteAfterUndo = await store.getAsset("default", withNote.id);
   assert.equal(noteAfterUndo.curation_note, "保留的备注");
-});
-
-test("Unorganized and provider deletion sync agree on the same items", async (t) => {
-  const { store, libraryDir, sourcePath } = await makeStore(t);
-  const captures = {
-    plain: await ingestJimengImage(store, libraryDir, "7700970082708589201"),
-    favorite: await ingestJimengImage(store, libraryDir, "7700970082708589202"),
-    providerTag: await ingestJimengImage(store, libraryDir, "7700970082708589203"),
-    curated: await ingestJimengImage(store, libraryDir, "7700970082708589204"),
-    autoStackA: await ingestJimengImage(store, libraryDir, "7700970082708589205", "rec-session-2"),
-    autoStackB: await ingestJimengImage(store, libraryDir, "7700970082708589206", "rec-session-2"),
-  };
-  await store.toggleFavorite("default", captures.favorite.id);
-  await store.updateMetadata("default", captures.providerTag.id, { tags: ["jimeng", "web-capture", "auto-archived", "chatgpt"] });
-  await store.setAssetsCurated("default", [captures.curated.id], true);
-
-  const unorganized = new Set(await unorganizedIds(store));
-  for (const [itemId, capture] of Object.entries({
-    "7700970082708589201": captures.plain,
-    "7700970082708589202": captures.favorite,
-    "7700970082708589203": captures.providerTag,
-    "7700970082708589204": captures.curated,
-    "7700970082708589205": captures.autoStackA,
-    "7700970082708589206": captures.autoStackB,
-  })) {
-    const [match] = await store.findProviderDeletionMatches("default", "jimeng", itemId);
-    assert.equal(match.organized, !unorganized.has(capture.id), `verdict for ${itemId}`);
-  }
-  // 自动堆叠成员：待整理认作没整理，删除同步也认作没整理（移进回收站）。
-  const result = await applyProviderDeletions({ store, libraryDir }, {
-    provider: "jimeng",
-    items: [
-      { recordId: "rec-session-2", itemId: "7700970082708589205" },
-      { recordId: "rec-session-2", itemId: "7700970082708589206" },
-    ],
-  });
-  assert.deepEqual(result, { trashed: 2, kept: 0, notFound: 0 });
 });

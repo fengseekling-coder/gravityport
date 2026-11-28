@@ -90,9 +90,10 @@ function pinterestEntrySource() {
     // Wait for the cards above to finish loading (that is when they grow),
     // then give the reveal's ResizeObserver two frames to follow.
     const modal = document.querySelector('.settings-modal');
+    // The extension card has settled once its badge stops saying 正在加载…
+    // (it no longer carries a switch of its own that loads separately).
     const cardsAboveSettled = () =>
       modal.querySelector('.web-capture-status-card .web-capture-badge')?.textContent?.trim() !== '正在加载…' &&
-      modal.querySelector('.web-capture-status-card .settings-switch:not(:disabled)') &&
       modal.querySelector('.bridge-status-card :is(.bridge-status-rows, .bridge-status-error)') &&
       modal.querySelector('.mcp-config-card :is(.mcp-config-copy-button, .mcp-guide-button)');
     await waitFor(cardsAboveSettled, 'cards above the Pinterest card finished loading');

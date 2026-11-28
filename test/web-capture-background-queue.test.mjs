@@ -1498,57 +1498,6 @@ test("the drain sweeps orphan byte records but never touches a live page transfe
     "the in-flight transfer's chunk survives the sweep");
 });
 
-test("offline deletion notices queue, dedupe, and flush in 200-item batches", async () => {
-  const harness = await createHarness();
-  const items = Array.from({ length: 250 }, (_, index) => ({ recordId: `rec-${index}`, itemId: String(index + 1) }));
-  const jimengSender = senderFor(JIMENG_TAB_URL);
-  const readDeletionQueue = async () => (await harness.chrome.storage.local.get({ mosaDeletionQueueV1: [] })).mosaDeletionQueueV1;
-  const first = await harness.dispatchMessage({ type: "mosa.reportProviderDeletions", payload: { provider: "jimeng", items } }, jimengSender);
-  assert.equal(first?.ok, true);
-  assert.equal(first.reported, false, "offline: the notices are queued, not delivered");
-  assert.equal(first.reason, "queued");
-  assert.equal((await readDeletionQueue()).length, 250, "all 250 notices queue; nothing is cut at 200");
-
-  await harness.dispatchMessage({ type: "mosa.reportProviderDeletions", payload: { provider: "jimeng", items } }, jimengSender);
-  assert.equal((await readDeletionQueue()).length, 250, "a repeat report does not duplicate queued item ids");
-
-  harness.fetchHarness.setAppOnline(true);
-  // Online delivery goes through this recorder so only attempts that reached
-  // a live App are counted (with no handler the offline fetches just fail).
-  let refuseSize = 0;
-  let refuseStatus = 500;
-  const deliveredBatches = [];
-  const attemptedBatches = [];
-  harness.fetchHarness.setAppHandler((url, init) => {
-    if (url.pathname !== "/api/ingest/web-capture-provider-deletions") return null;
-    const size = JSON.parse(String(init.body || "{}")).items?.length || 0;
-    attemptedBatches.push(size);
-    if (size === refuseSize) return jsonRoute({ error: "deletion batch refused" }, refuseStatus);
-    deliveredBatches.push(size);
-    return jsonRoute({ ok: true });
-  });
-  harness.fireAlarm();
-  await waitFor(async () => (await readDeletionQueue()).length === 0, { label: "deletion queue flushed online" });
-  assert.deepEqual(deliveredBatches, [200, 50], "250 notices flush as two 200-item batches");
-  assert.equal(JSON.parse(harness.fetchHarness.appRequests.find((request) => request.url.endsWith("/api/ingest/web-capture-provider-deletions")).body).provider, "jimeng");
-
-  // A 500-refused first batch stays queued across drains (retried next beat);
-  // once the same size batch is refused with a permanent 400 it is dropped
-  // and the remaining batch still delivers.
-  refuseSize = 200;
-  await harness.dispatchMessage({ type: "mosa.reportProviderDeletions", payload: { provider: "jimeng", items } }, jimengSender);
-  assert.equal((await readDeletionQueue()).length, 250, "5xx keeps the whole report queued");
-  const attemptedBeforeRetry = attemptedBatches.length;
-  harness.fireAlarm();
-  await waitFor(() => attemptedBatches.length > attemptedBeforeRetry, { label: "next drain retried the 500 batch" });
-  assert.equal((await readDeletionQueue()).length, 250, "a 500 batch is still queued after the retry");
-
-  refuseStatus = 400;
-  harness.fireAlarm();
-  await waitFor(async () => (await readDeletionQueue()).length === 0, { label: "400 batch dropped, 50-batch delivered" });
-  assert.deepEqual(deliveredBatches.slice(-1), [50], "only the 50-item tail batch delivered after the 400");
-});
-
 // 任务 359（第二节 1）：配对判定不再匹配「Token 未配置」文案，改为按错误上的
 // kind 标记——文案改成新说法后，判定仍然认得出「需要重新配对」。
 test("pairing classification keys off error.kind, not the message text", async () => {

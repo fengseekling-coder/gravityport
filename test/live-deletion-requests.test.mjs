@@ -1,12 +1,16 @@
 // Task 385 — unit tests for the .live/ file protocol (lib/live-deletion-requests.mjs).
 // The clock and pid liveness are injected, so every case below drives virtual
-// time; nothing here touches a real library or a real process.
+// time; nothing here touches a real library or a real process — except the
+// last test, which runs the real runtime routes the App and MCP use.
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm, writeFile, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { deferTestPathRemoval } from "./test-cleanup.mjs";
+import { createAssetStore } from "../lib/asset-store.mjs";
+import { startMosaRuntime } from "../lib/mosa-runtime.mjs";
+import { isolatedSourceOptions } from "./helpers/isolated-sources.mjs";
 import {
   DEFAULT_CONFIRM_TIMEOUT_MS,
   VIEWER_FRESH_MS,
@@ -32,7 +36,7 @@ async function makeLive(t) {
   return { libraryDir };
 }
 
-const JIMENG_REQUESTER = { kind: "jimeng", name: "即梦删除同步", pid: 4242 };
+const OTHER_MCP_REQUESTER = { kind: "mcp", name: "Codex", pid: 4242 };
 const MCP_REQUESTER = { kind: "mcp", name: "Claude", pid: 5151 };
 
 test("viewer presence freshness: fresh, older than 30 s, and dead pid all read as their own cases", async () => {
@@ -84,7 +88,7 @@ test("delete requests: create, merge for the same requester+asset, and keep sepa
 
   // A different requester for the same asset gets its own request.
   clock.advance(1);
-  const other = await live.createDeleteRequest({ projectId: "default", assetId: "asset-a", requester: JIMENG_REQUESTER });
+  const other = await live.createDeleteRequest({ projectId: "default", assetId: "asset-a", requester: OTHER_MCP_REQUESTER });
   assert.equal(other.created, true);
   assert.notEqual(other.request.id, first.request.id);
   // A different asset for the same requester gets its own request too.
@@ -185,7 +189,7 @@ test("cleanup removes request files older than 10 minutes and keeps the rest", a
 
   // Pending expiry flips past-window rows to timeout and reports them. `keep`
   // has also slid past its own window by now, so both flip.
-  const pending = await live.createDeleteRequest({ projectId: "default", assetId: "asset-expiring", requester: JIMENG_REQUESTER });
+  const pending = await live.createDeleteRequest({ projectId: "default", assetId: "asset-expiring", requester: OTHER_MCP_REQUESTER });
   clock.advance(60_001);
   const flipped = await live.markExpiredPendingAsTimeout();
   assert.deepEqual([...flipped.map((request) => request.id)].sort(), [keep.request.id, pending.request.id].sort());
@@ -236,4 +240,103 @@ test("request ids are path-encoded, so a hostile id never escapes the requests d
   const missing = await live.writeDecision("../escape", "denied");
   assert.equal(missing.request, null);
   assert.equal(missing.changed, false);
+});
+
+const CLIENT_TOKEN = "mosa_live_deletion_test_client_token_0123456789abcdef";
+const CAPTURE_TOKEN = "mosa_live_deletion_test_capture_token";
+
+test("the real runtime routes: viewer presence writes and clears, the queue lists unexpired pending, decisions answer 200/409/404, and the gate rejects tokenless calls", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "mosa-live-deletion-runtime-"));
+  deferTestPathRemoval(root, { recursive: true, force: true });
+  const libraryDir = join(root, "library");
+  await mkdir(libraryDir, { recursive: true });
+  // Seed through the factory so the fresh library is marked complete (the
+  // runtime refuses an unmarked database).
+  const seedStore = createAssetStore({
+    projectRoot: root,
+    managerDir: root,
+    libraryDir,
+    explicitLibraryDir: libraryDir,
+    assetsRoot: join(libraryDir, "assets"),
+  });
+  await seedStore.ensureProject("default");
+  seedStore.close();
+
+  const runtime = await startMosaRuntime({
+    port: 0,
+    projectRoot: root,
+    libraryDir,
+    assetsRoot: join(libraryDir, "assets"),
+    ...isolatedSourceOptions(root),
+    clientToken: CLIENT_TOKEN,
+    webCaptureToken: CAPTURE_TOKEN,
+    maintenanceStartDelayMs: 50,
+  });
+  t.after(() => runtime.stop());
+  const authed = (path, init = {}) => fetch(`${runtime.url}${path}`, {
+    ...init,
+    headers: { "x-mosa-client-token": CLIENT_TOKEN, ...(init.body ? { "content-type": "application/json" } : {}), ...(init.headers || {}) },
+  });
+  const live = createLiveDeletionRequests({ libraryDir, timeoutMs: 5000 });
+
+  // Tokenless calls are rejected by the same client gate as every other API path.
+  const tokenless = await fetch(`${runtime.url}/api/live-deletion-requests`);
+  assert.equal(tokenless.status, 401);
+
+  // Presence: a string assetId writes the record, null clears this pid's.
+  const posted = await authed("/api/viewer-presence", { method: "POST", body: JSON.stringify({ projectId: "default", assetId: "watched-asset" }) });
+  assert.equal(posted.status, 200);
+  const viewer = await live.readViewer();
+  assert.equal(viewer.assetId, "watched-asset");
+  assert.equal(viewer.projectId, "default");
+  assert.equal(Number(viewer.pid), process.pid, "the record names this service process");
+  const cleared = await authed("/api/viewer-presence", { method: "POST", body: JSON.stringify({ projectId: "default", assetId: null }) });
+  assert.equal(cleared.status, 200);
+  assert.equal(await live.readViewer(), null);
+
+  // Bad body: neither a string nor null.
+  const bad = await authed("/api/viewer-presence", { method: "POST", body: JSON.stringify({ projectId: "default", assetId: 42 }) });
+  assert.equal(bad.status, 400);
+
+  // Queue: only pending and unexpired requests, oldest first. Tiny waits keep
+  // the createdAt stamps distinct so the order assertion is deterministic.
+  await authed("/api/viewer-presence", { method: "POST", body: JSON.stringify({ projectId: "default", assetId: "asset-x" }) });
+  const fresh = createLiveDeletionRequests({ libraryDir, timeoutMs: 60_000 });
+  const { request: first } = await fresh.createDeleteRequest({
+    projectId: "default", assetId: "asset-x", requester: { kind: "mcp", name: "Claude", pid: process.pid },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  const { request: second } = await fresh.createDeleteRequest({
+    projectId: "default", assetId: "asset-x", requester: { kind: "mcp", name: "Cursor", pid: process.pid },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  const shortLived = createLiveDeletionRequests({ libraryDir, timeoutMs: 30 });
+  const { request: expiring } = await shortLived.createDeleteRequest({
+    projectId: "default", assetId: "asset-x", requester: { kind: "mcp", name: "Codex", pid: process.pid },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  const listed = await authed("/api/live-deletion-requests");
+  assert.equal(listed.status, 200);
+  const listPayload = await listed.json();
+  assert.ok(Number.isFinite(listPayload.now), "the list carries the server's now");
+  assert.deepEqual(listPayload.requests.map((row) => row.id), [first.id, second.id],
+    "only unexpired pending rows, creation order");
+  const listedRow = listPayload.requests[1];
+  assert.equal(listedRow.requester.kind, "mcp");
+  assert.equal(listedRow.requester.name, "Cursor");
+  assert.equal(listedRow.expiresAt, second.expiresAt);
+
+  // Decision: unknown id -> 404; expired -> 409 with a timeout write; valid -> 200.
+  const missing = await authed("/api/live-deletion-requests/does-not-exist/decision", { method: "POST", body: JSON.stringify({ result: "deny" }) });
+  assert.equal(missing.status, 404);
+  const expiredDecision = await authed(`/api/live-deletion-requests/${encodeURIComponent(expiring.id)}/decision`, { method: "POST", body: JSON.stringify({ result: "allow" }) });
+  assert.equal(expiredDecision.status, 409, "an expired request answers 409");
+  assert.equal((await fresh.readRequest(expiring.id)).status, "timeout", "the expired row is written as timeout");
+
+  const allow = await authed(`/api/live-deletion-requests/${encodeURIComponent(first.id)}/decision`, { method: "POST", body: JSON.stringify({ result: "allow" }) });
+  assert.equal(allow.status, 200);
+  assert.equal((await fresh.readRequest(first.id)).status, "allowed");
+  const deny = await authed(`/api/live-deletion-requests/${encodeURIComponent(second.id)}/decision`, { method: "POST", body: JSON.stringify({ result: "deny" }) });
+  assert.equal(deny.status, 200);
+  assert.equal((await fresh.readRequest(second.id)).status, "denied");
 });

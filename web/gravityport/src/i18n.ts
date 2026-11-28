@@ -467,9 +467,6 @@ const english: Record<string, string> = {
   "{count} 个素材因离线空间不足，仅保留了网址或已被移除。": "{count} captures were kept as URLs only or removed because offline storage ran out.",
   "1 个素材仅保存了网址。网址过期后可能无法收录。": "1 capture was saved as a URL only. It may not be recoverable once the URL expires.",
   "{count} 个素材仅保存了网址。网址过期后可能无法收录。": "{count} captures were saved as URLs only. They may not be recoverable once the URLs expire.",
-  "同步即梦中的删除": "Sync Jimeng deletions",
-  "在即梦网站中删除的作品，对应素材将移到回收站。在 GravityPort 中收藏、评分、分组或加了标签的素材不会被移动。": "Assets deleted on the Jimeng website are moved to Trash. Assets favorited, rated, grouped, or tagged in GravityPort are not moved.",
-  "无法保存同步设置": "Couldn’t save sync setting",
   "安装浏览器扩展（装一次，以后跟随 App 自动更新）：": "Install the browser extension once to receive automatic updates with the app:",
   "1. 复制扩展文件夹位置": "1. Copy the extension folder location",
   "复制位置": "Copy location",
@@ -659,17 +656,14 @@ const english: Record<string, string> = {
   "{seconds} 秒内不回应将视为不允许": "No response within {seconds} seconds counts as Don’t Allow",
   // Task 383: trash toolbar line left of the 清空回收站 button.
   "清空可腾出约 {size}": "Emptying frees about {size}",
-  // Task 385 — live deletion confirmation (MCP / Jimeng delete sync).
+  // Task 385 — live deletion confirmation (MCP).
   "允许 {name} 删除这张素材吗？": "Allow {name} to delete this asset?",
-  "允许「即梦删除同步」删除这张素材吗？": "Allow Jimeng delete sync to delete this asset?",
   "允许一个 AI 助手删除这张素材吗？": "Allow an AI assistant to delete this asset?",
   "允许后，这张素材会被移进回收站。": "If allowed, this asset moves to Trash.",
   "来自：{name}（MCP）": "From: {name} (MCP)",
   "来自：AI 助手（MCP）": "From: AI assistant (MCP)",
-  "来自：即梦删除同步": "From: Jimeng delete sync",
   "允许删除": "Allow deletion",
   "已拒绝 {name} 的删除请求（超时）": "Declined {name}’s deletion request (timed out)",
-  "已拒绝「即梦删除同步」的删除请求（超时）": "Declined Jimeng delete sync’s deletion request (timed out)",
   "已拒绝 AI 助手的删除请求（超时）": "Declined the AI assistant’s deletion request (timed out)",
 
   // ── 学习库（任务 459）──

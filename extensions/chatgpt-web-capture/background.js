@@ -23,8 +23,9 @@ const CAPTURE_QUEUE_MAX_BYTES = 512 * 1024 * 1024;
 // the byte budget or the safety cap forced it. Lives in chrome.storage.local
 // and resets once the queue is empty again (review 2-2).
 const CAPTURE_QUEUE_EVICTIONS_KEY = "mosaCaptureQueueEvictionsV1";
-const DELETION_QUEUE_KEY = "mosaDeletionQueueV1";
-const DELETION_BATCH_MAX_ITEMS = 200;
+// Jimeng delete sync was removed in 0.15.53; an update clears the notices
+// earlier versions left queued for GravityPort.
+const LEGACY_DELETION_QUEUE_KEY = "mosaDeletionQueueV1";
 const CAPTURE_MEDIA_DB = "mosa-web-capture-media-v1";
 const CAPTURE_MEDIA_STORE = "media";
 const LEGACY_DEV_TOKEN = "mosa-web-capture-dev";
@@ -220,7 +221,6 @@ function senderAllowedForMessage(message, sender) {
   if (message.type === "mosa.reportConversationTurns") return context.provider === "chatgpt";
   if (message.type === "mosa.probeFlowMedia") return context.provider === "flow";
   if (message.type === "mosa.fetchMidjourneyOriginal") return context.provider === "midjourney";
-  if (message.type === "mosa.reportProviderDeletions") return context.provider === "jimeng";
   if (["mosa.beginVideoTransfer", "mosa.videoTransferChunk", "mosa.commitVideoTransfer", "mosa.abortVideoTransfer"].includes(message.type)) {
     return context.provider === "flow" || context.provider === "google-ai-studio" || context.provider === "jimeng" || context.provider === "midjourney";
   }
@@ -774,122 +774,6 @@ function reportConversationTurnsThrottled(payload = {}) {
         });
     }, TURN_BINDING_REPORT_THROTTLE_MS);
   });
-}
-
-// Jimeng deletion notices when GravityPort is offline. Like capture tickets,
-// they queue in chrome.storage.local (never in the 512MB media budget), are
-// deduplicated per item id and expire after 7 days. The App endpoint accepts
-// at most 200 items per POST (lib/provider-deletion-sync.mjs), so the queue
-// flushes in 200-item batches until it is empty or the App goes unreachable.
-let deletionQueueMutationPromise = Promise.resolve();
-
-function mutateDeletionQueue(operation) {
-  const run = deletionQueueMutationPromise.catch(() => undefined).then(operation);
-  deletionQueueMutationPromise = run.catch(() => undefined);
-  return run;
-}
-
-async function readProviderDeletionQueue() {
-  const stored = await chrome.storage.local.get({ [DELETION_QUEUE_KEY]: [] });
-  const now = Date.now();
-  return (Array.isArray(stored[DELETION_QUEUE_KEY]) ? stored[DELETION_QUEUE_KEY] : [])
-    .filter((entry) => entry && entry.provider && entry.itemId && now - Number(entry.createdAt || 0) <= CAPTURE_QUEUE_MAX_AGE_MS);
-}
-
-function deletionQueueEntryKey(entry) {
-  return `${String(entry?.provider || "")}\u001f${String(entry?.itemId || "")}`;
-}
-
-async function queueProviderDeletions(provider, items) {
-  await mutateDeletionQueue(async () => {
-    const queue = await readProviderDeletionQueue();
-    const seen = new Set(queue.map(deletionQueueEntryKey));
-    for (const item of items) {
-      const key = `${provider}\u001f${item.itemId}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      queue.push({ provider, recordId: item.recordId, itemId: item.itemId, createdAt: Date.now() });
-    }
-    await chrome.storage.local.set({ [DELETION_QUEUE_KEY]: queue });
-  });
-}
-
-// Delivers every queued deletion notice in ≤200-item batches. Delivered
-// batches and permanently refused batches (other 4xx) leave the queue; the
-// App being gone, a timeout, 5xx and 401/403 (pairing broken) keep the rest
-// queued for the next drain, exactly like capture tickets.
-async function flushProviderDeletionQueue() {
-  const queue = await readProviderDeletionQueue();
-  if (!queue.length) return { delivered: 0, pending: 0 };
-  const settings = await getSettings();
-  const token = String(settings.mosaToken || "").trim();
-  if (!token) return { delivered: 0, pending: queue.length };
-  let baseUrl;
-  try {
-    baseUrl = normalizeBaseUrl(settings.mosaBaseUrl || DEFAULTS.mosaBaseUrl);
-  } catch {
-    return { delivered: 0, pending: queue.length };
-  }
-  if (await verifyServiceIdentity(baseUrl, token) !== "ok") return { delivered: 0, pending: queue.length };
-  const settled = new Set();
-  let delivered = 0;
-  for (let start = 0; start < queue.length; start += DELETION_BATCH_MAX_ITEMS) {
-    const batch = queue.slice(start, start + DELETION_BATCH_MAX_ITEMS);
-    try {
-      const response = await fetchWithTimeout(`${baseUrl}/api/ingest/web-capture-provider-deletions`, {
-        method: "POST",
-        headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
-        body: JSON.stringify({
-          provider: batch[0].provider,
-          items: batch.map(({ recordId, itemId }) => ({ recordId, itemId })),
-        }),
-        cache: "no-cache",
-      }, 3_000);
-      await response.arrayBuffer().catch(() => {});
-      if (response.ok) {
-        for (const entry of batch) settled.add(deletionQueueEntryKey(entry));
-        delivered += batch.length;
-        continue;
-      }
-      const error = ingestResponseError(`GravityPort deletion report failed (${response.status})`, response.status);
-      if (classifyCaptureError(error) === "permanent") {
-        for (const entry of batch) settled.add(deletionQueueEntryKey(entry));
-        continue;
-      }
-      break;
-    } catch {
-      // App gone or request timed out: the rest of the queue stays.
-      break;
-    }
-  }
-  if (settled.size) {
-    await mutateDeletionQueue(async () => {
-      const current = await readProviderDeletionQueue();
-      const next = current.filter((entry) => !settled.has(deletionQueueEntryKey(entry)));
-      if (next.length !== current.length) {
-        await chrome.storage.local.set({ [DELETION_QUEUE_KEY]: next });
-      }
-    });
-  }
-  return { delivered, pending: queue.length - settled.size };
-}
-
-async function reportProviderDeletionsToMosa(payload = {}) {
-  const provider = String(payload?.provider || "").trim().toLowerCase();
-  const rawItems = Array.isArray(payload?.items) ? payload.items : [];
-  const items = rawItems
-    .map((entry) => ({
-      recordId: String(entry?.recordId || "").trim().slice(0, 128),
-      itemId: String(entry?.itemId || "").trim(),
-    }))
-    .filter((entry) => /^\d{1,32}$/.test(entry.itemId));
-  if (provider !== "jimeng" || !items.length) return { reported: false, reason: "empty" };
-  // Queue first, then try to deliver: a notice recorded while GravityPort is
-  // closed must survive exactly like a queued capture (review 2-2 E).
-  await queueProviderDeletions(provider, items);
-  const outcome = await flushProviderDeletionQueue().catch(() => ({ delivered: 0 }));
-  if (outcome.delivered > 0) return { reported: true, status: 200 };
-  return { reported: false, reason: "queued" };
 }
 
 async function mosaReachable() {
@@ -1514,25 +1398,21 @@ chrome.windows?.onRemoved?.addListener((windowId) => {
   });
 });
 
-chrome.runtime.onStartup?.addListener(() => { void drainCaptureQueue(); void flushProviderDeletionQueue(); });
+chrome.runtime.onStartup?.addListener(() => { void drainCaptureQueue(); });
 chrome.runtime.onInstalled?.addListener(() => {
   chrome.alarms?.create?.(CAPTURE_QUEUE_ALARM, { periodInMinutes: 1 });
   void drainCaptureQueue();
-  void flushProviderDeletionQueue();
+  void chrome.storage.local.remove(LEGACY_DELETION_QUEUE_KEY).catch(() => {});
 });
 chrome.alarms?.onAlarm?.addListener((alarm) => {
   if (alarm?.name === CAPTURE_QUEUE_ALARM) {
     void expireDesktopSyncJob();
     void reportCaptureQueueStatus().finally(() => drainCaptureQueue());
-    // Deletion notices ride the same minute beat; they queue on their own and
-    // never touch the capture queue's byte budget.
-    void flushProviderDeletionQueue();
   }
 });
 chrome.alarms?.create?.(CAPTURE_QUEUE_ALARM, { periodInMinutes: 1 });
 void drainCaptureQueue();
 void reportCaptureQueueStatus();
-void flushProviderDeletionQueue();
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!message || typeof message.type !== "string") return false;
@@ -1587,17 +1467,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     reportConversationTurnsThrottled(message.payload)
       .then((result) => sendResponse({ ok: true, ...result }))
       .catch(() => sendResponse({ ok: true, reported: false }));
-    return true;
-  }
-
-  if (message.type === "mosa.reportProviderDeletions") {
-    // Best effort deletion sync: never surface failures to the page.
-    reportProviderDeletionsToMosa(message.payload)
-      .then((result) => sendResponse({ ok: true, ...result }))
-      .catch((error) => sendResponse({
-        ok: false,
-        error: error instanceof Error ? error.message : String(error),
-      }));
     return true;
   }
 
