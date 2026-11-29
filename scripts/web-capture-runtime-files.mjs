@@ -14,6 +14,7 @@ export const WEB_CAPTURE_RUNTIME_FILES = Object.freeze([
   "provider-jimeng.js",
   "provider-midjourney.js",
   "provider-lovart.js",
+  "provider-pinterest.js",
   "provider-policy.js",
   "provider-sites.js",
 ]);

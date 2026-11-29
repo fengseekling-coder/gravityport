@@ -10,7 +10,8 @@
       ],
       "other": [
         "移除即梦删除同步，在即梦网站删除作品不再影响 GravityPort 中的素材。",
-        "浏览器扩展改为只随 GravityPort 提供并跟随 App 自动更新，官网不再单独提供扩展安装包；设置中的安装步骤附有官网图文教程链接。"
+        "浏览器扩展改为只随 GravityPort 提供并跟随 App 自动更新，官网不再单独提供扩展安装包；设置中的安装步骤附有官网图文教程链接。",
+        "新增在 Pinterest 网页上用浏览器扩展右键保存图片，保存原图并记录所在 Pin 的页面。"
       ]
     },
     "en": {
@@ -22,7 +23,8 @@
       ],
       "other": [
         "Removed Jimeng delete sync; deleting a work on the Jimeng site no longer affects assets in GravityPort.",
-        "Made the browser extension ship only with GravityPort and update with the App; the website no longer offers a separate extension package, and the install steps in Settings link to an illustrated guide on the website."
+        "Made the browser extension ship only with GravityPort and update with the App; the website no longer offers a separate extension package, and the install steps in Settings link to an illustrated guide on the website.",
+        "Added saving images from Pinterest's website with the browser extension's right-click menu; the original image is saved with the Pin page it came from."
       ]
     }
   },

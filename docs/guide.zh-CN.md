@@ -14,7 +14,7 @@ GravityPort 采用 [PolyForm Shield License 1.0.0](../LICENSE)，源码公开，
 
 - **Codex** 负责 AI 生成、理解和任务执行。
 - **Grok Build CLI** 可在本地生成图片与视频。
-- **网页生图扩展**可选，用于把 ChatGPT、Gemini、Flow、Google AI Studio、即梦（Jimeng）、Midjourney 和 Lovart 的网页成图/成片及其可用上下文发送到本机 GravityPort；开启自动入库后，也会代为收录 ChatGPT 桌面应用里生成的图片。
+- **网页生图扩展**可选，用于把 ChatGPT、Gemini、Flow、Google AI Studio、即梦（Jimeng）、Midjourney 和 Lovart 的网页成图/成片及其可用上下文发送到本机 GravityPort，也可以在 Pinterest 网页上右键手动保存图片；开启自动入库后，也会代为收录 ChatGPT 桌面应用里生成的图片。
 - **GravityPort** 负责自动收集、归档、检索和版本管理。
 - 另外还支持 **Cowart 画布归档**等集成：从 Cowart 画布自动归档快照，配置见下文「自动归档 → Cowart 画布」。
 
@@ -186,7 +186,7 @@ Cowart 快照可提供画布说明与来源，但不保证具有完整生图 Pro
 
 ### 侧栏
 
-左侧栏从上到下是「所有素材」「Pinterest」「待整理」「收藏」「回收站」，各自显示数量；下方是两个可折叠的分组区：「智能分组」按来源自动汇总素材（ChatGPT、Gemini、Flow、Google AI Studio、即梦、Midjourney、Lovart、Codex、Grok、Cowart，只显示有素材的来源），「我的分组」是你自己建的分组，旁边的加号可以新建。侧栏的 Pinterest 入口标着「即将上线」：Pinterest 的接入正在等待官方审核，通过前不开放新的连接，点进去和「设置 → 连接」里的 Pinterest 卡片同样显示「即将上线」。开放后在系统浏览器里授权一次，即可浏览自己的画板和 Pin；内容只在本机实时显示，不会存进素材库。这个视图里画廊工具栏、检视器、拖放导入和快捷键都不可用；在 Pin 上右键可以在查看器中打开、在 Pinterest 打开、打开来源网页、复制图片或复制 Pin 链接；复制图片只放进剪贴板，不会存进素材库。
+左侧栏从上到下是「所有素材」「Pinterest」「待整理」「收藏」「回收站」，各自显示数量；下方是两个可折叠的分组区：「智能分组」按来源自动汇总素材（ChatGPT、Gemini、Flow、Google AI Studio、即梦、Midjourney、Lovart、Pinterest、Codex、Grok、Cowart，只显示有素材的来源），「我的分组」是你自己建的分组，旁边的加号可以新建。侧栏的 Pinterest 入口标着「即将上线」：Pinterest 的接入正在等待官方审核，通过前不开放新的连接，点进去和「设置 → 连接」里的 Pinterest 卡片同样显示「即将上线」。开放后在系统浏览器里授权一次，即可浏览自己的画板和 Pin；内容只在本机实时显示，不会存进素材库。这个视图里画廊工具栏、检视器、拖放导入和快捷键都不可用；在 Pin 上右键可以在查看器中打开、在 Pinterest 打开、打开来源网页、复制图片或复制 Pin 链接；复制图片只放进剪贴板，不会存进素材库。想把 Pin 存进素材库，或之后拿去 AI 生成当参考图，在 Pinterest 网页上右键图片选「保存图片到 GravityPort」：保存的是原图，来源记为这张 Pin 的页面，出现在智能分组「Pinterest」里。
 
 ### 画廊
 

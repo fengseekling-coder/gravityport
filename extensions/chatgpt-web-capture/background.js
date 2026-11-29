@@ -61,7 +61,8 @@ const MOSA_AUTO_REPAIR_MIN_INTERVAL_MS = 10 * 60 * 1000;
 const serviceIdentityVerifiedUntil = new Map();
 let serviceIdentityState = "unknown";
 let pairingFlowPromise = null;
-const WEB_IMAGE_PROVIDERS = new Set(["chatgpt", "gemini", "flow", "google-ai-studio", "jimeng", "midjourney", "lovart"]);
+// Pinterest (2026-11-28) is manual right-click only; its adapter never captures automatically.
+const WEB_IMAGE_PROVIDERS = new Set(["chatgpt", "gemini", "flow", "google-ai-studio", "jimeng", "midjourney", "lovart", "pinterest"]);
 const WEB_VIDEO_PROVIDERS = new Set(["flow", "google-ai-studio", "jimeng", "midjourney"]);
 const MAX_IMAGE_BYTES = 15 * 1024 * 1024;
 const MAX_VIDEO_BYTES = 96 * 1024 * 1024;
@@ -81,6 +82,8 @@ const REMOTE_MEDIA_HOSTS = new Set([
   // lookalike suffix host must not pass.
   "a.lovart.ai",
   "assets-persist.lovart.ai",
+  // Pinterest Pin images (manual saves).
+  "i.pinimg.com",
 ]);
 let settingsMigration;
 let queueDrainPromise;
@@ -221,6 +224,7 @@ function senderAllowedForMessage(message, sender) {
   if (message.type === "mosa.reportConversationTurns") return context.provider === "chatgpt";
   if (message.type === "mosa.probeFlowMedia") return context.provider === "flow";
   if (message.type === "mosa.fetchMidjourneyOriginal") return context.provider === "midjourney";
+  if (message.type === "mosa.fetchPinterestOriginal") return context.provider === "pinterest";
   if (["mosa.beginVideoTransfer", "mosa.videoTransferChunk", "mosa.commitVideoTransfer", "mosa.abortVideoTransfer"].includes(message.type)) {
     return context.provider === "flow" || context.provider === "google-ai-studio" || context.provider === "jimeng" || context.provider === "midjourney";
   }
@@ -1637,6 +1641,16 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
+  if (message.type === "mosa.fetchPinterestOriginal") {
+    fetchPinterestOriginal(message.imageUrl)
+      .then((result) => sendResponse({ ok: true, ...result }))
+      .catch((error) => sendResponse({
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+      }));
+    return true;
+  }
+
   if (message.type === "mosa.openOptions") {
     chrome.runtime.openOptionsPage()
       .then(() => sendResponse({ ok: true }))
@@ -1963,6 +1977,76 @@ async function fetchMidjourneyOriginal(previewUrl) {
     }
   }
   throw lastError || new Error("Midjourney original download failed.");
+}
+
+// Pinterest pages show /236x/, /474x/ or /736x/ renditions; the full image
+// sits under /originals/ with the same hash, possibly with another extension.
+// The URL is validated and re-derived so a page can never point this at an
+// arbitrary origin; requests carry no cookies.
+const PINTEREST_IMAGE_FILE = /^([0-9a-f]{32})\.(jpe?g|png|webp|gif)$/i;
+const PINTEREST_ORIGINAL_EXTENSIONS = ["jpg", "png", "gif", "webp"];
+
+function pinterestOriginalCandidates(imageUrl) {
+  let parsed;
+  try {
+    parsed = new URL(String(imageUrl || ""));
+  } catch {
+    throw new Error("Invalid Pinterest image URL.");
+  }
+  if (parsed.protocol !== "https:" || parsed.hostname.toLowerCase() !== "i.pinimg.com" || parsed.username || parsed.password || parsed.port) {
+    throw new Error("Unsupported Pinterest image URL.");
+  }
+  const segments = parsed.pathname.split("/").filter(Boolean);
+  const file = PINTEREST_IMAGE_FILE.exec(segments[segments.length - 1] || "");
+  // <size>/ab/cd/ef/<hash>.<ext>: the three directory levels mirror the hash.
+  if (!file || segments.length !== 5) throw new Error("Unsupported Pinterest image URL.");
+  const directories = segments.slice(1, 4).join("/");
+  const hash = file[1].toLowerCase();
+  const ownExtension = file[2].toLowerCase() === "jpeg" ? "jpg" : file[2].toLowerCase();
+  const extensions = [ownExtension, ...PINTEREST_ORIGINAL_EXTENSIONS.filter((ext) => ext !== ownExtension)];
+  return [
+    ...extensions.map((ext) => ({ url: `https://i.pinimg.com/originals/${directories}/${hash}.${ext}`, variant: "original" })),
+    { url: `https://i.pinimg.com/736x/${directories}/${hash}.jpg`, variant: "preview" },
+  ];
+}
+
+async function fetchPinterestOriginal(imageUrl) {
+  const candidates = pinterestOriginalCandidates(imageUrl);
+  let lastError = null;
+  for (const candidate of candidates) {
+    try {
+      const response = await fetchWithTimeout(candidate.url, { credentials: "omit", cache: "no-cache" }, 20_000);
+      if (!response.ok) {
+        lastError = mediaDownloadError(`Pinterest original download failed (${response.status})`, response.status);
+        response.body?.cancel?.().catch?.(() => {});
+        continue;
+      }
+      const contentType = String(response.headers.get("content-type") || "").split(";", 1)[0].trim().toLowerCase();
+      if (contentType && !contentType.startsWith("image/")) {
+        lastError = new Error("Pinterest original did not return an image.");
+        response.body?.cancel?.().catch?.(() => {});
+        continue;
+      }
+      const blob = await response.blob();
+      if (!blob || blob.size < 100) {
+        lastError = new Error("Pinterest original empty/too small");
+        continue;
+      }
+      if (blob.size > MAX_IMAGE_BYTES) {
+        throw new Error("Pinterest original exceeds GravityPort capture size limit.");
+      }
+      return {
+        imageBase64: bufferToBase64(await blob.arrayBuffer()),
+        mimeType: contentType || blob.type || "image/jpeg",
+        finalUrl: response.url || candidate.url,
+        variant: candidate.variant,
+      };
+    } catch (error) {
+      if (error instanceof Error && /exceeds GravityPort capture size limit/.test(error.message)) throw error;
+      lastError = error instanceof Error ? error : new Error(String(error));
+    }
+  }
+  throw lastError || new Error("Pinterest original download failed.");
 }
 
 function migrateSettingsToLocal() {
@@ -2580,6 +2664,8 @@ async function refreshContextMenus() {
       "https://jimeng.jianying.com/*",
       "https://www.midjourney.com/*",
       "https://www.lovart.ai/*",
+      // Pinterest: manual saves only (provider-pinterest.js).
+      ...(globalThis.MosaProviderPolicy?.PINTEREST_DOCUMENT_PATTERNS || []),
     ],
   });
   chrome.contextMenus.create({

@@ -29,6 +29,7 @@
     "https://www.lovart.ai/*",
     "https://a.lovart.ai/*",
     "https://assets-persist.lovart.ai/*",
+    "https://i.pinimg.com/*",
     "http://127.0.0.1/*",
     "http://localhost/*"
   ],
@@ -97,6 +98,33 @@
     {
       "matches": ["https://www.lovart.ai/*"],
       "js": ["provider-policy.js", "provider-lovart.js"],
+      "run_at": "document_idle",
+      "all_frames": false
+    },
+    {
+      "matches": [
+        "https://*.pinterest.com/*",
+        "https://*.pinterest.co.uk/*",
+        "https://*.pinterest.ca/*",
+        "https://*.pinterest.com.au/*",
+        "https://*.pinterest.de/*",
+        "https://*.pinterest.fr/*",
+        "https://*.pinterest.jp/*",
+        "https://*.pinterest.es/*",
+        "https://*.pinterest.it/*",
+        "https://*.pinterest.ch/*",
+        "https://*.pinterest.at/*",
+        "https://*.pinterest.nz/*",
+        "https://*.pinterest.ie/*",
+        "https://*.pinterest.com.mx/*",
+        "https://*.pinterest.pt/*",
+        "https://*.pinterest.se/*",
+        "https://*.pinterest.dk/*",
+        "https://*.pinterest.cl/*",
+        "https://*.pinterest.ph/*",
+        "https://*.pinterest.co.kr/*"
+      ],
+      "js": ["provider-policy.js", "provider-pinterest.js"],
       "run_at": "document_idle",
       "all_frames": false
     }

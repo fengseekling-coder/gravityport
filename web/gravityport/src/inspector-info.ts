@@ -17,6 +17,7 @@ export const SOURCE_LABEL_MAP: Record<string, string> = {
   "web-jimeng": "即梦网页版",
   "web-midjourney": "Midjourney 网页版",
   "web-lovart": "Lovart 网页版",
+  "web-pinterest": "Pinterest 网页版",
   "mcp-agent": "AI 助手",
   "local-file": "手动导入",
 }
