@@ -6,7 +6,7 @@
         "固定侧栏与素材详情的标题行及侧栏底部的设置入口，内容较长时仅中间区域滚动。",
         "修复 Google Flow 新版页面无法通过右键菜单保存图片的问题，保存内容为原图。",
         "修复同一时刻记录的多条生成记录在列表中顺序颠倒的问题。",
-        "修复从堆叠返回素材库时短暂卡顿、缩略图闪黑的问题，返回后立即显示原来的位置。"
+        "修复进出堆叠时缩略图闪黑、返回素材库时短暂卡顿的问题，返回后立即显示原来的位置。"
       ],
       "other": [
         "移除即梦删除同步，在即梦网站删除作品不再影响 GravityPort 中的素材。",
@@ -19,7 +19,7 @@
         "Kept the sidebar and asset details headers, and the settings entry at the bottom of the sidebar, in place so that only the content between them scrolls.",
         "Fixed right-click saving of images on the new Google Flow page; the saved file is the original image.",
         "Fixed generation records made at the same moment being listed out of order.",
-        "Fixed a brief stall and black thumbnail flash when returning to the library from a stack; the previous position now appears immediately."
+        "Fixed black thumbnail flashes when entering or leaving a stack and a brief stall when returning to the library; the previous position now appears immediately."
       ],
       "other": [
         "Removed Jimeng delete sync; deleting a work on the Jimeng site no longer affects assets in GravityPort.",

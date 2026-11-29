@@ -82,6 +82,7 @@ import type { AlreadyInLibraryEntry } from "./import-pipeline"
 import { VideoPosterQueue } from "./video-poster"
 import { MenuRow } from "./MenuRow"
 import { isVideoUrl, ThumbMedia, VideoMark } from "./ThumbMedia"
+import { needsImagePlaceholder } from "./original-display"
 import { GroupDialogs } from "./GroupDialogs"
 import { PINTEREST_ENTRY, SettingsDialog } from "./SettingsDialog"
 import { VersionSection } from "./VersionSection"
@@ -205,14 +206,56 @@ function onScreenThumbSources(grid: HTMLElement | null): string[] {
   return sources
 }
 
+/** A thumbnail to decode ahead of its card: either a resolved URL (a card
+ * that was on screen) or the card's own src/srcset/sizes, so the browser
+ * picks the very file the card will ask for. */
+type WarmSource = { src: string; srcSet?: string; sizes?: string }
+
+/** The grid's live column tracks — the inputs of the masonry model. */
+function readGalleryTracks(grid: HTMLElement): { columns: number; columnWidth: number; gap: number } | null {
+  const styles = getComputedStyle(grid)
+  const tracks = styles.gridTemplateColumns.split(/\s+/).map(value => Number.parseFloat(value)).filter(Number.isFinite)
+  const columnWidth = tracks[0] || 0
+  if (!(columnWidth > 0)) return null
+  return { columns: tracks.length, columnWidth, gap: Number.parseFloat(styles.columnGap) || 0 }
+}
+
+/** The thumbnails `list` will show on its first screen once it replaces the
+ * grid's content: lay it out with the grid's current tracks, at the restored
+ * position when the view has one (else the top), and describe each card's
+ * image exactly as the card renders it. Videos and undisplayable originals
+ * paint no decodable still, so they are skipped. */
+function firstScreenThumbs(list: MosaAsset[], grid: HTMLElement | null, record: GalleryScrollRecord | null | undefined): WarmSource[] {
+  if (!grid || !list.length) return []
+  const tracks = readGalleryTracks(grid)
+  if (!tracks) return []
+  const model = buildMasonryModel(list.map(a => a.height / a.width), tracks.columns, tracks.columnWidth, tracks.gap, { spanWide: true })
+  const styles = getComputedStyle(grid)
+  const padding = (Number.parseFloat(styles.paddingTop) || 0) + (Number.parseFloat(styles.paddingBottom) || 0)
+  const maxScrollTop = Math.max(0, model.totalHeight + padding - grid.clientHeight)
+  const ids = list.map(a => a.id)
+  const scrollTop = record ? resolveRestoredScrollTop(model, ids, record, grid.clientHeight, maxScrollTop) : 0
+  const sources: WarmSource[] = []
+  for (const index of locateMasonryWindow(model, scrollTop, grid.clientHeight, 0, WARM_DECODE_MAX_IMAGES)) {
+    const a = list[index]
+    const src = a.thumbnail_url
+    if (!src || isVideoUrl(src) || needsImagePlaceholder(src)) continue
+    sources.push({ src, srcSet: galleryImageSrcSet(a) || undefined, sizes: galleryImageSizes(model.placements[index].width) })
+  }
+  return sources
+}
+
 /** Decode `sources` off-DOM, waiting at most `budgetMs`. The images stay
  * referenced in `keep` until the next warm-up so their decoded bitmaps are
  * still cached when the real cards mount. */
-async function warmDecode(sources: string[], budgetMs: number, keep: { current: HTMLImageElement[] }): Promise<void> {
-  const images = sources.map(src => {
+async function warmDecode(sources: WarmSource[], budgetMs: number, keep: { current: HTMLImageElement[] }): Promise<void> {
+  const images = sources.map(source => {
     const image = new Image()
     image.decoding = "async"
-    image.src = src
+    // sizes and srcset before src, so the selection never starts on src alone.
+    if (source.sizes) image.sizes = source.sizes
+    if (source.srcSet) image.srcset = source.srcSet
+    image.src = source.src
     return image
   })
   keep.current = images
@@ -832,11 +875,20 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
           if (target > collected.length) await followUpPages(target)
         }
         if (controller.signal.aborted) return
-        // The thumbnails that were on screen when this view was left are the
-        // ones the restored position shows again: decode them before the swap.
-        // A hidden window shows no flash, and defers decoding anyway.
-        if (returning?.warm.length && document.visibilityState === "visible") {
-          await warmDecode(returning.warm, WARM_DECODE_BUDGET_MS, warmImagesRef)
+        // Decode the thumbnails the view's first frame shows before the swap,
+        // so the fresh cards never paint their black background: coming back
+        // to a kept view, the ones that were on screen when it was left (the
+        // restored position shows them again); entering a stack, the members
+        // that land on its first screen — mostly never downloaded, since only
+        // the cover showed outside, and lazy images would only start loading
+        // after that first frame. A hidden window shows no flash, and defers
+        // decoding anyway.
+        const warm = !isViewSwitch || document.visibilityState !== "visible" ? []
+          : returning?.warm.length ? returning.warm.map(src => ({ src }))
+            : stackId ? firstScreenThumbs(collected, gridRef.current, scrollMemoryRef.current.get(viewKey))
+              : []
+        if (warm.length) {
+          await warmDecode(warm, WARM_DECODE_BUDGET_MS, warmImagesRef)
           if (controller.signal.aborted) return
         }
         // 355: a sync fallback's same-view reload can land on a stack view
@@ -1619,15 +1671,13 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   const galleryRowModel = (): MasonryModel | null => {
     const grid = gridRef.current
     if (!grid) return null
-    const styles = getComputedStyle(grid)
-    const tracks = styles.gridTemplateColumns.split(/\s+/).map(value => Number.parseFloat(value)).filter(Number.isFinite)
-    const colWidth = tracks[0] || 0
-    if (!(colWidth > 0)) return null
-    const gap = Number.parseFloat(styles.columnGap) || 0
+    const tracks = readGalleryTracks(grid)
+    if (!tracks) return null
+    const { columns: trackCount, columnWidth: colWidth, gap } = tracks
     const ratios = assets.map(a => a.height / a.width)
-    const signature = galleryModelSignature(ratios, tracks.length, colWidth) + `|${gap}`
+    const signature = galleryModelSignature(ratios, trackCount, colWidth) + `|${gap}`
     if (rowModelRef.current?.key === signature) return rowModelRef.current.model
-    const model = buildMasonryModel(ratios, tracks.length, colWidth, gap, { spanWide: true })
+    const model = buildMasonryModel(ratios, trackCount, colWidth, gap, { spanWide: true })
     rowModelRef.current = { key: signature, model }
     return model
   }
