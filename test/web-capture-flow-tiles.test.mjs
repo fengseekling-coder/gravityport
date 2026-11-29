@@ -22,6 +22,13 @@ import {
 const FLOW = { host: "flow.google.com", pathname: "/project/p1" };
 const MEDIA_ID = "0f2c7a9e-5b1d-4c8a-9e2f-6a3b7c1d5e9f";
 const asbThumbnailUrl = (token) => `https://flow.google.com/asb/${token}`;
+// 11-29 real page (flow.google.com): a grid tile is /asb/<token>=s512-rw
+// (286×512), the edit view's enlarged image /asb/<token>=s0 (768×1376, the
+// original), and the edit view's rail and history thumbnails reuse the
+// tile's =s512-rw address. The media-id redirect endpoint answers with the
+// site's HTML shell there.
+const asbTileUrl = (token) => `${asbThumbnailUrl(token)}=s512-rw`;
+const asbOriginalUrl = (token) => `${asbThumbnailUrl(token)}=s0`;
 const flowRedirectUrl = (name) => `https://flow.google.com/api/trpc/media.getMediaUrlRedirect?name=${name}`;
 const flowFxRedirectUrl = (name) => `https://flow.google.com/fx/api/trpc/media.getMediaUrlRedirect?name=${name}`;
 const messagesOf = (harness, type) => harness.sentMessages.filter((entry) => entry.message?.type === type);
@@ -33,7 +40,7 @@ const visibleRect = (width = 800, height = 600) => ({
 /** A new-page grid tile: the exact outer path observed on the real page. */
 function newGridTileImage(overrides = {}) {
   return new FakeProviderImage({
-    src: asbThumbnailUrl("ANqvLO-token-1"),
+    src: asbTileUrl("ANqvLO-token-1"),
     alt: "显示用户图片的图块",
     attrs: { "data-media-id": MEDIA_ID, draggable: "true" },
     naturalWidth: 286,
@@ -60,6 +67,21 @@ function mountGridTile(harness, img) {
   return grid;
 }
 
+/**
+ * A media-id tile that is not rendered by flow-image-tile. No such tile was
+ * seen on the real page; it stands for whatever else (a video) Flow renders,
+ * which keeps the probe that tells an image from a video.
+ */
+function mountOtherMediaTile(harness, img) {
+  const inner = harness.document.createElement("div");
+  inner.appendChild(img);
+  const tileContainer = harness.document.createElement("flow-tile-container");
+  tileContainer.appendChild(inner);
+  harness.document.body.appendChild(tileContainer);
+  harness.document.images.push(img);
+  return tileContainer;
+}
+
 /** A new-page failure tile: a sibling tile component holding error text. */
 function mountFailureTile(harness, grid, text) {
   const imageTile = harness.document.createElement("flow-image-tile");
@@ -77,27 +99,36 @@ const runScan = async (harness) => {
   await harness.flush();
 };
 
-test("new-page grid tiles are scanned and probed through the redirect endpoint", async () => {
+test("new-page image tiles are captured as the =s0 original of their /asb/ token, without a probe", async () => {
   const harness = await createProviderSitesHarness({ autoCapture: true, ...FLOW });
   const tile = mountGridTile(harness, newGridTileImage());
   await harness.flush();
   await runScan(harness);
 
-  const probe = messagesOf(harness, "mosa.probeFlowMedia")[0];
-  assert.ok(probe, "the new tile is scanned and probed");
-  assert.equal(probe.message.url, flowFxRedirectUrl(MEDIA_ID));
-  assert.equal(probe.message.url.includes("/asb/"), false, "the /asb/ thumbnail is never probed");
-
+  assert.equal(messagesOf(harness, "mosa.probeFlowMedia").length, 0, "the dead redirect endpoint is not probed");
   const ingest = messagesOf(harness, "mosa.ingest")[0];
-  assert.ok(ingest, "the probe answer archives the media");
+  assert.ok(ingest, "the tile is archived");
   assert.equal(ingest.message.payload.provider, "flow");
-  assert.equal(ingest.message.payload.imageUrl, flowFxRedirectUrl(MEDIA_ID), "the capture uses the redirect endpoint");
-  assert.equal(ingest.message.payload.localMediaIdentity, flowFxRedirectUrl(MEDIA_ID));
+  assert.equal(ingest.message.payload.imageUrl, asbOriginalUrl("ANqvLO-token-1"), "the original, not the 512px tile");
+  assert.equal(ingest.message.payload.localMediaIdentity, asbOriginalUrl("ANqvLO-token-1"));
+  assert.equal(ingest.message.payload.width, 0, "the tile's 286×512 is not the original's size");
+  assert.equal(ingest.message.payload.height, 0);
   assert.equal(ingest.message.payload.promptStatus, "not-available", "a tile without cards has no Prompt");
   assert.equal(ingest.message.payload.prompt, undefined, "the Prompt stays empty instead of guessing");
 
   assert.deepEqual([...harness.state.seen], [`flow-media:${MEDIA_ID}`], "the dedupe key stays flow-media:<id>");
   assert.equal(harness.state.seen.has(tile.src), false, "the thumbnail URL is not a seen key");
+});
+
+test("a media-id tile outside flow-image-tile is still probed through the redirect endpoint", async () => {
+  const harness = await createProviderSitesHarness({ autoCapture: true, ...FLOW });
+  mountOtherMediaTile(harness, newGridTileImage());
+  await harness.flush();
+  await runScan(harness);
+
+  const probe = messagesOf(harness, "mosa.probeFlowMedia")[0];
+  assert.equal(probe?.message?.url, flowFxRedirectUrl(MEDIA_ID), "the probe tells an image from a video");
+  assert.equal(messagesOf(harness, "mosa.ingest")[0]?.message?.payload?.imageUrl, flowFxRedirectUrl(MEDIA_ID));
 });
 
 test("new-page tiles without a canonical data-media-id are never captured", async () => {
@@ -220,7 +251,7 @@ test("the same media id as /asb/ and as a redirect URL is captured once", async 
   const tile = mountGridTile(harness, newGridTileImage());
   await harness.flush();
   await runScan(harness);
-  assert.equal(messagesOf(harness, "mosa.probeFlowMedia").length, 1);
+  assert.equal(messagesOf(harness, "mosa.probeFlowMedia").length, 0);
   assert.equal(messagesOf(harness, "mosa.ingest").length, 1);
 
   // Flow rerenders the same generation with the redirect-src markup.
@@ -229,22 +260,22 @@ test("the same media id as /asb/ and as a redirect URL is captured once", async 
   tile.setAttribute("src", flowRedirectUrl(MEDIA_ID));
   await runScan(harness);
 
-  assert.equal(messagesOf(harness, "mosa.probeFlowMedia").length, 1, "the redirect markup is not probed again");
+  assert.equal(messagesOf(harness, "mosa.probeFlowMedia").length, 0, "the redirect markup is not probed for a captured id");
   assert.equal(messagesOf(harness, "mosa.ingest").length, 1, "the media is not captured twice");
   assert.deepEqual([...harness.state.seen], [`flow-media:${MEDIA_ID}`]);
 });
 
 // ---- Manual save (right-click) on the new grid: issue #363 ----
-// The context menu hands over the rendered src, which on the new grid is the
-// same-origin /asb/… address. Automatic capture keeps refusing that address
-// (thumbnail bytes); a manual save resolves it against the clicked element.
+// The context menu hands over the rendered src, which on the new page is a
+// same-origin /asb/… address. Whatever rendition was clicked, a manual save
+// archives the =s0 original of its token.
 
 const manualSave = (harness, imageUrl) => harness.dispatchRuntimeMessage({
   type: "mosa.capture.saveImageWithPrompt",
   imageUrl,
 });
 
-test("manual save of a grid tile archives the original through the redirect endpoint", async () => {
+test("manual save of a grid tile archives the =s0 original of its token", async () => {
   const harness = await createProviderSitesHarness({ autoCapture: false, ...FLOW });
   const tile = newGridTileImage();
   mountGridTile(harness, tile);
@@ -252,14 +283,13 @@ test("manual save of a grid tile archives the original through the redirect endp
 
   const response = await manualSave(harness, tile.src);
   assert.equal(response?.ok, true, "the save is accepted");
-  const probe = messagesOf(harness, "mosa.probeFlowMedia")[0];
-  assert.equal(probe?.message?.url, flowFxRedirectUrl(MEDIA_ID), "the original is looked up by media id");
+  assert.equal(messagesOf(harness, "mosa.probeFlowMedia").length, 0, "no media-id lookup");
   const payload = messagesOf(harness, "mosa.ingest")[0]?.message?.payload;
   assert.ok(payload, "the tile is archived");
   assert.equal(payload.captureMode, "manual");
   assert.equal(payload.mediaKind, "image");
-  assert.equal(payload.imageUrl, flowFxRedirectUrl(MEDIA_ID), "the archived bytes are the original, not the thumbnail");
-  assert.equal(payload.localMediaIdentity, flowFxRedirectUrl(MEDIA_ID), "the identity matches automatic capture, so one image is stored once");
+  assert.equal(payload.imageUrl, asbOriginalUrl("ANqvLO-token-1"), "the archived bytes are the original, not the thumbnail");
+  assert.equal(payload.localMediaIdentity, asbOriginalUrl("ANqvLO-token-1"), "the identity matches automatic capture");
 });
 
 test("manual save of a grid tile keeps its visible Prompt card", async () => {
@@ -277,7 +307,7 @@ test("manual save of a grid tile keeps its visible Prompt card", async () => {
   assert.equal(payload?.promptSource, "flow-visible-prompt");
 });
 
-test("manual save of a video tile archives the video the tile stands for", async () => {
+test("manual save of a media-id tile outside flow-image-tile archives the video it stands for", async () => {
   const videoUrl = "https://flow-content.google/video/generated-1.mp4";
   const harness = await createProviderSitesHarness({
     autoCapture: false,
@@ -285,7 +315,7 @@ test("manual save of a video tile archives the video the tile stands for", async
     probeFlowMedia: { ok: true, result: { mediaKind: "video", mediaUrl: videoUrl, mimeType: "video/mp4" } },
   });
   const tile = newGridTileImage();
-  mountGridTile(harness, tile);
+  mountOtherMediaTile(harness, tile);
   await harness.flush();
 
   const response = await manualSave(harness, tile.src);
@@ -297,14 +327,14 @@ test("manual save of a video tile archives the video the tile stands for", async
   assert.equal(payload?.imageUrl, undefined, "the poster thumbnail is not archived as an image");
 });
 
-test("manual save of a grid tile whose original cannot be reached saves nothing", async () => {
+test("manual save of a probed tile whose original cannot be reached saves nothing", async () => {
   const harness = await createProviderSitesHarness({
     autoCapture: false,
     ...FLOW,
     probeFlowMedia: { ok: false, error: "Flow media probe failed (503)" },
   });
   const tile = newGridTileImage();
-  mountGridTile(harness, tile);
+  mountOtherMediaTile(harness, tile);
   await harness.flush();
 
   const response = await manualSave(harness, tile.src);
@@ -313,14 +343,14 @@ test("manual save of a grid tile whose original cannot be reached saves nothing"
   assert.equal(messagesOf(harness, "mosa.ingest").length, 0, "the thumbnail never stands in for the original");
 });
 
-test("manual save of an enlarged /asb/ preview without a media id archives the image on screen", async () => {
+test("manual save of the edit view's enlarged image archives its =s0 original", async () => {
   const harness = await createProviderSitesHarness({ autoCapture: false, ...FLOW });
-  const previewUrl = `${asbThumbnailUrl("ANqvLO-token-preview")}=s0`;
+  const previewUrl = asbOriginalUrl("ANqvLO-token-preview");
   const preview = new FakeProviderImage({
     src: previewUrl,
-    naturalWidth: 1478,
-    naturalHeight: 3200,
-    rect: visibleRect(370, 800),
+    naturalWidth: 768,
+    naturalHeight: 1376,
+    rect: visibleRect(305, 546),
   });
   harness.document.body.appendChild(preview);
   harness.document.images.push(preview);
@@ -333,23 +363,47 @@ test("manual save of an enlarged /asb/ preview without a media id archives the i
   assert.equal(payload?.imageUrl, previewUrl);
   assert.equal(payload?.localMediaIdentity, previewUrl);
   assert.equal(payload?.captureMode, "manual");
-  assert.equal(payload?.width, 1478);
-  assert.equal(payload?.height, 3200);
 });
 
-test("manual save refuses /asb/ addresses that are thumbnails, off-origin, or not on the page", async () => {
-  const rejection = "无法保存：请在支持的网站上选择生成的图片";
+test("manual save of an edit-view rail or history thumbnail archives the =s0 original, prompted from the enlarged image", async () => {
   const harness = await createProviderSitesHarness({ autoCapture: false, ...FLOW });
-  // A thumbnail-sized /asb/ image with no usable media id.
-  const bare = newGridTileImage({ src: asbThumbnailUrl("token-bare"), attrs: { "data-media-id": "../x" } });
-  mountGridTile(harness, bare);
-  // A foreign host that merely copies the path shape.
-  const foreign = new FakeProviderImage({ src: "https://cdn.example.com/asb/token-foreign=s0", naturalWidth: 2048, naturalHeight: 2048, rect: visibleRect() });
-  harness.document.body.appendChild(foreign);
-  harness.document.images.push(foreign);
+  const token = "ANqvLO-token-edit";
+  // The rail thumbnail: the 512px rendition shown at 25px, no media id.
+  const rail = new FakeProviderImage({ src: asbTileUrl(token), naturalWidth: 286, naturalHeight: 512, rect: visibleRect(25, 25) });
+  // The enlarged image of the same token.
+  const enlarged = new FakeProviderImage({ src: asbOriginalUrl(token), naturalWidth: 768, naturalHeight: 1376, rect: visibleRect(305, 546) });
+  // The history thumbnail: the same 512px rendition shown at 108px.
+  const history = new FakeProviderImage({ src: asbTileUrl(token), naturalWidth: 286, naturalHeight: 512, rect: visibleRect(108, 193) });
+  for (const img of [rail, enlarged, history]) {
+    harness.document.body.appendChild(img);
+    harness.document.images.push(img);
+  }
   await harness.flush();
 
-  for (const imageUrl of [bare.src, foreign.src, `${asbThumbnailUrl("token-not-rendered")}=s0`, "https://flow.google.com/asb/"]) {
+  const response = await manualSave(harness, asbTileUrl(token));
+  assert.equal(response?.ok, true, "a thumbnail of a generated image is saved, not refused");
+  const payload = messagesOf(harness, "mosa.ingest")[0]?.message?.payload;
+  assert.equal(payload?.imageUrl, asbOriginalUrl(token), "the original, not the 512px rendition");
+  assert.equal(payload?.width, 0, "the size comes from the downloaded original");
+  assert.equal(messagesOf(harness, "mosa.probeFlowMedia").length, 0);
+});
+
+test("manual save refuses /asb/ addresses that are icons, off-origin, malformed, or not on the page", async () => {
+  const rejection = "无法保存：请在支持的网站上选择生成的图片";
+  const harness = await createProviderSitesHarness({ autoCapture: false, ...FLOW });
+  // An /asb/ image below the 128px edge (an icon or avatar).
+  const icon = new FakeProviderImage({ src: asbTileUrl("token-icon"), naturalWidth: 96, naturalHeight: 96, rect: visibleRect(32, 32) });
+  // A foreign host that merely copies the path shape.
+  const foreign = new FakeProviderImage({ src: "https://cdn.example.com/asb/token-foreign=s0", naturalWidth: 2048, naturalHeight: 2048, rect: visibleRect() });
+  // A same-origin /asb/ path that is not a single token.
+  const nested = new FakeProviderImage({ src: "https://flow.google.com/asb/token-a/token-b=s0", naturalWidth: 2048, naturalHeight: 2048, rect: visibleRect() });
+  for (const img of [icon, foreign, nested]) {
+    harness.document.body.appendChild(img);
+    harness.document.images.push(img);
+  }
+  await harness.flush();
+
+  for (const imageUrl of [icon.src, foreign.src, nested.src, asbOriginalUrl("token-not-rendered"), "https://flow.google.com/asb/"]) {
     const response = await manualSave(harness, imageUrl);
     assert.equal(response?.ok, false, imageUrl);
     assert.equal(response?.error, rejection, imageUrl);
@@ -377,5 +431,5 @@ test("automatic capture still ignores an enlarged /asb/ preview without a media 
 
   const ingests = messagesOf(harness, "mosa.ingest");
   assert.equal(ingests.length, 1, "only the tile is captured; its preview would store the same image twice");
-  assert.equal(ingests[0].message.payload.imageUrl, flowFxRedirectUrl(MEDIA_ID));
+  assert.equal(ingests[0].message.payload.imageUrl, asbOriginalUrl("ANqvLO-token-1"));
 });
