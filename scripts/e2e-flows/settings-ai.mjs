@@ -11,8 +11,9 @@
 // Round 1: without the entry switch the settings nav has no AI row. Round 2:
 // localStorage "gravityport.dev.ai-generation"="1" + reload reveals it. Then
 // through the real UI: add an OpenAI-format custom service pointing at the
-// 200 server, save the fake key (已保存 · 尾号 5678, input cleared), test the
-// connection (连接正常 · 可用 2 个模型), remove the service (key cascades),
+// 200 server, save the fake key (the row folds back to name + status, input
+// cleared; opening the row shows 尾号 5678), test the connection
+// (连接正常 · 可用 2 个模型), remove the service (key cascades),
 // repeat against the 401 server (密钥不对或没有权限（401）), delete the key,
 // and finally read ai-credentials.json raw bytes in Node: the fake key must
 // not appear anywhere.
@@ -135,14 +136,34 @@ export async function run(ctx) {
     await openSettings(cdp, "settings open again");
     await waitForUi(cdp, `Array.from(document.querySelectorAll('.settings-nav button')).some((button) => button.textContent.trim() === 'AI')`, "AI nav row appears");
     await clickCenter(cdp, `Array.from(document.querySelectorAll('.settings-nav button')).find((button) => button.textContent.trim() === 'AI')`);
-    await waitForUi(cdp, `Boolean(document.querySelector('.settings-modal .ai-services')) && Boolean(document.querySelector('.settings-modal .ai-uses'))`, "two AI cards (.ai-services and .ai-uses)");
+    // 11-29：第一次打开（一家都没连）只有服务卡和一句空态说明，用途卡不显示；
+    // 密钥存放那句在展开的服务行里（见下面 addCustomService 之后）。
+    await waitForUi(cdp, `Boolean(document.querySelector('.settings-modal .ai-services')) && !document.querySelector('.settings-modal .ai-uses')`, "first open: services card only, no uses card yet");
     await waitForUi(cdp,
-      `document.querySelector('.ai-services .settings-card-desc')?.textContent.includes('密钥只保存在本机')`,
-      "service card privacy line");
+      `document.querySelector('.ai-services .settings-card-desc')?.textContent.includes('还没有连接服务')`,
+      "service card empty-state line");
+
+    // --- Round 3: custom service -> save key -> auto-test OK ---
+    const fakeKeyRecord = { savedShown: false, inputCleared: false, autoTestOk: false, testMessage: null };
+    const addedServiceId = await addCustomService(cdp, `http://127.0.0.1:${server200.port}/v1`);
+    await waitForUi(cdp,
+      `document.querySelector('.ai-service-row.editing[data-service-id="${addedServiceId}"] .ai-service-hint')?.textContent.includes('密钥只保存在本机')`,
+      "privacy line inside the open service row");
+    await saveKey(cdp, FAKE_KEY);
+    // 保存后这一行收起，不点任何按钮，自动测试连接。
+    await waitForUi(cdp,
+      `document.querySelector('.ai-service-row[data-service-id="${addedServiceId}"] .ai-status-line')?.textContent?.includes('连接正常')`,
+      "auto-test connection ok line");
+    fakeKeyRecord.autoTestOk = true;
+    await waitForUi(cdp,
+      `!document.querySelector('.ai-service-row[data-service-id="${addedServiceId}"] .ai-key-input') && !document.querySelector('.ai-service-row[data-service-id="${addedServiceId}"] .settings-action-btn')`,
+      "saved row folds back to name + status, no buttons");
+    // 连上第一家后用途卡出现：四行，各自一个模型下拉。
+    await waitForUi(cdp, `Boolean(document.querySelector('.settings-modal .ai-uses'))`, "uses card appears once a service is connected");
     const useRowsMeta = await cdp.evaluate(`Array.from(document.querySelectorAll('.ai-uses .ai-use-row')).map((row) => ({
       role: row.getAttribute('data-role'),
       label: row.querySelector('.ai-use-label')?.textContent?.trim() || '',
-      ariaLabel: row.querySelector('.toolbar-select')?.getAttribute('aria-label') || '',
+      ariaLabel: row.querySelector('.ai-use-model .toolbar-select')?.getAttribute('aria-label') || '',
     }))`);
     const expectedUseRows = [
       { role: "analysis", label: "逐张分析", ariaLabel: "逐张分析" },
@@ -153,20 +174,6 @@ export async function run(ctx) {
     if (JSON.stringify(useRowsMeta) !== JSON.stringify(expectedUseRows)) {
       throw new Error(`unexpected use rows: ${JSON.stringify(useRowsMeta)}`);
     }
-
-    // --- Round 3: custom service -> save key -> auto-test OK ---
-    const fakeKeyRecord = { savedShown: false, inputCleared: false, autoTestOk: false, testMessage: null };
-    const addedServiceId = await addCustomService(cdp, `http://127.0.0.1:${server200.port}/v1`);
-    await saveKey(cdp, FAKE_KEY);
-    await waitForUi(cdp,
-      `document.querySelector('.ai-service-row[data-service-id="${addedServiceId}"]')?.textContent?.includes('尾号 5678')`,
-      "尾号 5678 on service row");
-    fakeKeyRecord.savedShown = true;
-    // 保存后不点任何按钮，自动测试连接。
-    await waitForUi(cdp,
-      `document.querySelector('.ai-service-row[data-service-id="${addedServiceId}"] .ai-status-line')?.textContent?.includes('连接正常 · 可用 2 个模型')`,
-      "auto-test connection ok line");
-    fakeKeyRecord.autoTestOk = true;
     const inputsAfterSave = await cdp.evaluate(`Array.from(document.querySelectorAll('.ai-key-input')).map((el) => el.value)`);
     if (inputsAfterSave.some((value) => value !== "")) {
       throw new Error(`save succeeded but a key input still holds text: ${JSON.stringify(inputsAfterSave)}`);
@@ -176,9 +183,12 @@ export async function run(ctx) {
     fakeKeyRecord.testMessage = okLine;
     console.log(`[e2e] settings-ai auto-test ok (no button clicked): ${okLine}`);
 
-    // 点「更换」→ 密码框重新出现且是空值 → 点「取消」回到平时。
-    await clickCenter(cdp, `Array.from(document.querySelectorAll('.ai-service-row[data-service-id="${addedServiceId}"] .ai-service-actions .settings-action-btn')).find((el) => el.textContent.trim() === '更换')`);
-    await waitForUi(cdp, `Boolean(document.querySelector('.ai-service-row[data-service-id="${addedServiceId}"] .ai-key-input'))`, "更换 reopens the key input");
+    // 点这一行 → 展开：名字后出现尾号，密码框重新出现且是空值 → 点「取消」回到平时。
+    await expandService(cdp, addedServiceId);
+    await waitForUi(cdp,
+      `document.querySelector('.ai-service-row[data-service-id="${addedServiceId}"] .ai-service-head')?.textContent?.includes('尾号 5678') && document.querySelector('.ai-service-row[data-service-id="${addedServiceId}"] .ai-service-head .ai-status-line')?.textContent?.includes('连接正常 · 可用 2 个模型')`,
+      "open service row shows 尾号 5678 and the full test result (连接正常 · 可用 2 个模型)");
+    fakeKeyRecord.savedShown = true;
     const reopened = await cdp.evaluate(`Array.from(document.querySelectorAll('.ai-key-input')).map((el) => el.value)`);
     if (reopened.length < 1 || reopened.some((value) => value !== "")) {
       throw new Error(`reopened key inputs not all empty: ${JSON.stringify(reopened)}`);
@@ -189,10 +199,10 @@ export async function run(ctx) {
 
     // 用途卡：逐张分析、对话大脑、出图三行都显示 Flow 假服务的模型，且逐张分析行提示学习不支持。
     const useDisplays = await cdp.evaluate(`({
-      analysis: document.querySelector('.ai-use-row[data-role="analysis"] .toolbar-select > span')?.textContent?.trim() || '',
-      summary: document.querySelector('.ai-use-row[data-role="summary"] .toolbar-select > span')?.textContent?.trim() || '',
-      brain: document.querySelector('.ai-use-row[data-role="brain"] .toolbar-select > span')?.textContent?.trim() || '',
-      image: document.querySelector('.ai-use-row[data-role="image"] .toolbar-select > span')?.textContent?.trim() || '',
+      analysis: document.querySelector('.ai-use-row[data-role="analysis"] .ai-use-model .toolbar-select > span')?.textContent?.trim() || '',
+      summary: document.querySelector('.ai-use-row[data-role="summary"] .ai-use-model .toolbar-select > span')?.textContent?.trim() || '',
+      brain: document.querySelector('.ai-use-row[data-role="brain"] .ai-use-model .toolbar-select > span')?.textContent?.trim() || '',
+      image: document.querySelector('.ai-use-row[data-role="image"] .ai-use-model .toolbar-select > span')?.textContent?.trim() || '',
       analysisNote: document.querySelector('.ai-use-row[data-role="analysis"] .ai-note')?.textContent?.trim() || '',
     })`);
     for (const role of ["analysis", "brain", "image"]) {
@@ -214,14 +224,14 @@ export async function run(ctx) {
       throw new Error(`OpenAI custom service should have zero effort selects: ${JSON.stringify(openaiEffortCounts)}`);
     }
 
-    // --- Round 4: 更换 → 删除此服务 (key cascades, uses fall back to 未选择) ---
-    await clickCenter(cdp, `Array.from(document.querySelectorAll('.ai-service-row[data-service-id="${addedServiceId}"] .ai-service-actions .settings-action-btn')).find((el) => el.textContent.trim() === '更换')`);
+    // --- Round 4: 展开 → 删除此服务 (key cascades, uses fall back to 未选择) ---
+    await expandService(cdp, addedServiceId);
     await waitForUi(cdp, `Boolean(document.querySelector('.ai-service-row[data-service-id="${addedServiceId}"] .ai-danger-link'))`, "删除此服务 visible");
     await clickCenter(cdp, `document.querySelector('.ai-service-row[data-service-id="${addedServiceId}"] .ai-danger-link')`);
     await waitForUi(cdp, `!document.querySelector('.ai-service-row[data-service-id="${addedServiceId}"]')`, "service row removed");
     await waitForUi(cdp,
-      `Array.from(document.querySelectorAll('.ai-uses .ai-use-row .toolbar-select > span')).every((el) => el.textContent.trim() === '未选择')`,
-      "all four uses fall back to 未选择");
+      `!document.querySelector('.settings-modal .ai-uses')`,
+      "no service left: every use is cleared and the uses card is gone");
     const credsAfterRemove = await readFile(join(ctx.userDataDir, "ai-credentials.json"), "utf8");
     if (credsAfterRemove.includes(addedServiceId)) {
       throw new Error(`ai-credentials.json still references removed service ${addedServiceId}`);
@@ -230,9 +240,6 @@ export async function run(ctx) {
     // --- Round 5: 401 service -> save key -> auto-test fails -> image row shows test-failed note ---
     const failingServiceId = await addCustomService(cdp, `http://127.0.0.1:${server401.port}/v1`);
     await saveKey(cdp, FAKE_KEY);
-    await waitForUi(cdp,
-      `document.querySelector('.ai-service-row[data-service-id="${failingServiceId}"]')?.textContent?.includes('尾号 5678')`,
-      "401 service key saved");
     await waitForUi(cdp,
       `document.querySelector('.ai-service-row[data-service-id="${failingServiceId}"] .ai-status-line')?.textContent?.includes('密钥不对或没有权限（401）')`,
       "401 auto-test failure line");
@@ -244,9 +251,11 @@ export async function run(ctx) {
       `document.querySelector('.ai-use-row[data-role="image"] .ai-note')?.textContent?.includes('Flow 假服务 最近一次测试没通过')`,
       "image row shows test-failed note");
 
-    // --- Round 6: 更换 → 删除此服务 (equivalent to deleting key) -> raw byte check ---
-    await clickCenter(cdp, `Array.from(document.querySelectorAll('.ai-service-row[data-service-id="${failingServiceId}"] .ai-service-actions .settings-action-btn')).find((el) => el.textContent.trim() === '更换')`);
-    await waitForUi(cdp, `Boolean(document.querySelector('.ai-service-row[data-service-id="${failingServiceId}"] .ai-danger-link'))`, "删除此服务 visible on 401 service");
+    // --- Round 6: 展开 → 删除此服务 (equivalent to deleting key) -> raw byte check ---
+    await expandService(cdp, failingServiceId);
+    await waitForUi(cdp,
+      `document.querySelector('.ai-service-row[data-service-id="${failingServiceId}"] .ai-service-head')?.textContent?.includes('尾号 5678') && Boolean(document.querySelector('.ai-service-row[data-service-id="${failingServiceId}"] .ai-danger-link'))`,
+      "401 service key saved (尾号 5678) and 删除此服务 visible");
     await clickCenter(cdp, `document.querySelector('.ai-service-row[data-service-id="${failingServiceId}"] .ai-danger-link')`);
     await waitForUi(cdp, `!document.querySelector('.ai-service-row[data-service-id="${failingServiceId}"]')`, "401 service removed");
 
@@ -264,7 +273,7 @@ export async function run(ctx) {
       const claudeServiceId = await addCustomClaudeService(cdp, serverClaude.url);
       await saveKey(cdp, FAKE_KEY);
       await waitForUi(cdp,
-        `document.querySelector('.ai-service-row[data-service-id="${claudeServiceId}"] .ai-status-line')?.textContent?.includes('连接正常 · 可用 2 个模型')`,
+        `document.querySelector('.ai-service-row[data-service-id="${claudeServiceId}"] .ai-status-line')?.textContent?.includes('连接正常')`,
         "Claude custom service auto-test ok");
 
       // 学习两行出现推理强度下拉，对话大脑与出图任何时候都没有。
@@ -277,26 +286,30 @@ export async function run(ctx) {
         brainCount: document.querySelectorAll('.ai-use-row[data-role="brain"] .ai-effort-group').length,
         imageCount: document.querySelectorAll('.ai-use-row[data-role="image"] .ai-effort-group').length,
       })`);
-      if (claudeEffortPresence.analysisText !== "推理强度：低（默认）") {
+      // 11-29 用户定：所有模型默认档位都是中档。
+      if (claudeEffortPresence.analysisText !== "推理强度 中") {
         throw new Error(`unexpected initial analysis effort text: ${JSON.stringify(claudeEffortPresence)}`);
       }
-      if (claudeEffortPresence.summaryText !== "推理强度：中（默认）") {
+      if (claudeEffortPresence.summaryText !== "推理强度 中") {
         throw new Error(`unexpected initial summary effort text: ${JSON.stringify(claudeEffortPresence)}`);
       }
       if (claudeEffortPresence.brainCount !== 0 || claudeEffortPresence.imageCount !== 0) {
         throw new Error(`brain/image must never show effort select: ${JSON.stringify(claudeEffortPresence)}`);
       }
 
-      // 选「高」→ 出现「比默认多想，这一步花费约 ×4」→ 关掉设置再打开仍是「高」。
+      // 档位列表里只有「中」标「默认」，不写花费倍数（11-29 用户定）；选「高」→ 关掉设置再打开仍是「高」。
       await clickCenter(cdp, `document.querySelector('.ai-use-row[data-role="analysis"] .ai-effort-group .toolbar-select')`);
       await waitForUi(cdp,
         `document.querySelectorAll('.toolbar-select-menu .toolbar-select-option').length === 5`,
         "Haiku 5.5 offers 5 effort options");
-      await clickCenter(cdp,
-        `Array.from(document.querySelectorAll('.toolbar-select-menu .toolbar-select-option')).find((el) => el.textContent.trim() === '高')`);
+      const effortHints = await cdp.evaluate(`Object.fromEntries(Array.from(document.querySelectorAll('.toolbar-select-menu .toolbar-select-option')).map((el) => [el.querySelector('.option-label')?.textContent.trim(), el.querySelector('.option-hint')?.textContent.trim() || '']))`);
+      if (effortHints["中"] !== "默认" || Object.entries(effortHints).some(([label, hint]) => label !== "中" && hint !== "")) {
+        throw new Error(`unexpected effort option hints: ${JSON.stringify(effortHints)}`);
+      }
+      await clickCenter(cdp, effortOption("高"));
       await waitForUi(cdp,
-        `document.querySelector('.ai-use-row[data-role="analysis"] .ai-effort-group .toolbar-select > span')?.textContent?.trim() === '推理强度：高' && (document.querySelector('.ai-use-row[data-role="analysis"] .ai-effort-hint')?.textContent?.trim() || '') === '比默认多想，这一步花费约 ×4'`,
-        "analysis effort high shows 4x cost hint");
+        `document.querySelector('.ai-use-row[data-role="analysis"] .ai-effort-group .toolbar-select > span')?.textContent?.trim() === '推理强度 高'`,
+        "analysis effort set to 高");
 
       await clickCenter(cdp, `document.querySelector('.settings-modal .modal-close')`);
       await waitForUi(cdp, `!document.querySelector('.settings-modal')`, "settings closed after setting effort high");
@@ -304,43 +317,40 @@ export async function run(ctx) {
       await waitForUi(cdp, `Array.from(document.querySelectorAll('.settings-nav button')).some((button) => button.textContent.trim() === 'AI')`, "AI nav row on reopen");
       await clickCenter(cdp, `Array.from(document.querySelectorAll('.settings-nav button')).find((button) => button.textContent.trim() === 'AI')`);
       await waitForUi(cdp,
-        `document.querySelector('.ai-use-row[data-role="analysis"] .ai-effort-group .toolbar-select > span')?.textContent?.trim() === '推理强度：高' && (document.querySelector('.ai-use-row[data-role="analysis"] .ai-effort-hint')?.textContent?.trim() || '') === '比默认多想，这一步花费约 ×4'`,
+        `document.querySelector('.ai-use-row[data-role="analysis"] .ai-effort-group .toolbar-select > span')?.textContent?.trim() === '推理强度 高'`,
         "analysis effort high persisted across reopen");
 
-      // 先选「很高」（仅五档模型支持），再把逐张分析换成表外模型 claude-custom-ext → 只剩三档、档位回到「低（默认）」。
+      // 先选「很高」（仅五档模型支持），再把逐张分析换成表外模型 claude-custom-ext → 只剩三档、档位回到默认的「中」。
       await clickCenter(cdp, `document.querySelector('.ai-use-row[data-role="analysis"] .ai-effort-group .toolbar-select')`);
+      await waitForUi(cdp, `Boolean(${effortOptionExpr("很高")})`, "xhigh option visible");
+      await clickCenter(cdp, effortOption("很高"));
       await waitForUi(cdp,
-        `Array.from(document.querySelectorAll('.toolbar-select-menu .toolbar-select-option')).some((el) => el.textContent.trim() === '很高')`,
-        "xhigh option visible");
-      await clickCenter(cdp,
-        `Array.from(document.querySelectorAll('.toolbar-select-menu .toolbar-select-option')).find((el) => el.textContent.trim() === '很高')`);
-      await waitForUi(cdp,
-        `document.querySelector('.ai-use-row[data-role="analysis"] .ai-effort-group .toolbar-select > span')?.textContent?.trim() === '推理强度：很高'`,
+        `document.querySelector('.ai-use-row[data-role="analysis"] .ai-effort-group .toolbar-select > span')?.textContent?.trim() === '推理强度 很高'`,
         "analysis effort set to xhigh");
 
-      await clickCenter(cdp, `document.querySelector('.ai-use-row[data-role="analysis"] .toolbar-select')`);
+      await clickCenter(cdp, `document.querySelector('.ai-use-row[data-role="analysis"] .ai-use-model .toolbar-select')`);
       await waitForUi(cdp,
         `Array.from(document.querySelectorAll('.toolbar-select-menu .toolbar-select-option')).some((el) => el.textContent.includes('claude-custom-ext'))`,
         "out-of-catalog claude-custom-ext option visible");
       await clickCenter(cdp,
         `Array.from(document.querySelectorAll('.toolbar-select-menu .toolbar-select-option')).find((el) => el.textContent.includes('claude-custom-ext'))`);
       await waitForUi(cdp,
-        `document.querySelector('.ai-use-row[data-role="analysis"] .ai-effort-group .toolbar-select > span')?.textContent?.trim() === '推理强度：低（默认）' && !document.querySelector('.ai-use-row[data-role="analysis"] .ai-effort-hint')`,
-        "switching to out-of-catalog model resets unsupported xhigh back to 低（默认）");
+        `document.querySelector('.ai-use-row[data-role="analysis"] .ai-effort-group .toolbar-select > span')?.textContent?.trim() === '推理强度 中'`,
+        "switching to out-of-catalog model resets unsupported xhigh back to the default 中");
 
       await clickCenter(cdp, `document.querySelector('.ai-use-row[data-role="analysis"] .ai-effort-group .toolbar-select')`);
       await waitForUi(cdp,
         `document.querySelectorAll('.toolbar-select-menu .toolbar-select-option').length === 3`,
         "out-of-catalog Claude model offers exactly 3 effort options");
-      const extOptions = await cdp.evaluate(`Array.from(document.querySelectorAll('.toolbar-select-menu .toolbar-select-option')).map((el) => el.textContent.trim())`);
-      if (JSON.stringify(extOptions) !== JSON.stringify(["低（默认）", "中", "高"])) {
+      const extOptions = await cdp.evaluate(`Array.from(document.querySelectorAll('.toolbar-select-menu .toolbar-select-option')).map((el) => [el.querySelector('.option-label')?.textContent.trim(), el.querySelector('.option-hint')?.textContent.trim() || ''].filter(Boolean).join(' · '))`);
+      if (JSON.stringify(extOptions) !== JSON.stringify(["低", "中 · 默认", "高"])) {
         throw new Error(`unexpected out-of-catalog effort options: ${JSON.stringify(extOptions)}`);
       }
       await clickCenter(cdp, `document.querySelector('.toolbar-select-menu .toolbar-select-option')`);
       await waitForUi(cdp, `!document.querySelector('.toolbar-select-menu')`, "effort menu closed");
 
       // 收尾删掉 Claude 假服务。
-      await clickCenter(cdp, `Array.from(document.querySelectorAll('.ai-service-row[data-service-id="${claudeServiceId}"] .ai-service-actions .settings-action-btn')).find((el) => el.textContent.trim() === '更换')`);
+      await expandService(cdp, claudeServiceId);
       await waitForUi(cdp, `Boolean(document.querySelector('.ai-service-row[data-service-id="${claudeServiceId}"] .ai-danger-link'))`, "删除此服务 visible on Claude service");
       await clickCenter(cdp, `document.querySelector('.ai-service-row[data-service-id="${claudeServiceId}"] .ai-danger-link')`);
       await waitForUi(cdp, `!document.querySelector('.ai-service-row[data-service-id="${claudeServiceId}"]')`, "Claude custom service removed");
@@ -425,6 +435,20 @@ async function addCustomClaudeService(cdp, baseUrl) {
   const serviceId = await cdp.evaluate(`document.querySelector('.ai-service-row.editing[data-service-id]')?.getAttribute('data-service-id') || ''`);
   if (!serviceId) throw new Error("Claude custom service row missing data-service-id");
   return serviceId;
+}
+
+// 11-29：服务行平时只有「名字 + 状态」，点这一行才展开密钥、测试和删除。
+async function expandService(cdp, serviceId) {
+  await clickCenter(cdp, `document.querySelector('.ai-service-row[data-service-id="${serviceId}"] button.ai-service-head')`);
+  await waitForUi(cdp, `Boolean(document.querySelector('.ai-service-row.open[data-service-id="${serviceId}"] .ai-key-input'))`, `service row ${serviceId} open with the key input`);
+}
+
+// 推理强度的档位：名字在一个 span 里，右侧提示（默认、花费约 ×N）在 .option-hint 里。
+function effortOptionExpr(label) {
+  return `Array.from(document.querySelectorAll('.toolbar-select-menu .toolbar-select-option')).find((el) => el.querySelector('.option-label')?.textContent.trim() === '${label}')`;
+}
+function effortOption(label) {
+  return effortOptionExpr(label);
 }
 
 async function saveKey(cdp, key) {

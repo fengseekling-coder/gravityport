@@ -36,7 +36,7 @@ export function LearningStartDialog({
   const serviceLabel = quote.service?.label || quote.service?.id || "Claude"
   const analysisModel = quote.models?.analysis?.label || quote.models?.analysis?.id || ""
   const summaryModel = quote.models?.summary?.label || quote.models?.summary?.id || ""
-  const analysisEffort = tr(effortLabelKey(quote.models?.analysis?.effort || "low"))
+  const analysisEffort = tr(effortLabelKey(quote.models?.analysis?.effort || "medium"))
   const summaryEffort = tr(effortLabelKey(quote.models?.summary?.effort || "medium"))
   const longEdge = Number(quote.privacy?.longEdge ?? 960)
 

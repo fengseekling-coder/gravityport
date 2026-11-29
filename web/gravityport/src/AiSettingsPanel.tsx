@@ -8,6 +8,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
+import Icon from "./Icon"
 import ToolbarSelect, { type ToolbarSelectGroup } from "./ToolbarSelect"
 import { desktopAPI, type AiPriceLine, type AiServiceState, type AiState } from "./desktop"
 import {
@@ -36,6 +37,8 @@ import "./ai-settings.css"
 type AddFormState = { label: string; format: "openai" | "claude"; baseUrl: string }
 
 const EMPTY_ADD_FORM: AddFormState = { label: "", format: "openai", baseUrl: "" }
+// 模型下拉的列表宽度：放得下「模型名 + 右侧官方单价 + ×」而不折行。
+const MODEL_MENU_MIN_WIDTH = 320
 
 function fillTemplate(template: string, params: Record<string, string> | undefined): string {
   return template.replace(/\{(\w+)\}/g, (_match, name) => params?.[name] ?? "")
@@ -168,7 +171,7 @@ export function AiSettingsPanel({ language }: { language: Language }) {
     setKeyDraft((previous) => ({ ...previous, [service.id]: "" }))
     setKeyError((previous) => ({ ...previous, [service.id]: "" }))
     setKeyEditing((previous) => ({ ...previous, [service.id]: false }))
-    if (!service.hasKey && !isCustomService(service)) {
+    if (!service.hasKey && !isCustomService(service) && !isOllamaService(service)) {
       setOpened((previous) => previous.filter((id) => id !== service.id))
     }
   }
@@ -357,7 +360,9 @@ export function AiSettingsPanel({ language }: { language: Language }) {
   const allQuickAddOptions = state ? addableServices(state, []) : []
   const connectedIds = state ? connectedServiceIds(state) : []
 
-  const renderTestStatus = (service: AiServiceState) => {
+  // compact：收起的服务行只写「连接正常」，整句（可用几个模型）点开后才写、另在悬停提示里；
+  // 清单里缺正在用的模型时照旧整句提醒。
+  const renderTestStatus = (service: AiServiceState, compact = false) => {
     if (testingFor[service.id]) {
       return (
         <span className="ai-status-line">
@@ -380,11 +385,12 @@ export function AiSettingsPanel({ language }: { language: Language }) {
       ? fillTemplate(translate(display.template || display.message || "", language), display.params)
       : ""
     if (lastTest.ok) {
+      const short = compact && !display?.missingModel
       return (
-        <span className="ai-status-line">
+        <span className="ai-status-line" title={short ? text : undefined}>
           <span className="ai-status-dot ok" aria-hidden="true" />
           <span className="ai-status-text">
-            {text}
+            {short ? tr("连接正常") : text}
             {display?.missingModel ? (
               <span className="ai-status-sub">
                 {" · "}
@@ -403,164 +409,189 @@ export function AiSettingsPanel({ language }: { language: Language }) {
     )
   }
 
+  // 11-29：服务行平时只有「名字 + 状态」，点这一行才展开密钥、测试连接和删除（同连接页
+  // 「本机 AI 工具」的行，行内不再放按钮）。还没有密钥的行一直展开。
+  const toggleService = (service: AiServiceState, expanded: boolean) => {
+    if (!available) return
+    if (expanded) {
+      cancelEdit(service)
+      return
+    }
+    setKeyDraft((previous) => ({ ...previous, [service.id]: "" }))
+    setKeyError((previous) => ({ ...previous, [service.id]: "" }))
+    setKeyEditing((previous) => ({ ...previous, [service.id]: true }))
+    if (!isOllamaService(service)) requestKeyFocus(service.id)
+  }
+
   const renderServiceRow = (service: AiServiceState) => {
     const ollama = isOllamaService(service)
     const custom = isCustomService(service)
-    const editing = !ollama && (keyEditing[service.id] === true || !service.hasKey)
-    const testFailed = !testingFor[service.id] && service.lastTest?.ok === false
+    const needsKey = !ollama && !service.hasKey
+    const expanded = needsKey || keyEditing[service.id] === true
+    // 没有密钥的自定义服务只能填密钥或删除，收不起来。
+    const collapsible = !(needsKey && custom)
+    const testing = Boolean(testingFor[service.id])
+    const testFailed = !testing && service.lastTest?.ok === false
+    const draft = keyDraft[service.id] ?? ""
+    const canCancel = service.hasKey || !custom
 
-    if (editing) {
-      const draft = keyDraft[service.id] ?? ""
-      const canCancel = service.hasKey || !custom
-      const formatLabel = service.format === "claude" ? tr("Claude 格式") : tr("OpenAI 格式")
-      return (
-        <div
-          key={service.id}
-          ref={(node) => { serviceRowRefs.current[service.id] = node }}
-          className="ai-service-row editing"
-          data-service-id={service.id}
-        >
-          <div className="ai-service-edit-head">
-            <span className="ai-service-name">
-              {displayServiceName(service)}
-              {custom ? (
-                <span className="ai-service-meta">
-                  {" · "}
-                  {formatLabel}
-                  {service.baseUrl ? ` · ${service.baseUrl}` : ""}
-                </span>
-              ) : null}
-            </span>
-            {service.keyUrl ? (
-              <a
-                className="ai-key-link"
-                href={service.keyUrl}
-                target="_blank"
-                rel="noreferrer"
-                onClick={(event) => handleExternalLinkClick(event, service.keyUrl as string)}
-              >
-                {tr("获取密钥")}
-              </a>
-            ) : null}
-          </div>
-          <div className="ai-service-edit-input">
-            <input
-              ref={(node) => { keyInputRefs.current[service.id] = node }}
-              className="ai-text-input ai-key-input"
-              type="password"
-              autoComplete="off"
-              spellCheck={false}
-              aria-label={tr("密钥")}
-              value={draft}
-              disabled={!available}
-              onChange={(event) => setKeyDraft((previous) => ({ ...previous, [service.id]: event.target.value }))}
-              onKeyDown={(event) => {
-                if (event.key === "Enter" && available && savingFor !== service.id) {
-                  event.preventDefault()
-                  void saveKey(service)
-                } else if (event.key === "Escape" && canCancel) {
-                  event.preventDefault()
-                  event.stopPropagation()
-                  cancelEdit(service)
-                }
-              }}
-            />
-            <button
-              type="button"
-              className="settings-action-btn"
-              disabled={!available || savingFor === service.id}
-              onClick={() => void saveKey(service)}
-            >
-              {tr("保存")}
-            </button>
-            {canCancel ? (
-              <button
-                type="button"
-                className="settings-action-btn"
-                onClick={() => cancelEdit(service)}
-              >
-                {tr("取消")}
-              </button>
-            ) : null}
-          </div>
-          <div className="ai-service-edit-foot">
-            <span className="ai-service-hint">
-              {tr("保存后自动测试连接。测试只要一份模型清单，不花钱。")}
-            </span>
-            {custom ? (
-              <button
-                type="button"
-                className="ai-danger-link"
-                disabled={!available}
-                onClick={() => void removeService(service)}
-              >
-                {tr("删除此服务")}
-              </button>
-            ) : service.hasKey ? (
-              <button
-                type="button"
-                className="ai-danger-link"
-                disabled={!available}
-                onClick={() => void deleteKey(service)}
-              >
-                {tr("删除密钥")}
-              </button>
-            ) : null}
-          </div>
-          {keyError[service.id] ? (
-            <div className="ai-note ai-note-danger ai-error-line">
-              <span className="ai-status-dot error" aria-hidden="true" />
-              <span className="ai-note-text">{keyError[service.id]}</span>
-            </div>
-          ) : null}
-        </div>
-      )
+    const metaParts: string[] = []
+    if (expanded) {
+      if (custom) {
+        metaParts.push(service.format === "claude" ? tr("Claude 格式") : tr("OpenAI 格式"))
+        if (service.baseUrl) metaParts.push(service.baseUrl)
+      }
+      if (ollama) metaParts.push(tr("本机运行，不需要密钥"))
+      else if (service.hasKey) metaParts.push(fillTemplate(tr("尾号 {last4}"), { last4: service.last4 }))
     }
+
+    const headContent = (
+      <>
+        <span className="ai-service-name">
+          {displayServiceName(service)}
+          {metaParts.length > 0 ? (
+            <span className="ai-service-meta">
+              {" · "}
+              {metaParts.join(" · ")}
+            </span>
+          ) : null}
+        </span>
+        <span className="ai-service-head-end">
+          {needsKey || testFailed ? null : renderTestStatus(service, !expanded)}
+          {collapsible ? <Icon name="down" size={12} /> : null}
+        </span>
+      </>
+    )
+
+    const dangerAction = custom ? (
+      <button
+        type="button"
+        className="ai-danger-link"
+        disabled={!available}
+        onClick={() => void removeService(service)}
+      >
+        {tr("删除此服务")}
+      </button>
+    ) : service.hasKey ? (
+      <button
+        type="button"
+        className="ai-danger-link"
+        disabled={!available}
+        onClick={() => void deleteKey(service)}
+      >
+        {tr("删除密钥")}
+      </button>
+    ) : null
+    const canTest = ollama || service.hasKey
 
     return (
       <div
         key={service.id}
         ref={(node) => { serviceRowRefs.current[service.id] = node }}
-        className="ai-service-row"
+        className={`ai-service-row${expanded ? " open" : ""}${expanded && !ollama ? " editing" : ""}`}
         data-service-id={service.id}
       >
-        <div className={`ai-service-main${testFailed ? "" : " inline"}`}>
-          <span className="ai-service-name">
-            {displayServiceName(service)}
-            <span className="ai-service-meta">
-              {" · "}
-              {ollama
-                ? tr("本机运行，不需要密钥")
-                : fillTemplate(tr("尾号 {last4}"), { last4: service.last4 })}
-            </span>
-          </span>
-          {renderTestStatus(service)}
-        </div>
-        <div className="ai-service-actions">
+        {collapsible ? (
           <button
             type="button"
-            className="settings-action-btn"
-            disabled={!available || Boolean(testingFor[service.id])}
-            onClick={() => state && void runTest(service.id, testPurposeFor(state, service.id))}
+            className="ai-service-head"
+            aria-expanded={expanded}
+            disabled={!available}
+            onClick={() => toggleService(service, expanded)}
           >
-            {tr("测试连接")}
+            {headContent}
           </button>
-          {!ollama ? (
-            <button
-              type="button"
-              className="settings-action-btn"
-              disabled={!available}
-              onClick={() => {
-                setKeyDraft((previous) => ({ ...previous, [service.id]: "" }))
-                setKeyError((previous) => ({ ...previous, [service.id]: "" }))
-                setKeyEditing((previous) => ({ ...previous, [service.id]: true }))
-                requestKeyFocus(service.id)
-              }}
-            >
-              {tr("更换")}
-            </button>
-          ) : null}
-        </div>
+        ) : (
+          <div className="ai-service-head">{headContent}</div>
+        )}
+        {testFailed ? renderTestStatus(service) : null}
+        {expanded ? (
+          <div className="ai-service-body">
+            {!ollama ? (
+              <div className="ai-service-edit-input">
+                <input
+                  ref={(node) => { keyInputRefs.current[service.id] = node }}
+                  className="ai-text-input ai-key-input"
+                  type="password"
+                  autoComplete="off"
+                  spellCheck={false}
+                  aria-label={tr("密钥")}
+                  placeholder={service.hasKey ? tr("粘贴新密钥") : tr("粘贴密钥")}
+                  value={draft}
+                  disabled={!available}
+                  onChange={(event) => setKeyDraft((previous) => ({ ...previous, [service.id]: event.target.value }))}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" && available && savingFor !== service.id) {
+                      event.preventDefault()
+                      void saveKey(service)
+                    } else if (event.key === "Escape" && canCancel) {
+                      event.preventDefault()
+                      event.stopPropagation()
+                      cancelEdit(service)
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  className="settings-action-btn"
+                  disabled={!available || savingFor === service.id}
+                  onClick={() => void saveKey(service)}
+                >
+                  {tr("保存")}
+                </button>
+                {canCancel ? (
+                  <button
+                    type="button"
+                    className="settings-action-btn"
+                    onClick={() => cancelEdit(service)}
+                  >
+                    {tr("取消")}
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
+            {keyError[service.id] ? (
+              <div className="ai-note ai-note-danger ai-error-line">
+                <span className="ai-status-dot error" aria-hidden="true" />
+                <span className="ai-note-text">{keyError[service.id]}</span>
+              </div>
+            ) : null}
+            {!ollama ? (
+              <p className="ai-service-hint">
+                {tr("密钥只保存在本机，由系统加密，不会上传到 GravityPort。")}
+              </p>
+            ) : null}
+            {canTest || service.keyUrl || dangerAction ? (
+              <div className="ai-service-edit-foot">
+                <div className="ai-service-links">
+                  {canTest ? (
+                    <button
+                      type="button"
+                      className="ai-quiet-action"
+                      title={tr("只取一份模型清单，不产生费用")}
+                      disabled={!available || testing}
+                      onClick={() => state && void runTest(service.id, testPurposeFor(state, service.id))}
+                    >
+                      {tr("测试连接")}
+                    </button>
+                  ) : null}
+                  {service.keyUrl ? (
+                    <a
+                      className="ai-key-link"
+                      href={service.keyUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      onClick={(event) => handleExternalLinkClick(event, service.keyUrl as string)}
+                    >
+                      {tr("获取密钥")}
+                    </a>
+                  ) : null}
+                </div>
+                {dangerAction}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
       </div>
     )
   }
@@ -607,21 +638,6 @@ export function AiSettingsPanel({ language }: { language: Language }) {
       case "learning-unsupported":
         text = tr("学习暂时只支持 Claude（含 Claude 格式的自定义服务），选这一家无法开始学习。")
         break
-      case "analysis-expensive":
-        text = fillTemplate(
-          tr("单价是 {reference} 的 {n} 倍。逐张分析每张图调用一次，学同样多的图，花费也是 {n} 倍。"),
-          note.params,
-        )
-        actionButton = (
-          <button
-            type="button"
-            className="ai-note-action"
-            onClick={() => void updateSlot("analysis", { model: note.params.referenceId })}
-          >
-            {fillTemplate(tr("换回 {reference}"), note.params)}
-          </button>
-        )
-        break
       case "learning-unknown-price":
         text = fillTemplate(tr("{model} 不在单价表里，学习按这家最贵一档的单价估算花费上限。"), note.params)
         break
@@ -636,15 +652,19 @@ export function AiSettingsPanel({ language }: { language: Language }) {
     return (
       <div className={`ai-note ${toneClass}`}>
         <span className={dotClass} aria-hidden="true" />
-        <div className="ai-note-body">
-          <span className="ai-note-text">{text}</span>
-          {actionButton ? <div className="ai-note-actions">{actionButton}</div> : null}
-        </div>
+        <span className="ai-note-text">
+          {text}
+          {actionButton}
+        </span>
       </div>
     )
   }
 
-  const renderUseRow = (role: ModelRole, labelText: string, monthUsd?: number) => {
+  // 11-29：每个用途一行「名字 + 右侧模型」；学习两行在模型后面多一个「推理强度」（用户定：先选模型，
+  // 再定这个模型的推理强度，顺序不能反）。官方单价写在模型下拉
+  // 每个选项的右侧（当前模型的另在悬停提示里），平时不占位置；不写「是某某的多少倍」（用户定）。
+  // 只有出问题时才在行下出一条提示。
+  const renderUseRow = (role: ModelRole, labelText: string, prefixText?: string) => {
     const slot: SlotId = role === "summary" ? "analysis" : role
     const slotState = state?.slots[slot]
     const currentServiceId = slotState?.serviceId || ""
@@ -652,8 +672,11 @@ export function AiSettingsPanel({ language }: { language: Language }) {
     const currentService = state?.services.find((entry) => entry.id === currentServiceId) ?? null
 
     const groups = state ? modelGroups(state, role, tr) : []
-    const selectGroups: ToolbarSelectGroup[] = groups.map((group) => ({
-      label: group.heading,
+    const selectGroups: ToolbarSelectGroup[] = groups.map((group, index) => ({
+      // 汇总手册只能用逐张分析那一家，在分组标题里说明，不另占一行。
+      label: role === "summary" ? `${group.heading} · ${tr("与逐张分析同一家")}` : group.heading,
+      // 分组标题右侧写这一列数字的单位；和上一组相同就不重复。
+      hint: group.priceUnit && group.priceUnit !== groups[index - 1]?.priceUnit ? group.priceUnit : undefined,
       value: group.serviceId === currentServiceId ? currentModelId : "",
       options: group.options,
       onChange: (modelId) => void handleSelectModel(role, group.serviceId, modelId),
@@ -703,78 +726,80 @@ export function AiSettingsPanel({ language }: { language: Language }) {
     }
 
     const priceLine = priceLineFor(role, currentService)
+    const priceText = priceLine
+      ? fillTemplate(translate(priceLine.template, language), priceLine.params)
+      : undefined
     const effortState = role === "analysis" || role === "summary" ? state?.learningEfforts?.[role] : undefined
     const showEffort = Boolean(effortState && effortState.levels.length > 0)
-    const formatEffortOptionLabel = (level: string): string => {
-      const base = tr(effortLabelKey(level))
-      return level === effortState?.defaultEffort ? `${base}${tr("（默认）")}` : base
-    }
-    let effortHint = ""
-    if (showEffort && effortState) {
-      const valueIndex = effortState.levels.indexOf(effortState.value)
-      const defaultIndex = effortState.levels.indexOf(effortState.defaultEffort)
-      if (valueIndex !== -1 && defaultIndex !== -1) {
-        if (valueIndex > defaultIndex) {
-          const multiple = effortState.multiples[effortState.value]
-          if (multiple !== undefined) {
-            effortHint = fillTemplate(tr("比默认多想，这一步花费约 ×{n}"), { n: String(multiple) })
-          }
-        } else if (valueIndex < defaultIndex) {
-          effortHint = tr("比默认少想，手册可能更粗")
-        }
-      }
-    }
+    const hasEffort = showEffort && (role === "analysis" || role === "summary")
+    // 档位名只写「中」，默认那一档在右侧标「默认」（同模型下拉）。不写花费倍数：实际花费
+    // 在开始学习前按官方单价报价。
+    const effortOptions = (effortState?.levels ?? []).map((level) => {
+      const label = tr(effortLabelKey(level))
+      return level === effortState?.defaultEffort ? { value: level, label, hint: tr("默认") } : { value: level, label }
+    })
 
     return (
       <div className="ai-use-row" data-role={role}>
-        <span className="ai-use-label">{tr(labelText)}</span>
-        <div className="ai-use-control">
-          <ToolbarSelect
-            label={tr(labelText)}
-            groups={selectGroups}
-            display={triggerDisplay}
-            disabled={disabled}
-          />
-          {showEffort && effortState && (role === "analysis" || role === "summary") ? (
-            <div className="ai-effort-group">
-              <ToolbarSelect
-                label={tr("推理强度")}
-                value={effortState.value}
-                options={effortState.levels.map((level) => ({
-                  value: level,
-                  label: formatEffortOptionLabel(level),
-                }))}
-                display={fillTemplate(tr("推理强度：{level}"), {
-                  level: formatEffortOptionLabel(effortState.value),
-                })}
-                disabled={!available}
-                onChange={(nextEffort) => void handleSelectEffort(role, nextEffort)}
-              />
-              {effortHint ? <span className="ai-effort-hint">{effortHint}</span> : null}
-            </div>
-          ) : null}
-          {priceLine ? (
-            <span className="ai-price-line">
-              {fillTemplate(translate(priceLine.template, language), priceLine.params)}
-            </span>
-          ) : null}
-          {showNote && rawNote ? renderUseNote(rawNote) : null}
-        </div>
-        {monthUsd !== undefined ? (
-          <span className="ai-month-text">
-            {fillTemplate(tr("本月 {month}"), { month: formatMonthUsd(monthUsd) })}
+        <div className="ai-use-line">
+          <span className="ai-use-name">
+            {prefixText ? <span className="ai-use-prefix">{`${tr(prefixText)} · `}</span> : null}
+            <span className="ai-use-label">{tr(labelText)}</span>
           </span>
-        ) : (
-          <span className="ai-month-spacer" aria-hidden="true" />
-        )}
+          <div className="ai-use-controls">
+            <div className={`ai-use-control ai-use-model${hasEffort ? "" : " solo"}`}>
+              <ToolbarSelect
+                label={tr(labelText)}
+                groups={selectGroups}
+                display={triggerDisplay}
+                disabled={disabled}
+                title={priceText}
+                menuMinWidth={MODEL_MENU_MIN_WIDTH}
+                align="end"
+              />
+            </div>
+            {hasEffort && effortState ? (
+              <div className="ai-use-control ai-effort-group">
+                <ToolbarSelect
+                  label={tr("推理强度")}
+                  value={effortState.value}
+                  options={effortOptions}
+                  display={
+                    <>
+                      <span className="ai-select-sub">{`${tr("推理强度")} `}</span>
+                      {tr(effortLabelKey(effortState.value))}
+                    </>
+                  }
+                  disabled={!available}
+                  align="end"
+                  onChange={(nextEffort) => void handleSelectEffort(role as "analysis" | "summary", nextEffort)}
+                />
+              </div>
+            ) : null}
+          </div>
+        </div>
+        {showNote && rawNote ? renderUseNote(rawNote) : null}
       </div>
     )
   }
 
-  const totalMonthUsd =
-    (state?.monthTotals.analysis ?? 0) +
-    (state?.monthTotals.brain ?? 0) +
-    (state?.monthTotals.image ?? 0)
+  const monthAnalysis = state?.monthTotals.analysis ?? 0
+  const monthBrain = state?.monthTotals.brain ?? 0
+  const monthImage = state?.monthTotals.image ?? 0
+  const totalMonthUsd = monthAnalysis + monthBrain + monthImage
+  const monthBreakdown = [
+    `${tr("学习")} ${formatMonthUsd(monthAnalysis)}`,
+    `${tr("对话大脑")} ${formatMonthUsd(monthBrain)}`,
+    `${tr("出图")} ${formatMonthUsd(monthImage)}`,
+  ].join(" · ")
+
+  // 用途卡：有连好的服务，或某个用途还指着一家服务（要在行下提示缺密钥）时才显示；
+  // 第一次打开只有服务卡。
+  const anySlotChosen = Boolean(
+    state.slots.analysis?.serviceId || state.slots.brain?.serviceId || state.slots.image?.serviceId,
+  )
+  const showUses = available && (connectedIds.length > 0 || anySlotChosen)
+  const showMonthTotal = Math.round(totalMonthUsd * 100) > 0
 
   const showHeaderAdd = available && visibleServices.length > 0
   const showEmptyState = available && visibleServices.length === 0
@@ -795,23 +820,24 @@ export function AiSettingsPanel({ language }: { language: Language }) {
                     value: option.value,
                     label: displayAddableLabel(option.value, option.label),
                   }))}
+                  align="end"
                   onChange={handleAddChoice}
                 />
               </div>
             ) : null}
           </div>
-          {available ? (
-            <p className="settings-card-desc">
-              {tr("密钥只保存在本机，由系统加密，不会上传到 GravityPort。")}
-            </p>
-          ) : (
+          {!available ? (
             <div className="ai-note ai-note-danger">
               <span className="ai-status-dot error" aria-hidden="true" />
               <span className="ai-note-text">
                 {tr("这台电脑无法加密保存密钥，暂时不能使用 AI 功能。GravityPort 不会用明文保存密钥。")}
               </span>
             </div>
-          )}
+          ) : showEmptyState ? (
+            <p className="settings-card-desc">
+              {tr("还没有连接服务。先选一家，填好密钥就能用。")}
+            </p>
+          ) : null}
         </div>
 
         {visibleServices.length > 0 ? (
@@ -819,33 +845,13 @@ export function AiSettingsPanel({ language }: { language: Language }) {
         ) : null}
 
         {showEmptyState ? (
-          <>
-            <p className="ai-empty-line">{tr("还没有连接服务。先选一家，填好密钥就能用。")}</p>
-            <div className="ai-quick-add">
-              <span className="ai-quick-add-label">{tr("添加")}</span>
-              {allQuickAddOptions.map((option) => (
-                <button
-                  key={option.value}
-                  type="button"
-                  className="settings-action-btn ai-quick-add-btn"
-                  onClick={() => handleAddChoice(option.value)}
-                >
-                  {displayAddableLabel(option.value, option.label)}
-                </button>
-              ))}
-            </div>
-          </>
-        ) : null}
-
-        {!available ? (
           <div className="ai-quick-add">
-            <span className="ai-quick-add-label">{tr("添加")}</span>
             {allQuickAddOptions.map((option) => (
               <button
                 key={option.value}
                 type="button"
                 className="settings-action-btn ai-quick-add-btn"
-                disabled
+                onClick={() => handleAddChoice(option.value)}
               >
                 {displayAddableLabel(option.value, option.label)}
               </button>
@@ -930,43 +936,24 @@ export function AiSettingsPanel({ language }: { language: Language }) {
         ) : null}
       </section>
 
+      {showUses ? (
       <section className="settings-section settings-card ai-uses" aria-label={tr("用途")}>
         <div className="settings-card-header">
           <div className="settings-card-head">
             <strong>{tr("用途")}</strong>
-            <span className="ai-month-total">
+          </div>
+          {showMonthTotal ? (
+            <p className="settings-card-desc ai-month-total" title={monthBreakdown}>
               {fillTemplate(tr("本月合计 {month}"), { month: formatMonthUsd(totalMonthUsd) })}
-            </span>
-          </div>
-          <p className="settings-card-desc">
-            {available && connectedIds.length === 0
-              ? tr("连上第一家服务后，下面各项自动选好它的默认模型。")
-              : tr("下拉里只列已连接服务的模型，选了哪家的模型就用哪家。")}
-          </p>
+            </p>
+          ) : null}
         </div>
 
-        <div className="ai-use-group">
-          <div className="ai-use-group-head">
-            <strong>{tr("学习")}</strong>
-            <span className="ai-month-text">
-              {fillTemplate(tr("本月 {month}"), {
-                month: formatMonthUsd(state?.monthTotals.analysis ?? 0),
-              })}
-            </span>
-          </div>
-          <p className="settings-card-desc">
-            {tr("学习库先逐张看图，每张图调用一次；再汇总成设计手册。两步用同一家服务。")}
-          </p>
-          {renderUseRow("analysis", "逐张分析")}
-          {renderUseRow("summary", "汇总手册")}
-        </div>
-
-        <div className="ai-use-group ai-use-group-bordered">
-          {renderUseRow("brain", "对话大脑", state?.monthTotals.brain ?? 0)}
-        </div>
-
-        <div className="ai-use-group ai-use-group-bordered">
-          {renderUseRow("image", "出图", state?.monthTotals.image ?? 0)}
+        <div className="ai-use-list">
+          {renderUseRow("analysis", "逐张分析", "学习")}
+          {renderUseRow("summary", "汇总手册", "学习")}
+          {renderUseRow("brain", "对话大脑")}
+          {renderUseRow("image", "出图")}
         </div>
 
         {slotError ? (
@@ -976,6 +963,7 @@ export function AiSettingsPanel({ language }: { language: Language }) {
           </div>
         ) : null}
       </section>
+      ) : null}
     </div>
   )
 }

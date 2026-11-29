@@ -1,33 +1,43 @@
 /* 任务 468：AI 设置页（AiSettingsPanel.tsx）专用样式。
    颜色只用 --ui-*，间距只用 --space-*，圆角只用 --radius-*，字号 12px，
    字重 400 / 500 / 600；卡片沿用 .settings-section.settings-card，
-   小按钮沿用 .settings-action-btn，分段沿用 .segmented，下拉沿用 ToolbarSelect。 */
+   小按钮沿用 .settings-action-btn，分段沿用 .segmented，下拉沿用 ToolbarSelect。
+
+   11-29 重排：两张卡都照连接页「本机 AI 工具」的行——左边名字、右边一个值、行间细线，
+   行内不放描边按钮和字段框；密钥、测试、删除收进展开的服务行，单价和花费倍数收进
+   下拉与悬停提示。 */
 
 .app .ai-settings {
   display: flex;
   flex-direction: column;
 }
+/* 两张卡的卡头同高：一张带「添加服务」小按钮，一张不带，标题位置不跟着变。 */
+.app .ai-settings .settings-card-head {
+  min-height: var(--control-height-small);
+}
 
-/* ── 服务卡头「添加服务」：保持安静按钮（无边无底）。 ── */
+/* ── 服务卡头「添加服务」：规格同其他设置卡卡头的小按钮（.settings-action-btn）。 ── */
 .app .ai-settings .ai-add-select .toolbar-select {
+  box-sizing: border-box;
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
-  height: var(--space-6);
-  min-height: var(--space-6);
-  padding: 0 var(--space-1);
-  border: 0;
+  height: var(--control-height-small);
+  min-height: var(--control-height-small);
+  padding: 0 var(--space-2) 0 var(--space-3);
+  border: 1px solid var(--ui-line);
   border-radius: var(--radius-control);
-  background: transparent;
-  color: var(--ui-secondary);
+  background: var(--ui-raised);
+  color: var(--ui-text);
   font-size: var(--type-body-size);
   line-height: var(--type-control-line);
-  font-weight: var(--type-weight-regular);
+  font-weight: var(--type-weight-label);
+  white-space: nowrap;
   cursor: pointer;
 }
 .app .ai-settings .ai-add-select .toolbar-select:hover:not(:disabled),
 .app .ai-settings .ai-add-select .toolbar-select.open {
-  background: transparent;
+  background: var(--ui-selected);
   color: var(--ui-text);
 }
 .app .ai-settings .ai-add-select .toolbar-select > svg {
@@ -35,14 +45,14 @@
   flex-shrink: 0;
 }
 
-/* ── 服务列表与服务行 ── */
+/* ── 服务行：名字 + 状态，点一行展开 ── */
 .app .ai-settings .ai-service-list {
   display: flex;
   flex-direction: column;
 }
 .app .ai-settings .ai-service-row {
   display: flex;
-  align-items: center;
+  flex-direction: column;
   gap: var(--space-2);
   padding: var(--space-2) 0;
   border-top: 1px solid var(--ui-line);
@@ -55,33 +65,54 @@
 .app .ai-settings .ai-service-row:last-child {
   padding-bottom: 0;
 }
-.app .ai-settings .ai-service-row.editing {
-  flex-direction: column;
-  align-items: stretch;
-  gap: var(--space-2);
-}
 
-.app .ai-settings .ai-service-main {
-  flex: 1;
-  min-width: 0;
+.app .ai-settings .ai-service-head {
+  box-sizing: border-box;
   display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-}
-.app .ai-settings .ai-service-main.inline {
-  flex-direction: row;
   align-items: center;
-  gap: var(--space-3);
-  min-height: var(--control-height-small);
-}
-.app .ai-settings .ai-service-main.inline .ai-service-name {
-  flex-shrink: 0;
-}
-.app .ai-settings .ai-service-main.inline .ai-status-line {
+  justify-content: space-between;
+  gap: var(--space-4);
+  width: 100%;
   min-width: 0;
+  min-height: var(--space-6);
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--ui-text);
+  text-align: left;
+}
+.app .ai-settings button.ai-service-head {
+  cursor: pointer;
+}
+.app .ai-settings button.ai-service-head:hover:not(:disabled) {
+  background: transparent;
+}
+.app .ai-settings button.ai-service-head:disabled {
+  cursor: default;
+}
+.app .ai-settings .ai-service-head-end {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.app .ai-settings .ai-service-head-end > svg {
+  flex-shrink: 0;
+  color: var(--ui-muted);
+  transition: transform var(--duration-control) var(--ease-out), color var(--duration-control) var(--ease-out);
+}
+.app .ai-settings button.ai-service-head:hover:not(:disabled) .ai-service-head-end > svg {
+  color: var(--ui-text);
+}
+.app .ai-settings .ai-service-row.open .ai-service-head-end > svg {
+  transform: rotate(180deg);
+}
+.app .ai-settings .ai-service-head .ai-status-line {
   overflow: hidden;
 }
-.app .ai-settings .ai-service-main.inline .ai-status-text {
+.app .ai-settings .ai-service-head .ai-status-text {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -102,15 +133,13 @@
   font-weight: var(--type-weight-regular);
 }
 
-.app .ai-settings .ai-service-actions {
+/* 展开后的一组：密钥输入、一句说明、测试 / 获取密钥 / 删除 */
+.app .ai-settings .ai-service-body {
   display: flex;
-  align-items: center;
+  flex-direction: column;
   gap: var(--space-2);
-  flex-shrink: 0;
+  min-width: 0;
 }
-
-/* 编辑态三行 */
-.app .ai-settings .ai-service-edit-head,
 .app .ai-settings .ai-service-edit-input,
 .app .ai-settings .ai-service-edit-foot {
   display: flex;
@@ -118,11 +147,18 @@
   gap: var(--space-2);
   min-width: 0;
 }
-.app .ai-settings .ai-service-edit-head,
 .app .ai-settings .ai-service-edit-foot {
   justify-content: space-between;
+  gap: var(--space-4);
+}
+.app .ai-settings .ai-service-links {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  min-width: 0;
 }
 .app .ai-settings .ai-service-hint {
+  margin: 0;
   color: var(--ui-muted);
   font-size: var(--type-body-size);
   line-height: var(--type-body-line);
@@ -141,13 +177,36 @@
   line-height: var(--type-body-line);
   min-width: 0;
 }
+.app .ai-settings .ai-text-input::placeholder {
+  color: var(--ui-muted);
+}
 .app .ai-settings .ai-text-input:focus {
   outline: none;
   border-color: var(--field-focus);
-  box-shadow: 0 0 0 1px var(--field-focus);
 }
 .app .ai-settings .ai-key-input {
   flex: 1;
+}
+
+/* 安静的文字动作：平时次要色，悬停提亮，不出底块。 */
+.app .ai-settings .ai-quiet-action {
+  flex-shrink: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ui-secondary);
+  font-size: var(--type-body-size);
+  line-height: var(--type-body-line);
+  font-weight: var(--type-weight-regular);
+  cursor: pointer;
+}
+.app .ai-settings .ai-quiet-action:hover:not(:disabled) {
+  background: transparent;
+  color: var(--ui-text);
+}
+.app .ai-settings .ai-quiet-action:disabled {
+  opacity: var(--disabled-opacity);
+  cursor: default;
 }
 
 .app .ai-settings .ai-key-link {
@@ -164,13 +223,14 @@
 
 .app .ai-settings .ai-danger-link {
   flex-shrink: 0;
+  margin-left: auto;
   padding: 0;
   border: 0;
   background: transparent;
   color: var(--ui-danger);
   font-size: var(--type-body-size);
   line-height: var(--type-body-line);
-  font-weight: var(--type-weight-label);
+  font-weight: var(--type-weight-regular);
   cursor: pointer;
 }
 .app .ai-settings .ai-danger-link:hover:not(:disabled) {
@@ -183,7 +243,7 @@
   cursor: default;
 }
 
-/* ── 状态圆点与状态行 ── */
+/* ── 状态圆点与状态行（同「本机 AI 工具」的徽标） ── */
 .app .ai-settings .ai-status-line {
   display: inline-flex;
   align-items: center;
@@ -225,23 +285,11 @@
 }
 
 /* ── 空态与加密不可用的快速添加行 ── */
-.app .ai-settings .ai-empty-line {
-  margin: 0;
-  color: var(--ui-secondary);
-  font-size: var(--type-body-size);
-  line-height: var(--type-body-line);
-}
 .app .ai-settings .ai-quick-add {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: var(--space-1) var(--space-2);
-}
-.app .ai-settings .ai-quick-add-label {
-  color: var(--ui-muted);
-  font-size: var(--type-body-size);
-  line-height: var(--control-height-small);
-  margin-right: var(--space-1);
+  gap: var(--space-2);
 }
 .app .settings-modal .ai-settings .ai-quick-add-btn {
   min-width: 0;
@@ -253,10 +301,8 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
-  padding: var(--space-3);
-  border: 1px solid var(--ui-line);
-  border-radius: var(--radius-control);
-  background: var(--ui-inset);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--ui-line);
 }
 .app .ai-settings .ai-form-row {
   display: flex;
@@ -274,7 +320,6 @@
 }
 .app .ai-settings .ai-add-form .ai-text-input {
   flex: 1;
-  max-width: 260px;
 }
 .app .ai-settings .ai-add-actions {
   display: flex;
@@ -284,89 +329,105 @@
 }
 
 /* ── 用途卡 ── */
-.app .ai-settings .ai-month-total,
-.app .ai-settings .ai-month-text {
-  color: var(--ui-muted);
-  font-size: var(--type-body-size);
-  line-height: var(--type-body-line);
-  font-weight: var(--type-weight-regular);
+/* 本月花费：卡头下面的说明行（同其他设置卡的用量行）。 */
+.app .ai-settings .ai-month-total {
   font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-.app .ai-settings .ai-use-row .ai-month-text {
-  line-height: var(--control-height-small);
-}
-.app .ai-settings .ai-month-spacer {
-  display: block;
 }
 
-.app .ai-settings .ai-use-group {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
+/* 四行共用三列：名字、模型、推理强度（只有学习两行有，排在模型后面）；后两列各自右对齐，
+   上下行对得齐。没有推理强度的行，模型占满后两列、靠右。 */
+.app .ai-settings .ai-use-list {
+  display: grid;
+  /* 后两列用 auto：跨两列的那两行（没有推理强度）不会把推理强度那一列撑宽。 */
+  grid-template-columns: minmax(max-content, 1fr) auto auto;
+  column-gap: var(--space-4);
 }
-.app .ai-settings .ai-use-group-bordered {
-  padding-top: var(--space-3);
+.app .ai-settings .ai-use-row {
+  display: grid;
+  grid-template-columns: subgrid;
+  grid-column: 1 / -1;
+  row-gap: var(--space-1);
+  padding: var(--space-2) 0;
   border-top: 1px solid var(--ui-line);
+  min-width: 0;
 }
-.app .ai-settings .ai-use-group-head {
-  display: flex;
+.app .ai-settings .ai-use-row:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+.app .ai-settings .ai-use-row:last-child {
+  padding-bottom: 0;
+}
+.app .ai-settings .ai-use-line {
+  display: grid;
+  grid-template-columns: subgrid;
+  grid-column: 1 / -1;
   align-items: center;
-  justify-content: space-between;
-  gap: var(--space-4);
+  min-height: var(--space-6);
+  min-width: 0;
 }
-.app .ai-settings .ai-use-group-head strong {
+/* 行下的提示占满整行，但不参与列宽计算：自身固有宽度记 0，再撑满所在区域，
+   否则一句长提示会把名字那一列撑宽、把模型名挤成省略号。 */
+.app .ai-settings .ai-use-row > .ai-note {
+  grid-column: 1 / -1;
+  width: 0;
+  min-width: 100%;
+}
+.app .ai-settings .ai-use-name {
+  grid-column: 1;
   color: var(--ui-text);
   font-size: var(--type-body-size);
   line-height: var(--type-body-line);
   font-weight: var(--type-weight-label);
+  white-space: nowrap;
 }
-
-.app .ai-settings .ai-use-row {
-  display: grid;
-  grid-template-columns: var(--space-16) minmax(0, 1fr) auto;
-  column-gap: var(--space-3);
-  row-gap: var(--space-1);
-  align-items: start;
-}
-.app .ai-settings .ai-use-label {
+.app .ai-settings .ai-use-prefix {
   color: var(--ui-secondary);
-  font-size: var(--type-body-size);
-  line-height: var(--control-height-small);
   font-weight: var(--type-weight-regular);
+}
+/* 一行右侧：学习两行是模型 +「推理强度」，其余只有模型；各占自己那一列。 */
+.app .ai-settings .ai-use-controls {
+  display: contents;
 }
 .app .ai-settings .ai-use-control {
   display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: var(--space-1);
+  justify-content: flex-end;
   min-width: 0;
 }
+.app .ai-settings .ai-use-control.ai-use-model {
+  grid-column: 2;
+}
+.app .ai-settings .ai-use-control.ai-use-model.solo {
+  grid-column: 2 / -1;
+}
+.app .ai-settings .ai-use-control.ai-effort-group {
+  grid-column: 3;
+}
 
-/* AI 页里的模型下拉：描边字段样式（只在 .ai-settings 下生效，不影响工具栏）。 */
+/* 用途行右侧的下拉：安静按钮（无底无边，悬停只提亮），靠右；列表从它的右边缘往左展开。 */
 .app .ai-settings .ai-use-control .toolbar-select {
   box-sizing: border-box;
   display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
-  width: 236px;
-  max-width: 100%;
-  height: var(--control-height-small);
-  min-height: var(--control-height-small);
-  padding: 0 var(--space-2);
-  border: 1px solid var(--ui-line);
+  gap: var(--space-1);
+  max-width: calc(100% + var(--space-1));
+  height: var(--space-6);
+  min-height: var(--space-6);
+  /* 留 4px 内边距给键盘焦点框，再用负边距把箭头拉回卡片右边缘。 */
+  margin-right: calc(-1 * var(--space-1));
+  padding: 0 var(--space-1);
+  border: 0;
   border-radius: var(--radius-control);
-  background: var(--ui-raised);
-  color: var(--ui-text);
+  background: transparent;
+  color: var(--ui-secondary);
   font-size: var(--type-body-size);
   line-height: var(--type-control-line);
   font-weight: var(--type-weight-regular);
   cursor: pointer;
 }
-.app .ai-settings .ai-use-control .toolbar-select:hover:not(:disabled) {
-  background: var(--ui-selected);
+.app .ai-settings .ai-use-control .toolbar-select:hover:not(:disabled),
+.app .ai-settings .ai-use-control .toolbar-select.open {
+  background: transparent;
   color: var(--ui-text);
 }
 .app .ai-settings .ai-use-control .toolbar-select:disabled {
@@ -378,33 +439,22 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  text-align: left;
+  text-align: right;
 }
 .app .ai-settings .ai-use-control .toolbar-select > svg {
   flex-shrink: 0;
   color: var(--ui-muted);
+}
+.app .ai-settings .ai-use-control .toolbar-select:hover:not(:disabled) > svg,
+.app .ai-settings .ai-use-control .toolbar-select.open > svg {
+  color: var(--ui-text);
 }
 .app .ai-settings .ai-select-sub,
 .app .ai-settings .ai-select-placeholder {
   color: var(--ui-muted);
 }
 
-.app .ai-settings .ai-effort-group {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: var(--space-1);
-  max-width: 100%;
-}
-.app .ai-settings .ai-effort-hint,
-.app .ai-settings .ai-price-line {
-  color: var(--ui-muted);
-  font-size: var(--type-body-size);
-  line-height: var(--type-control-line);
-  font-weight: var(--type-weight-regular);
-}
-
-/* ── 行内提示（红点/灰点） ── */
+/* ── 行内提示（红点/灰点）：只在出问题时出现 ── */
 .app .ai-settings .ai-note {
   display: flex;
   align-items: flex-start;
@@ -423,21 +473,13 @@
 .app .ai-settings .ai-note-info {
   color: var(--ui-secondary);
 }
-.app .ai-settings .ai-note-body {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: var(--space-1);
-  min-width: 0;
-}
 .app .ai-settings .ai-note-text {
   min-width: 0;
-}
-.app .ai-settings .ai-note-actions {
-  display: flex;
-  align-items: center;
+  /* 折行时不把最后一两个字单独落到下一行。 */
+  text-wrap: pretty;
 }
 .app .ai-settings .ai-note-action {
+  margin-left: var(--space-2);
   padding: 0;
   border: 0;
   background: transparent;
@@ -445,12 +487,12 @@
   font-size: var(--type-body-size);
   line-height: var(--type-body-line);
   font-weight: var(--type-weight-label);
+  text-decoration: underline;
+  text-underline-offset: 2px;
   cursor: pointer;
 }
 .app .ai-settings .ai-note-action:hover:not(:disabled) {
   background: transparent;
-  text-decoration: underline;
-  text-underline-offset: 2px;
 }
 .app .ai-settings .ai-error-line {
   width: 100%;

@@ -59,6 +59,8 @@ export type AiCatalogModel = {
   service: string
   slots: string[]
   defaults: string[]
+  /** 11-29: preview ids of the same model; not listed as separate options. */
+  aliases?: string[]
   pricing?:
     | { kind: "tokens"; input: number; output: number; tier?: { thresholdTokens: number; input: number; output: number } }
     | { kind: "openai-image"; imageInput?: number; imageOutput?: number; textInput?: number; textOutput?: number }
@@ -74,7 +76,6 @@ export type AiLearningEffortRoleState = {
   levels: string[]
   value: string
   defaultEffort: string
-  multiples: Record<string, number>
 }
 
 export type AiPriceLine = {

@@ -351,15 +351,32 @@
   padding-top: var(--space-1);
   border-top: 1px solid var(--ui-line);
 }.app .toolbar-select-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-3);
   padding: var(--space-2) var(--space-2) var(--space-1);
   font-size: 11px;
   line-height: 1.2;
   color: var(--ui-muted);
   cursor: default;
+}.app .toolbar-select-heading .heading-hint {
+  /* 分组标题右侧：这一组选项右侧那列数字的单位，和那一列右对齐。 */
+  flex-shrink: 0;
+  white-space: nowrap;
+}.app .toolbar-select-heading.with-remove .heading-hint {
+  /* 让出选项行里 × 的位置（20px 宽 + 4px 外边距 + 8px 行内间距），和单价那一列右对齐。 */
+  margin-right: calc(20px + var(--space-1) + var(--space-2));
 }.app .toolbar-select-option.active {
   background: var(--ui-selected);
 }.app .toolbar-select-option[aria-selected="true"] {
   font-weight: 500;
+}.app .toolbar-select-option .option-label {
+  /* 名字一行写完，放不下省略，不折成两行（长的模型名）。 */
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }.app .option-check {
   width: var(--space-3);
   display: inline-flex;
@@ -378,6 +395,11 @@
   background: transparent;
   color: var(--ui-muted);
   visibility: hidden;
+  flex-shrink: 0;
+}.app .toolbar-select-option .option-remove-spacer {
+  /* 同组里有 × 的选项时，没有 × 的那一项（正在用的）留出同样的位置，右侧提示对齐。 */
+  width: 20px;
+  margin-left: var(--space-1);
   flex-shrink: 0;
 }.app .toolbar-select-option.active .option-remove,
 .app .toolbar-select-option:hover .option-remove {

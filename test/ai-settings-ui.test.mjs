@@ -1,5 +1,5 @@
 // AI settings UI pure functions (task 468): visibleServiceIds, addableServices,
-// connectedServiceIds, modelGroups, analysisCostMultiple, priceWithoutMonth,
+// connectedServiceIds, modelGroups, modelPriceLabel, priceWithoutMonth,
 // formatMonthUsd, testPurposeFor, and rowNoteFor. The real TypeScript module
 // (web/gravityport/src/ai-settings-model.ts) is compiled with tsc and imported
 // directly — nothing is hand-copied.
@@ -19,7 +19,7 @@ let visibleServiceIds;
 let addableServices;
 let connectedServiceIds;
 let modelGroups;
-let analysisCostMultiple;
+let modelPriceLabel;
 let priceWithoutMonth;
 let formatMonthUsd;
 let testPurposeFor;
@@ -46,7 +46,7 @@ before(async () => {
     addableServices,
     connectedServiceIds,
     modelGroups,
-    analysisCostMultiple,
+    modelPriceLabel,
     priceWithoutMonth,
     formatMonthUsd,
     testPurposeFor,
@@ -182,6 +182,13 @@ describe("ai-settings-model: addableServices", () => {
 // 选项上的 removable（下拉里的 ×）单独断言，列表比较时去掉。
 const plain = (options) => options.map(({ removable, ...rest }) => rest);
 
+// 11-29（用户定）：下拉选项右侧写官方单价，不写「是某某的多少倍」。期望值从单价表取，
+// 具体数字格式在 modelPriceLabel 那组里钉死。
+function priced(value, label, isDefault = false) {
+  const { input, output } = AI_MODELS.find((model) => model.id === value).pricing;
+  return { value, label, hint: `${isDefault ? "默认 · " : ""}$${input.toFixed(2)} / $${output.toFixed(2)}` };
+}
+
 describe("ai-settings-model: modelGroups", () => {
   it("lists every OpenAI text model in the price table and skips tested ids that are not chat models", () => {
     const sixtyIds = Array.from({ length: 60 }, (_, index) => `openai-raw-${index + 1}`);
@@ -200,14 +207,16 @@ describe("ai-settings-model: modelGroups", () => {
     assert.equal(groups[0].heading, "OpenAI · 暂不支持学习");
     assert.ok(groups[0].options.every((option) => option.removable === true), "nothing selected: every model can be hidden");
     assert.equal(groups[0].hiddenCount, 0);
+    assert.equal(groups[0].priceUnit, "输入 / 输出 · 每百万 token");
     assert.deepEqual(plain(groups[0].options), [
-      { value: "gpt-6-luna", label: "GPT-6 Luna", hint: "默认" },
-      { value: "gpt-6.1-terra", label: "GPT-6.1 Terra", hint: "单价 10 倍" },
-      { value: "gpt-6.2-sol", label: "GPT-6.2 Sol", hint: "单价 20 倍" },
-      { value: "gpt-6.2-astra", label: "GPT-6.2 Astra", hint: "单价 80 倍" },
-      { value: "gpt-5-nano", label: "GPT-5 nano" },
-      { value: "gpt-5-mini", label: "GPT-5 mini", hint: "单价 3 倍" },
+      priced("gpt-6-luna", "GPT-6 Luna", true),
+      priced("gpt-6.1-terra", "GPT-6.1 Terra"),
+      priced("gpt-6.2-sol", "GPT-6.2 Sol"),
+      priced("gpt-6.2-astra", "GPT-6.2 Astra"),
+      priced("gpt-5-nano", "GPT-5 nano"),
+      priced("gpt-5-mini", "GPT-5 mini"),
     ]);
+    assert.ok(groups[0].options.every((option) => !/倍/.test(option.hint || "")), "no price multiples on the options");
   });
 
   it("builds Claude-format custom, OpenAI-format custom, and Ollama groups with accurate hints", () => {
@@ -269,29 +278,29 @@ describe("ai-settings-model: modelGroups", () => {
 
     const claudePreset = analysisGroups.find((group) => group.serviceId === "claude");
     assert.deepEqual(plain(claudePreset.options), [
-      { value: "claude-haiku-5-5", label: "Claude Haiku 5.5", hint: "默认" },
-      { value: "claude-sonnet-5-5", label: "Claude Sonnet 5.5", hint: "单价 20 倍" },
-      { value: "claude-opus-5-5", label: "Claude Opus 5.5", hint: "单价 40 倍" },
-      { value: "claude-fable-5-2", label: "Claude Fable 5.2", hint: "单价 80 倍" },
+      priced("claude-haiku-5-5", "Claude Haiku 5.5", true),
+      priced("claude-sonnet-5-5", "Claude Sonnet 5.5"),
+      priced("claude-opus-5-5", "Claude Opus 5.5"),
+      priced("claude-fable-5-2", "Claude Fable 5.2"),
     ]);
 
     const claudeCustom = analysisGroups.find((group) => group.serviceId === "custom-claude");
     assert.deepEqual(plain(claudeCustom.options), [
-      { value: "claude-haiku-5-5", label: "Claude Haiku 5.5", hint: "默认" },
-      { value: "claude-sonnet-5-5", label: "Claude Sonnet 5.5", hint: "单价 20 倍" },
-      { value: "claude-opus-5-5", label: "Claude Opus 5.5", hint: "单价 40 倍" },
-      { value: "claude-fable-5-2", label: "Claude Fable 5.2", hint: "单价 80 倍" },
+      priced("claude-haiku-5-5", "Claude Haiku 5.5", true),
+      priced("claude-sonnet-5-5", "Claude Sonnet 5.5"),
+      priced("claude-opus-5-5", "Claude Opus 5.5"),
+      priced("claude-fable-5-2", "Claude Fable 5.2"),
       { value: "claude-opus-4-8", label: "claude-opus-4-8", hint: "单价未知" },
     ]);
 
     const openaiCustom = analysisGroups.find((group) => group.serviceId === "custom-openai");
     assert.deepEqual(plain(openaiCustom.options), [
-      { value: "gpt-6-luna", label: "GPT-6 Luna", hint: "默认" },
-      { value: "gpt-6.1-terra", label: "GPT-6.1 Terra", hint: "单价 10 倍" },
-      { value: "gpt-6.2-sol", label: "GPT-6.2 Sol", hint: "单价 20 倍" },
-      { value: "gpt-6.2-astra", label: "GPT-6.2 Astra", hint: "单价 80 倍" },
-      { value: "gpt-5-nano", label: "GPT-5 nano" },
-      { value: "gpt-5-mini", label: "GPT-5 mini", hint: "单价 3 倍" },
+      priced("gpt-6-luna", "GPT-6 Luna", true),
+      priced("gpt-6.1-terra", "GPT-6.1 Terra"),
+      priced("gpt-6.2-sol", "GPT-6.2 Sol"),
+      priced("gpt-6.2-astra", "GPT-6.2 Astra"),
+      priced("gpt-5-nano", "GPT-5 nano"),
+      priced("gpt-5-mini", "GPT-5 mini"),
       { value: "flow-model-a", label: "flow-model-a", hint: "单价未知" },
       { value: "flow-model-b", label: "flow-model-b", hint: "单价未知" },
     ]);
@@ -331,10 +340,10 @@ describe("ai-settings-model: modelGroups", () => {
       ["claude-haiku-5-5", true], ["claude-sonnet-5-5", false], ["claude-opus-5-5", true], ["claude-fable-5-2", true],
     ], "the model in use cannot be hidden");
     assert.deepEqual(plain(claudeSummary[0].options), [
-      { value: "claude-haiku-5-5", label: "Claude Haiku 5.5" },
-      { value: "claude-sonnet-5-5", label: "Claude Sonnet 5.5", hint: "默认" },
-      { value: "claude-opus-5-5", label: "Claude Opus 5.5" },
-      { value: "claude-fable-5-2", label: "Claude Fable 5.2" },
+      priced("claude-haiku-5-5", "Claude Haiku 5.5"),
+      priced("claude-sonnet-5-5", "Claude Sonnet 5.5", true),
+      priced("claude-opus-5-5", "Claude Opus 5.5"),
+      priced("claude-fable-5-2", "Claude Fable 5.2"),
     ]);
 
     const openaiSelected = makeState({
@@ -347,22 +356,47 @@ describe("ai-settings-model: modelGroups", () => {
   });
 });
 
-describe("ai-settings-model: analysisCostMultiple", () => {
-  it("computes 20x for Sonnet vs Haiku and returns null for defaults or unknown models", () => {
+describe("ai-settings-model: modelPriceLabel", () => {
+  const model = (id) => AI_MODELS.find((entry) => entry.id === id);
+
+  it("writes the official unit price for each pricing kind, never a multiple of another model", () => {
+    assert.deepEqual(modelPriceLabel(model("claude-haiku-5-5")), {
+      text: "$0.10 / $0.50",
+      unit: "输入 / 输出 · 每百万 token",
+    });
+    assert.deepEqual(modelPriceLabel(model("claude-sonnet-5-5")), {
+      text: "$2.00 / $10.00",
+      unit: "输入 / 输出 · 每百万 token",
+    });
+    assert.deepEqual(modelPriceLabel(model("gpt-image-2")), {
+      text: "$30.00",
+      unit: "图像输出 · 每百万 token",
+    });
+    // 按张计价照官方页原样写，不四舍五入成「约 $0.034」。
+    assert.deepEqual(modelPriceLabel(model("gemini-nano-banana-2.1")), { text: "$0.0336", unit: "每张" });
+    assert.deepEqual(modelPriceLabel(model("gemini-3.1-flash-image")), { text: "$0.0672", unit: "每张" });
+    assert.deepEqual(modelPriceLabel(model("gemini-3-pro-image")), { text: "$0.134", unit: "每张" });
+    assert.equal(modelPriceLabel({}), null);
+  });
+
+  it("translates the unit through tr and leaves the numbers alone", () => {
+    const tr = (text) => `<${text}>`;
+    assert.deepEqual(modelPriceLabel(model("gemini-nano-banana-2.1"), tr), { text: "$0.0336", unit: "<每张>" });
+    assert.deepEqual(modelPriceLabel(model("claude-haiku-5-5"), tr), {
+      text: "$0.10 / $0.50",
+      unit: "<输入 / 输出 · 每百万 token>",
+    });
+  });
+
+  it("gives each group the unit of its own prices, so the image list can head two different columns", () => {
     const state = makeState({
       servicePatches: {
-        claude: { hasKey: true, last4: "7Q2F" },
         openai: { hasKey: true, last4: "x9Lm" },
+        gemini: { hasKey: true, last4: "MWzk" },
       },
     });
-    assert.deepEqual(analysisCostMultiple(state, "claude", "claude-sonnet-5-5"), {
-      multiple: 20,
-      referenceId: "claude-haiku-5-5",
-      referenceLabel: "Claude Haiku 5.5",
-    });
-    assert.equal(analysisCostMultiple(state, "claude", "claude-haiku-5-5"), null);
-    assert.equal(analysisCostMultiple(state, "claude", "unknown-model-id"), null);
-    assert.equal(analysisCostMultiple(state, "openai", "gpt-5-nano"), null);
+    const units = Object.fromEntries(modelGroups(state, "image").map((group) => [group.serviceId, group.priceUnit]));
+    assert.deepEqual(units, { openai: "图像输出 · 每百万 token", gemini: "每张" });
   });
 });
 
@@ -378,8 +412,8 @@ describe("ai-settings-model: priceWithoutMonth, formatMonthUsd, testPurposeFor",
         { template: "单价 图像输出 {output}（每百万 token）", params: { output: "$30.00", month: "$1.20" } },
       ],
       [
-        { template: "单价 约 {price} 一张（1K）· 本月 {month}", params: { price: "$0.034", month: "$0.34" } },
-        { template: "单价 约 {price} 一张（1K）", params: { price: "$0.034", month: "$0.34" } },
+        { template: "单价 {price} 一张 · 本月 {month}", params: { price: "$0.0336", month: "$0.34" } },
+        { template: "单价 {price} 一张", params: { price: "$0.0336", month: "$0.34" } },
       ],
       [
         { template: "单价未知 · 本月 {month}", params: { month: "$0.00" } },
@@ -464,16 +498,12 @@ describe("ai-settings-model: rowNoteFor", () => {
     });
     assert.equal(rowNoteFor(unsupportedState, "summary"), null);
 
-    // 4. analysis-expensive
+    // 4. 11-29（用户定）：选了贵的模型不再提示「是默认模型的多少倍」，模型由用户自己选。
     const expensiveState = makeState({
       servicePatches: { claude: { hasKey: true, last4: "7Q2F" } },
-      slots: { analysis: { serviceId: "claude", model: "claude-sonnet-5-5", summaryModel: "claude-sonnet-5-5" } },
+      slots: { analysis: { serviceId: "claude", model: "claude-fable-5-2", summaryModel: "claude-sonnet-5-5" } },
     });
-    assert.deepEqual(rowNoteFor(expensiveState, "analysis"), {
-      kind: "analysis-expensive",
-      tone: "danger",
-      params: { n: "20", reference: "Claude Haiku 5.5", referenceId: "claude-haiku-5-5" },
-    });
+    assert.equal(rowNoteFor(expensiveState, "analysis"), null);
 
     // 5. learning-unknown-price
     const learningUnknownState = makeState({
@@ -513,11 +543,11 @@ describe("ai-settings-model: rowNoteFor", () => {
     });
   });
 
-  it("enforces priority: no-key beats analysis-expensive; learning-unsupported beats learning-unknown-price", () => {
-    const noKeyAndExpensive = makeState({
+  it("enforces priority: no-key comes first; learning-unsupported beats learning-unknown-price", () => {
+    const noKey = makeState({
       slots: { analysis: { serviceId: "claude", model: "claude-sonnet-5-5", summaryModel: "claude-sonnet-5-5" } },
     });
-    assert.equal(rowNoteFor(noKeyAndExpensive, "analysis")?.kind, "no-key");
+    assert.equal(rowNoteFor(noKey, "analysis")?.kind, "no-key");
 
     const unsupportedAndUnknown = makeState({
       customServices: [

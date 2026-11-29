@@ -53,12 +53,12 @@ test("tokenCostUsd：单价从 model-catalog 取；缓存写 ×1.25、读 ×0.1�
   assert.equal(tokenCostUsd("", sample), null, "no model, no price");
 });
 
-test("B.2 的 200 张例子：分析每张 $0.0006276，200 张 $0.12552；汇总 1 次 $0.162；合计 $0.28752；上限进到分 $0.49", () => {
-  // 手算：每张输入 1176 + 1100 = 2276、输出 800。
-  //   Haiku 每张 (2276 × 0.10 + 800 × 0.50) / 1e6 = 0.0006276，200 张 = 0.12552。
+test("B.2 的 200 张例子（默认中档）：分析每张 $0.0010276，200 张 $0.20552；汇总 1 次 $0.162；合计 $0.36752；上限进到分 $0.61", () => {
+  // 11-29 起不带档位按默认的中档算。手算：每张输入 1176 + 1100 = 2276、输出 1600。
+  //   Haiku 每张 (2276 × 0.10 + 1600 × 0.50) / 1e6 = 0.0010276，200 张 = 0.20552。
   //   汇总输入 200 × 240 + 3000 = 51000、输出 6000：
   //   Sonnet (51000 × 2 + 6000 × 10) / 1e6 = 0.162。
-  //   合计 0.28752；cap = ceil(0.28752 × 1.5 + 0.05)到分 = 0.49。
+  //   合计 0.36752；cap = ceil(0.36752 × 1.5 + 0.05)到分 = 0.61。
   const quote = estimateLearningCost({
     analysisModel: "claude-haiku-5-5",
     summaryModel: "claude-sonnet-5-5",
@@ -66,11 +66,22 @@ test("B.2 的 200 张例子：分析每张 $0.0006276，200 张 $0.12552；汇�
     existingNoteCount: 0,
     summarize: true,
   });
-  assert.ok(Math.abs(quote.analysisUsd - 0.12552) < 1e-12);
+  assert.ok(Math.abs(quote.analysisUsd - 0.20552) < 1e-12);
   assert.ok(Math.abs(quote.summaryUsd - 0.162) < 1e-12);
   assert.equal(quote.summaryCalls, 1);
-  assert.ok(Math.abs(quote.estimateUsd - 0.28752) < 1e-12);
-  assert.equal(quote.capUsd, 0.49);
+  assert.ok(Math.abs(quote.estimateUsd - 0.36752) < 1e-12);
+  assert.equal(quote.capUsd, 0.61);
+  // 明写低档还是原来的数：每张 (2276 × 0.10 + 800 × 0.50) / 1e6 = 0.0006276，200 张 = 0.12552。
+  const lowQuote = estimateLearningCost({
+    analysisModel: "claude-haiku-5-5",
+    summaryModel: "claude-sonnet-5-5",
+    analysisEffort: "low",
+    newImages: Array.from({ length: 200 }, () => ({ width: 960, height: 960 })),
+    existingNoteCount: 0,
+    summarize: true,
+  });
+  assert.ok(Math.abs(lowQuote.analysisUsd - 0.12552) < 1e-12);
+  assert.equal(lowQuote.capUsd, 0.49);
 });
 
 test("301 条笔记分 2 批、调用 3 次（2 批 + 1 次合并，合并输入另加 批数×2500）", () => {
@@ -93,12 +104,12 @@ test("301 条笔记分 2 批、调用 3 次（2 批 + 1 次合并，合并输入
 });
 
 test("表外模型按最贵一档报价、出图模型报不了价；summarize=false 只算分析；300 条整不拆批", () => {
-  // 11-28：表外的 Claude 型号按 Fable $8/$40 估：每张 (2276 × 8 + 800 × 40) / 1e6 = 0.050208。
+  // 11-28：表外的 Claude 型号按 Fable $8/$40 估（默认中档，输出 1600）：每张 (2276 × 8 + 1600 × 40) / 1e6 = 0.082208。
   const unknownAnalysis = estimateLearningCost({
     analysisModel: "claude-mystery-9", summaryModel: "claude-sonnet-5-5",
     newImages: [{ width: 960, height: 960 }], existingNoteCount: 0, summarize: true,
   });
-  assert.ok(Math.abs(unknownAnalysis.analysisUsd - 0.050208) < 1e-12);
+  assert.ok(Math.abs(unknownAnalysis.analysisUsd - 0.082208) < 1e-12);
   assert.equal(estimateLearningCost({
     analysisModel: "claude-haiku-5-5", summaryModel: "gpt-image-2",
     newImages: [{ width: 960, height: 960 }], existingNoteCount: 0, summarize: true,
@@ -109,7 +120,7 @@ test("表外模型按最贵一档报价、出图模型报不了价；summarize=f
   });
   assert.equal(noSummary.summaryUsd, 0);
   assert.equal(noSummary.summaryCalls, 0);
-  assert.ok(Math.abs(noSummary.estimateUsd - 0.0006276) < 1e-12);
+  assert.ok(Math.abs(noSummary.estimateUsd - 0.0010276) < 1e-12);
   const exactChunk = estimateLearningCost({
     analysisModel: "claude-haiku-5-5", summaryModel: "claude-sonnet-5-5",
     newImages: [], existingNoteCount: SUMMARY_CHUNK_SIZE, summarize: true,
@@ -121,7 +132,7 @@ test("表外模型按最贵一档报价、出图模型报不了价；summarize=f
 test("估算参数常量与单子一致（宽高、固定输入/输出、分批大小）", () => {
   assert.equal(ANALYSIS_IMAGE_LONG_EDGE, 960);
   assert.equal(ANALYSIS_FIXED_INPUT_TOKENS, 1100);
-  assert.equal(ANALYSIS_OUTPUT_TOKENS, 800);
+  assert.equal(ANALYSIS_OUTPUT_TOKENS, 1600);
   assert.equal(SUMMARY_CHUNK_SIZE, 300);
 });
 

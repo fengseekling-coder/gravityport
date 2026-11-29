@@ -2,7 +2,7 @@
 // 不依赖 DOM / React / Vite，只引用 desktop.ts 的类型；单测
 // （test/ai-settings-ui.test.mjs）用 tsc 编译后直接 import。
 
-import type { AiPriceLine, AiServiceState, AiState } from "./desktop"
+import type { AiCatalogModel, AiPriceLine, AiServiceState, AiState } from "./desktop"
 
 export type SlotId = "analysis" | "brain" | "image"
 export type ModelRole = "analysis" | "summary" | "brain" | "image"
@@ -16,8 +16,8 @@ const PRICE_TEMPLATE_WITHOUT_MONTH: Record<string, string> = {
     "单价 输入 {input} · 输出 {output}（每百万 token）",
   "单价 图像输出 {output}（每百万 token）· 本月 {month}":
     "单价 图像输出 {output}（每百万 token）",
-  "单价 约 {price} 一张（1K）· 本月 {month}":
-    "单价 约 {price} 一张（1K）",
+  "单价 {price} 一张 · 本月 {month}":
+    "单价 {price} 一张",
   "单价未知 · 本月 {month}":
     "单价未知",
 }
@@ -38,22 +38,17 @@ export type ModelOption = {
 export type ModelGroup = {
   serviceId: string
   heading: string
+  /** 11-29: what the prices on the right of the options are (per million tokens, per image); "" when none is priced. */
+  priceUnit: string
   options: ModelOption[]
   /** How many of this service's models the user hid (the restore row). */
   hiddenCount: number
-}
-
-export type CostMultiple = {
-  multiple: number
-  referenceId: string
-  referenceLabel: string
 }
 
 export type UseRowNoteKind =
   | "no-key"
   | "test-failed"
   | "learning-unsupported"
-  | "analysis-expensive"
   | "learning-unknown-price"
   | "unknown-price"
   | "image-needs-service"
@@ -175,39 +170,38 @@ export function connectedServiceIds(state: AiState): string[] {
   return result
 }
 
-export function analysisCostMultiple(
-  state: AiState,
-  serviceId: string,
-  modelId: string,
-): CostMultiple | null {
-  if (!serviceId || !modelId) return null
-  const service = state.services.find((entry) => entry.id === serviceId)
-  if (!service) return null
-  const family = serviceFamily(service)
-  const reference = state.catalog.models.find(
-    (entry) => entry.service === family && entry.defaults.includes("analysis"),
-  )
-  if (!reference || reference.id === modelId) return null
-  const target = state.catalog.models.find((entry) => entry.id === modelId)
-  if (!target) return null
-  if (reference.pricing?.kind !== "tokens" || target.pricing?.kind !== "tokens") return null
-  if (
-    !(reference.pricing.input > 0) ||
-    !(reference.pricing.output > 0) ||
-    !(target.pricing.input > 0) ||
-    !(target.pricing.output > 0)
-  ) {
-    return null
+// 下拉选项右侧写官方单价（11-29 用户定：不写「是某某的多少倍」，要写就按官方价格写；
+// 用的本来就是各家官方接口）。数字格式同 lib/ai/model-catalog.mjs 的单价行：按 token
+// 计价的两位小数，按张计价的照官方页原样（$0.0336）。分档计价（长上下文更贵）的模型写基础档。
+function usdTokenPrice(value: number): string {
+  return `$${Number(value).toFixed(2)}`
+}
+
+function usdPerImage(value: number): string {
+  return `$${String(Number(value))}`
+}
+
+/** 单价表里一个模型的官方单价短写，和这组数字的单位说明；没有价格返回 null。 */
+export function modelPriceLabel(
+  entry: Pick<AiCatalogModel, "pricing">,
+  tr: (text: string) => string = (text) => text,
+): { text: string; unit: string } | null {
+  const pricing = entry.pricing
+  if (!pricing) return null
+  if (pricing.kind === "tokens") {
+    return {
+      text: `${usdTokenPrice(pricing.input)} / ${usdTokenPrice(pricing.output)}`,
+      unit: tr("输入 / 输出 · 每百万 token"),
+    }
   }
-  const inputRatio = target.pricing.input / reference.pricing.input
-  const outputRatio = target.pricing.output / reference.pricing.output
-  const multiple = Math.round(Math.min(inputRatio, outputRatio))
-  if (multiple < 3) return null
-  return {
-    multiple,
-    referenceId: reference.id,
-    referenceLabel: reference.label,
+  if (pricing.kind === "openai-image") {
+    if (pricing.imageOutput === undefined) return null
+    return { text: usdTokenPrice(pricing.imageOutput), unit: tr("图像输出 · 每百万 token") }
   }
+  if (pricing.kind === "per-image") {
+    return { text: usdPerImage(pricing.perImage), unit: tr("每张") }
+  }
+  return null
 }
 
 // 模型由用户自己选（11-28 用户定）：预设服务测试连接拉到、单价表里没有的模型，
@@ -278,6 +272,10 @@ export function isStaleModel(
   return major !== null && newestMajor !== null && newestMajor - major >= 2
 }
 
+function isPreviewOfCatalogModel(id: string, catalogIds: ReadonlySet<string>): boolean {
+  return id.endsWith("-preview") && catalogIds.has(id.slice(0, -"-preview".length))
+}
+
 function selectedModelFor(state: AiState, role: ModelRole, serviceId: string): string {
   if (role === "summary") return state.slots.analysis?.serviceId === serviceId ? state.slots.analysis.summaryModel || "" : ""
   const slot = state.slots[role]
@@ -291,6 +289,7 @@ export function modelGroups(
   nowMs: number = Date.now(),
 ): ModelGroup[] {
   const allCatalogIds = new Set(state.catalog.models.map((entry) => entry.id))
+  const catalogAliasIds = new Set(state.catalog.models.flatMap((entry) => entry.aliases ?? []))
   const ordered = orderedServices(state)
 
   let services: AiServiceState[]
@@ -325,6 +324,7 @@ export function modelGroups(
       candidates.push(option)
     }
     let family = ""
+    let priceUnit = ""
     if (isOllamaService(service)) {
       for (const id of service.lastTest?.models ?? []) add({ value: id, label: id })
     } else {
@@ -333,15 +333,9 @@ export function modelGroups(
         (entry) => entry.service === family && entry.slots.includes(role),
       )
       for (const entry of catalogEntries) {
-        let hint: string | undefined
-        if (entry.defaults.includes(role)) {
-          hint = tr("默认")
-        } else if (role === "analysis") {
-          const cost = analysisCostMultiple(state, service.id, entry.id)
-          if (cost) {
-            hint = tr("单价 {n} 倍").replace("{n}", String(cost.multiple))
-          }
-        }
+        const price = modelPriceLabel(entry, tr)
+        if (price && !priceUnit) priceUnit = price.unit
+        const hint = [entry.defaults.includes(role) ? tr("默认") : "", price?.text ?? ""].filter(Boolean).join(" · ")
         add(hint ? { value: entry.id, label: entry.label, hint } : { value: entry.id, label: entry.label })
       }
 
@@ -353,6 +347,9 @@ export function modelGroups(
         : testedModelsForRole(family, role, service.lastTest?.models ?? [])
       for (const id of extra) {
         if (!id || allCatalogIds.has(id)) continue
+        // 单价表里某个模型的预览名（…-preview 或表里登记的别名）是同一个模型，不另列一行；
+        // 正在用的照旧显示。
+        if (!isCustomService(service) && id !== selected && (catalogAliasIds.has(id) || isPreviewOfCatalogModel(id, allCatalogIds))) continue
         add({ value: id, label: id, hint: tr("单价未知") })
       }
     }
@@ -379,7 +376,7 @@ export function modelGroups(
       options.push({ ...option, removable: true })
     }
 
-    return { serviceId: service.id, heading, options, hiddenCount }
+    return { serviceId: service.id, heading, priceUnit, options, hiddenCount }
   })
 }
 
@@ -478,21 +475,6 @@ export function rowNoteFor(state: AiState, role: ModelRole): UseRowNote | null {
       kind: "learning-unsupported",
       tone: "danger",
       params: { service: service.label },
-    }
-  }
-
-  if (role === "analysis" && service && modelId) {
-    const cost = analysisCostMultiple(state, service.id, modelId)
-    if (cost) {
-      return {
-        kind: "analysis-expensive",
-        tone: "danger",
-        params: {
-          n: String(cost.multiple),
-          reference: cost.referenceLabel,
-          referenceId: cost.referenceId,
-        },
-      }
     }
   }
 

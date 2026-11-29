@@ -5,6 +5,8 @@ import Icon from "./Icon"
 type Option = { value: string; label: string; hint?: string; removable?: boolean }
 export type ToolbarSelectGroup = {
   label: string
+  /** 11-29: right side of the group heading — what the options' hints are (e.g. the price unit). */
+  hint?: string
   value: string
   options: Option[]
   onChange: (value: string) => void
@@ -18,7 +20,7 @@ type Item = { groupIndex: number; option: Option; footer?: true }
 
 // One trigger, one listbox. With `groups` the listbox holds several labelled
 // single-choice groups (e.g. asset type + sort) and the trigger shows `display`.
-export default function ToolbarSelect({ label, value, options, onChange, groups, display, disabled }: {
+export default function ToolbarSelect({ label, value, options, onChange, groups, display, disabled, title, menuMinWidth, align }: {
   label: string
   value?: string
   options?: Option[]
@@ -26,6 +28,11 @@ export default function ToolbarSelect({ label, value, options, onChange, groups,
   groups?: ToolbarSelectGroup[]
   display?: ReactNode
   disabled?: boolean
+  /** 11-29: hover tip on the trigger (e.g. the chosen model's unit price). */
+  title?: string
+  /** 11-29: the list is at least this wide (default 176); a right-aligned trigger sets `align="end"` so the list hangs from its right edge. */
+  menuMinWidth?: number
+  align?: "start" | "end"
 }) {
   const id = useId()
   const trigger = useRef<HTMLButtonElement>(null)
@@ -43,18 +50,18 @@ export default function ToolbarSelect({ label, value, options, onChange, groups,
   useLayoutEffect(() => {
     if (!open || !trigger.current) return
     const rect = trigger.current.getBoundingClientRect()
-    const width = Math.min(Math.max(176, rect.width), window.innerWidth - 16)
+    const width = Math.min(Math.max(menuMinWidth ?? 176, rect.width), window.innerWidth - 16)
     const height = items.length * 32 + 8 + (headed ? sections.length * 32 : 0)
     // Below the trigger when it fits, else above; a list taller than either
     // side (dozens of AI models) takes the roomier side and scrolls inside.
     const below = window.innerHeight - rect.bottom - 4 - 8
     const above = rect.top - 4 - 8
-    const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8))
+    const left = Math.max(8, Math.min(align === "end" ? rect.right - width : rect.left, window.innerWidth - width - 8))
     if (height <= below) setPosition({ left, top: rect.bottom + 4, width })
     else if (height <= above) setPosition({ left, top: rect.top - height - 4, width })
     else if (below >= above) setPosition({ left, top: rect.bottom + 4, width, maxHeight: Math.max(64, below) })
     else setPosition({ left, top: 8, width, maxHeight: Math.max(64, above) })
-  }, [open, items.length, headed, sections.length])
+  }, [open, items.length, headed, sections.length, menuMinWidth, align])
   useEffect(() => {
     if (disabled && open) setOpen(false)
   }, [disabled, open])
@@ -107,7 +114,7 @@ export default function ToolbarSelect({ label, value, options, onChange, groups,
   }
   const triggerText = display ?? items[selected]?.option.label ?? ""
   return <>
-    <button ref={trigger} type="button" disabled={disabled} className={`toolbar-select ${open ? "open" : ""}`} role="combobox" aria-label={label} aria-expanded={open} aria-haspopup="listbox" aria-controls={open ? id : undefined} aria-activedescendant={open ? `${id}-${active}` : undefined}
+    <button ref={trigger} type="button" disabled={disabled} title={title} className={`toolbar-select ${open ? "open" : ""}`} role="combobox" aria-label={label} aria-expanded={open} aria-haspopup="listbox" aria-controls={open ? id : undefined} aria-activedescendant={open ? `${id}-${active}` : undefined}
       onClick={() => { if (disabled) return; setActive(selected); setOpen(!open) }}
       onKeyDown={event => {
         if (disabled) return
@@ -139,18 +146,20 @@ export default function ToolbarSelect({ label, value, options, onChange, groups,
             <span className="option-check" /><span>{option.label}</span>
           </div>
           : <div key={option.value} id={`${id}-${index}`} role="option" aria-selected={option.value === group.value} className={`toolbar-select-option ${active === index ? "active" : ""}`} onPointerMove={() => setActive(index)} onMouseDown={event => event.preventDefault()} onClick={() => choose(index)}>
-            <span className="option-check">{option.value === group.value && <Icon name="check" size={12} />}</span><span>{option.label}</span>{option.hint ? <span className="option-hint">{option.hint}</span> : null}
+            <span className="option-check">{option.value === group.value && <Icon name="check" size={12} />}</span><span className="option-label">{option.label}</span>{option.hint ? <span className="option-hint">{option.hint}</span> : null}
             {option.removable && group.onRemove ? (
               <button type="button" className="option-remove" tabIndex={-1} aria-label={`${group.removeLabel || "移除"} ${option.label}`} title={group.removeLabel || "移除"}
                 onMouseDown={event => event.preventDefault()}
                 onClick={event => { event.stopPropagation(); group.onRemove?.(option.value) }}>
                 <Icon name="close" size={12} />
               </button>
-            ) : null}
+            ) : group.onRemove ? <span className="option-remove-spacer" aria-hidden="true" /> : null}
           </div>)
         if (!headed) return optionRows
         return <div key={`${groupIndex}-${group.label}`} role="group" aria-labelledby={`${id}-g${groupIndex}`} className="toolbar-select-group">
-          <div id={`${id}-g${groupIndex}`} className="toolbar-select-heading" role="presentation">{group.label}</div>
+          <div id={`${id}-g${groupIndex}`} className={`toolbar-select-heading ${group.onRemove ? "with-remove" : ""}`} role="presentation">
+            <span>{group.label}</span>{group.hint ? <span className="heading-hint">{group.hint}</span> : null}
+          </div>
           {optionRows}
         </div>
       })}

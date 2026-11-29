@@ -18,7 +18,6 @@ import {
   aiPresetServiceById,
   aiPriceLine,
 } from "../../lib/ai/model-catalog.mjs";
-import { effortCostMultiple } from "../../lib/ai/learning-cost.mjs";
 import {
   AI_CONNECTION_SUCCESS_TEMPLATE,
   buildConnectionTestRequest,
@@ -71,11 +70,7 @@ function buildLearningEfforts(slots, resolveService) {
     const levels = aiEffortLevelsFor(service, modelId);
     const value = levels.length > 0 ? aiEffortFor(analysisSlot, role, service) : "";
     const defaultEffort = AI_LEARNING_DEFAULT_EFFORT[role];
-    const multiples = {};
-    for (const level of levels) {
-      multiples[level] = effortCostMultiple(role, level);
-    }
-    return { levels, value, defaultEffort, multiples };
+    return { levels, value, defaultEffort };
   };
   return {
     analysis: buildRole("analysis", analysisSlot?.model || ""),

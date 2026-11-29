@@ -129,7 +129,7 @@ export async function run(ctx) {
     );
     await waitForUi(
       cdp,
-      `Boolean(document.querySelector('.settings-modal .ai-services')) && Boolean(document.querySelector('.settings-modal .ai-uses'))`,
+      `Boolean(document.querySelector('.settings-modal .ai-services'))`,
       "AI settings two cards",
     );
 
@@ -186,39 +186,58 @@ export async function run(ctx) {
     );
     await waitForUi(
       cdp,
-      `Array.from(document.querySelectorAll('.ai-service-row')).some((el) => el.textContent.includes('尾号 5678') && el.textContent.includes('连接正常'))`,
-      "fake key saved last4 5678 and auto-test ok",
+      `Array.from(document.querySelectorAll('.ai-service-row')).some((el) => !el.querySelector('.ai-key-input') && el.textContent.includes('连接正常'))`,
+      "fake key saved (row folded) and auto-test ok",
     );
     // Verify analysis & summary rows default to Claude Haiku 5.5 / Claude Sonnet 5.5.
     await waitForUi(
       cdp,
-      `(document.querySelector('.ai-use-row[data-role="analysis"] .toolbar-select > span')?.textContent || '').includes('Claude Haiku 5.5') && (document.querySelector('.ai-use-row[data-role="summary"] .toolbar-select > span')?.textContent || '').includes('Claude Sonnet 5.5')`,
+      `(document.querySelector('.ai-use-row[data-role="analysis"] .ai-use-model .toolbar-select > span')?.textContent || '').includes('Claude Haiku 5.5') && (document.querySelector('.ai-use-row[data-role="summary"] .ai-use-model .toolbar-select > span')?.textContent || '').includes('Claude Sonnet 5.5')`,
       "analysis and summary defaults to Haiku 5.5 / Sonnet 5.5",
     );
-    // Switch analysis to Claude Sonnet 5.5 -> 20x cost warning appears -> click switch-back button -> returns to Haiku.
-    await clickCenter(cdp, `document.querySelector('.ai-use-row[data-role="analysis"] .toolbar-select')`);
+    // 11-29（用户定）：下拉里每个模型右侧写官方单价，不写「是某某的多少倍」；选了贵的模型也不出提示。
+    // 逐张分析换成 Claude Sonnet 5.5 → 行下没有提示 → 再从下拉换回 Haiku。
+    await clickCenter(cdp, `document.querySelector('.ai-use-row[data-role="analysis"] .ai-use-model .toolbar-select')`);
     await waitForUi(
       cdp,
-      `Array.from(document.querySelectorAll('.toolbar-select-menu .toolbar-select-option')).some((el) => el.textContent.includes('Claude Sonnet 5.5'))`,
+      `Array.from(document.querySelectorAll('.toolbar-select-menu .toolbar-select-option')).some((el) => el.querySelector('.option-label')?.textContent.trim() === 'Claude Sonnet 5.5')`,
       "Sonnet 5.5 option in analysis menu",
     );
+    const analysisMenu = await cdp.evaluate(`({
+      unit: document.querySelector('.toolbar-select-menu .toolbar-select-heading .heading-hint')?.textContent?.trim() || '',
+      hints: Object.fromEntries(Array.from(document.querySelectorAll('.toolbar-select-menu .toolbar-select-option')).map((el) => [el.querySelector('.option-label')?.textContent.trim(), el.querySelector('.option-hint')?.textContent.trim() || ''])),
+    })`);
+    if (
+      analysisMenu.unit !== "输入 / 输出 · 每百万 token" ||
+      analysisMenu.hints["Claude Haiku 5.5"] !== "默认 · $0.10 / $0.50" ||
+      analysisMenu.hints["Claude Sonnet 5.5"] !== "$2.00 / $10.00" ||
+      Object.values(analysisMenu.hints).some((hint) => hint.includes("倍"))
+    ) {
+      throw new Error(`analysis menu should list official prices, no multiples: ${JSON.stringify(analysisMenu)}`);
+    }
     await clickCenter(
       cdp,
-      `Array.from(document.querySelectorAll('.toolbar-select-menu .toolbar-select-option')).find((el) => el.textContent.includes('Claude Sonnet 5.5'))`,
+      `Array.from(document.querySelectorAll('.toolbar-select-menu .toolbar-select-option')).find((el) => el.querySelector('.option-label')?.textContent.trim() === 'Claude Sonnet 5.5')`,
     );
     await waitForUi(
       cdp,
-      `(document.querySelector('.ai-use-row[data-role="analysis"] .ai-note')?.textContent || '').includes('单价是 Claude Haiku 5.5 的 20 倍')`,
-      "20x cost warning appears on analysis row",
+      `(document.querySelector('.ai-use-row[data-role="analysis"] .ai-use-model .toolbar-select > span')?.textContent || '').includes('Claude Sonnet 5.5') && !document.querySelector('.ai-use-row[data-role="analysis"] .ai-note')`,
+      "analysis switched to Sonnet 5.5 with no cost warning",
+    );
+    await clickCenter(cdp, `document.querySelector('.ai-use-row[data-role="analysis"] .ai-use-model .toolbar-select')`);
+    await waitForUi(
+      cdp,
+      `Array.from(document.querySelectorAll('.toolbar-select-menu .toolbar-select-option')).some((el) => el.querySelector('.option-label')?.textContent.trim() === 'Claude Haiku 5.5')`,
+      "Haiku 5.5 option in analysis menu",
     );
     await clickCenter(
       cdp,
-      `Array.from(document.querySelectorAll('.ai-use-row[data-role="analysis"] .ai-note-action')).find((b) => b.textContent.includes('换回 Claude Haiku 5.5'))`,
+      `Array.from(document.querySelectorAll('.toolbar-select-menu .toolbar-select-option')).find((el) => el.querySelector('.option-label')?.textContent.trim() === 'Claude Haiku 5.5')`,
     );
     await waitForUi(
       cdp,
-      `!document.querySelector('.ai-use-row[data-role="analysis"] .ai-note') && (document.querySelector('.ai-use-row[data-role="analysis"] .toolbar-select > span')?.textContent || '').includes('Claude Haiku 5.5')`,
-      "20x warning cleared and analysis switched back to Haiku 5.5",
+      `!document.querySelector('.ai-use-row[data-role="analysis"] .ai-note') && (document.querySelector('.ai-use-row[data-role="analysis"] .ai-use-model .toolbar-select > span')?.textContent || '').includes('Claude Haiku 5.5')`,
+      "analysis switched back to Haiku 5.5",
     );
     await clickCenter(cdp, `document.querySelector('.settings-modal .modal-close')`);
     await waitForUi(cdp, `!document.querySelector('.settings-modal')`, "settings closed");
@@ -599,32 +618,32 @@ export async function run(ctx) {
     await clickCenter(cdp, `document.querySelector('.ai-use-row[data-role="analysis"] .ai-effort-group .toolbar-select')`);
     await waitForUi(
       cdp,
-      `Array.from(document.querySelectorAll('.toolbar-select-menu .toolbar-select-option')).some((el) => el.textContent.trim() === '高')`,
+      `Array.from(document.querySelectorAll('.toolbar-select-menu .toolbar-select-option')).some((el) => el.querySelector('.option-label')?.textContent.trim() === '高')`,
       "analysis high effort option",
     );
     await clickCenter(
       cdp,
-      `Array.from(document.querySelectorAll('.toolbar-select-menu .toolbar-select-option')).find((el) => el.textContent.trim() === '高')`,
+      `Array.from(document.querySelectorAll('.toolbar-select-menu .toolbar-select-option')).find((el) => el.querySelector('.option-label')?.textContent.trim() === '高')`,
     );
     await waitForUi(
       cdp,
-      `document.querySelector('.ai-use-row[data-role="analysis"] .ai-effort-group .toolbar-select > span')?.textContent?.trim() === '推理强度：高'`,
+      `document.querySelector('.ai-use-row[data-role="analysis"] .ai-effort-group .toolbar-select > span')?.textContent?.trim() === '推理强度 高'`,
       "analysis effort switched to 高",
     );
     // 汇总手册设成「低」。
     await clickCenter(cdp, `document.querySelector('.ai-use-row[data-role="summary"] .ai-effort-group .toolbar-select')`);
     await waitForUi(
       cdp,
-      `Array.from(document.querySelectorAll('.toolbar-select-menu .toolbar-select-option')).some((el) => el.textContent.trim() === '低')`,
+      `Array.from(document.querySelectorAll('.toolbar-select-menu .toolbar-select-option')).some((el) => el.querySelector('.option-label')?.textContent.trim() === '低')`,
       "summary low effort option",
     );
     await clickCenter(
       cdp,
-      `Array.from(document.querySelectorAll('.toolbar-select-menu .toolbar-select-option')).find((el) => el.textContent.trim() === '低')`,
+      `Array.from(document.querySelectorAll('.toolbar-select-menu .toolbar-select-option')).find((el) => el.querySelector('.option-label')?.textContent.trim() === '低')`,
     );
     await waitForUi(
       cdp,
-      `document.querySelector('.ai-use-row[data-role="summary"] .ai-effort-group .toolbar-select > span')?.textContent?.trim() === '推理强度：低'`,
+      `document.querySelector('.ai-use-row[data-role="summary"] .ai-effort-group .toolbar-select > span')?.textContent?.trim() === '推理强度 低'`,
       "summary effort switched to 低",
     );
     await clickCenter(cdp, `document.querySelector('.settings-modal .modal-close')`);
