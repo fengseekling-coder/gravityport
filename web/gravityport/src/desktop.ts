@@ -29,6 +29,8 @@ export type AiLastTest = {
   code: string
   at: string
   models: string[]
+  /** 11-28: release time per model id when the provider's list carries one (OpenAI, Claude). */
+  createdAt?: Record<string, string>
   display?: { message: string; template: string; params: Record<string, string>; modelCount?: number; missingModel?: string }
 }
 
@@ -84,6 +86,8 @@ export type AiState = {
   available: boolean
   services: AiServiceState[]
   slots: { analysis: AiSlotState; brain: AiSlotState; image: AiSlotState }
+  /** 11-28: models the user hid with ×, per service. */
+  hiddenModels?: Record<string, string[]>
   catalog: { services: AiServiceState[]; models: AiCatalogModel[] }
   priceLines: { analysis: AiPriceLine[]; brain: AiPriceLine[]; image: AiPriceLine[] }
   monthTotals: { analysis: number; brain: number; image: number }
@@ -132,7 +136,7 @@ type ElectronAPI = {
   aiSaveKey?: (serviceId: string, key: string) => Promise<{ ok: boolean; last4?: string; reason?: string }>
   aiDeleteKey?: (serviceId: string) => Promise<{ ok: boolean }>
   aiTestConnection?: (serviceId: string, purpose: "text" | "image") => Promise<{ ok: boolean; code?: string; message?: string; template?: string; params?: Record<string, string>; modelCount?: number; missingModel?: string }>
-  aiUpdateSettings?: (payload: { slots?: Record<string, Partial<AiSlotState>>; customServices?: Array<{ id?: string; label: string; format: "openai" | "claude"; baseUrl: string }> }) => Promise<{ ok: boolean; state?: AiState; reason?: string }>
+  aiUpdateSettings?: (payload: { slots?: Record<string, Partial<AiSlotState>>; customServices?: Array<{ id?: string; label: string; format: "openai" | "claude"; baseUrl: string }>; hiddenModels?: Record<string, string[]> }) => Promise<{ ok: boolean; state?: AiState; reason?: string }>
   // 任务 463：学习后台六个通道（界面在 464；浏览器里没有这些方法）。
   aiLearningQuote?: (payload: { project: string; libraryId: string; runId?: string }) => Promise<{ ok: boolean; quoteToken?: string; kind?: "learn" | "resume" | "summary-only"; counts?: { newCount: number; analyzedCount: number; totalCount: number; noPreview: number }; estimateUsd?: number; capUsd?: number; analysisUsd?: number; summaryUsd?: number; summaryCalls?: number; service?: { id: string; label: string }; models?: { analysis: { id: string; label: string; effort?: string }; summary: { id: string; label: string; effort?: string } }; privacy?: { imageCount: number; longEdge: number }; blocked?: string; libraryId?: string; libraryName?: string; runId?: string }>
   aiLearningStart?: (payload: { quoteToken: string }) => Promise<{ ok: boolean; runId?: string; reason?: string }>

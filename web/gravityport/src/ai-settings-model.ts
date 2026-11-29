@@ -31,12 +31,16 @@ export type ModelOption = {
   value: string
   label: string
   hint?: string
+  /** 11-28: shows the × that hides it; never set on the model in use. */
+  removable?: boolean
 }
 
 export type ModelGroup = {
   serviceId: string
   heading: string
   options: ModelOption[]
+  /** How many of this service's models the user hid (the restore row). */
+  hiddenCount: number
 }
 
 export type CostMultiple = {
@@ -206,10 +210,10 @@ export function analysisCostMultiple(
   }
 }
 
-// 预设服务测试连接拉到、单价表里没有的模型（11-28）：对话大脑和出图两行按名字
-// 认出能对话 / 能出图的追加在单价表后面，标「单价未知」，新的在前；学习两行
-// 不追加——学习按单价表估价，单价未知的模型在报价时就被拦下，列出来也跑不了。
-// 向量、语音、实时、审核、搜索、视频这类模型名一律不列。
+// 模型由用户自己选（11-28 用户定）：预设服务测试连接拉到、单价表里没有的模型，
+// 四个用途都按名字认出能对话 / 能出图的追加在单价表后面，标「单价未知」，新的在
+// 前（学习用它时按这家最贵的一档估算花费）。向量、语音、实时、审核、搜索、视频
+// 这类模型名一律不列。
 const NOT_CHAT_MODEL = /(embed|image|imagen|nano-banana|audio|realtime|transcri|tts|speech|search|moderation|instruct|live|translate|omni|robotics|aqa|computer-use|veo|sora|dall-e|whisper|babbage|davinci)/i
 const TESTED_MODEL_PATTERNS: Record<string, { chat: RegExp; image: RegExp | null }> = {
   claude: { chat: /^claude-/i, image: null },
@@ -226,7 +230,6 @@ function modelVersionKey(id: string): number[] {
 
 /** 测试清单里可以追加到某个用途下拉的模型 id，新版本在前（同版本按名字）。 */
 export function testedModelsForRole(family: string, role: ModelRole, ids: readonly string[]): string[] {
-  if (role !== "brain" && role !== "image") return []
   const patterns = TESTED_MODEL_PATTERNS[family]
   if (!patterns) return []
   const all = new Set(ids.filter(Boolean))
@@ -247,10 +250,45 @@ export function testedModelsForRole(family: string, role: ModelRole, ids: readon
   })
 }
 
+// 老模型不显示（11-28 用户定）：测试清单带发布时间的（OpenAI、Claude），超过一年
+// 的不显示；没有时间的（Gemini 等）按主版本号，比这家最新的落后两代及以上的不显示。
+// 正在用的模型总是显示。
+const STALE_AFTER_MS = 365 * 24 * 60 * 60 * 1000
+const MAJOR_VERSION_PATTERNS: Record<string, RegExp[]> = {
+  claude: [/^claude-(?:[a-z]+-)*?(\d+)(?:[-.]|$)/i],
+  openai: [/^(?:gpt-|chatgpt-)(\d+)/i, /^o(\d+)(?:-|$)/i],
+  gemini: [/^gemini-(\d+)/i],
+}
+
+export function modelMajorVersion(family: string, id: string): number | null {
+  for (const pattern of MAJOR_VERSION_PATTERNS[family] ?? []) {
+    const match = pattern.exec(id)
+    if (match) return Number(match[1])
+  }
+  return null
+}
+
+/** Whether a listed model is too old to show (see the rule above). */
+export function isStaleModel(
+  family: string, id: string, createdAt: Record<string, string> | undefined, newestMajor: number | null, nowMs: number,
+): boolean {
+  const created = createdAt?.[id] ? Date.parse(createdAt[id]) : NaN
+  if (Number.isFinite(created)) return nowMs - created > STALE_AFTER_MS
+  const major = modelMajorVersion(family, id)
+  return major !== null && newestMajor !== null && newestMajor - major >= 2
+}
+
+function selectedModelFor(state: AiState, role: ModelRole, serviceId: string): string {
+  if (role === "summary") return state.slots.analysis?.serviceId === serviceId ? state.slots.analysis.summaryModel || "" : ""
+  const slot = state.slots[role]
+  return slot?.serviceId === serviceId ? slot.model || "" : ""
+}
+
 export function modelGroups(
   state: AiState,
   role: ModelRole,
   tr: (text: string) => string = (text) => text,
+  nowMs: number = Date.now(),
 ): ModelGroup[] {
   const allCatalogIds = new Set(state.catalog.models.map((entry) => entry.id))
   const ordered = orderedServices(state)
@@ -277,22 +315,24 @@ export function modelGroups(
         ? `${baseName} · ${tr("暂不支持学习")}`
         : baseName
 
-    const options: ModelOption[] = []
+    const selected = selectedModelFor(state, role, service.id)
+    const hidden = new Set(state.hiddenModels?.[service.id] ?? [])
+    const candidates: ModelOption[] = []
+    const seen = new Set<string>()
+    const add = (option: ModelOption) => {
+      if (!option.value || seen.has(option.value)) return
+      seen.add(option.value)
+      candidates.push(option)
+    }
+    let family = ""
     if (isOllamaService(service)) {
-      const seen = new Set<string>()
-      for (const id of service.lastTest?.models ?? []) {
-        if (!id || seen.has(id)) continue
-        seen.add(id)
-        options.push({ value: id, label: id })
-      }
+      for (const id of service.lastTest?.models ?? []) add({ value: id, label: id })
     } else {
-      const family = serviceFamily(service)
+      family = serviceFamily(service)
       const catalogEntries = state.catalog.models.filter(
         (entry) => entry.service === family && entry.slots.includes(role),
       )
-      const seen = new Set<string>()
       for (const entry of catalogEntries) {
-        seen.add(entry.id)
         let hint: string | undefined
         if (entry.defaults.includes(role)) {
           hint = tr("默认")
@@ -302,23 +342,44 @@ export function modelGroups(
             hint = tr("单价 {n} 倍").replace("{n}", String(cost.multiple))
           }
         }
-        options.push(hint ? { value: entry.id, label: entry.label, hint } : { value: entry.id, label: entry.label })
+        add(hint ? { value: entry.id, label: entry.label, hint } : { value: entry.id, label: entry.label })
       }
 
-      // 自定义服务追加测试清单里不在表里的 id；预设服务在对话大脑和出图两行
-      // 追加测试清单里认得出用途的模型（testedModelsForRole）。在表里、但属于
-      // 别的用途或别家的 id（如出图模型出现在逐张分析里）不列。
+      // 自定义服务追加测试清单里的全部 id；预设服务追加认得出用途的
+      // （testedModelsForRole）。在表里、但属于别的用途或别家的 id（如出图模型
+      // 出现在逐张分析里）不列。
       const extra = isCustomService(service)
         ? service.lastTest?.models ?? []
         : testedModelsForRole(family, role, service.lastTest?.models ?? [])
       for (const id of extra) {
-        if (!id || seen.has(id) || allCatalogIds.has(id)) continue
-        seen.add(id)
-        options.push({ value: id, label: id, hint: tr("单价未知") })
+        if (!id || allCatalogIds.has(id)) continue
+        add({ value: id, label: id, hint: tr("单价未知") })
       }
     }
 
-    return { serviceId: service.id, heading, options }
+    // 本机 Ollama 和自定义服务不按版本号判断新旧（名字不成体系）；有发布时间的照样按一年算。
+    const versioned = Boolean(family) && !isCustomService(service)
+    const majors = versioned
+      ? candidates.map((option) => modelMajorVersion(family, option.value)).filter((value): value is number => value !== null)
+      : []
+    const newestMajor = majors.length ? Math.max(...majors) : null
+    const createdAt = service.lastTest?.createdAt
+    const options: ModelOption[] = []
+    let hiddenCount = 0
+    for (const option of candidates) {
+      if (option.value === selected) {
+        options.push(option)
+        continue
+      }
+      if (hidden.has(option.value)) {
+        hiddenCount += 1
+        continue
+      }
+      if (isStaleModel(versioned ? family : "", option.value, createdAt, newestMajor, nowMs)) continue
+      options.push({ ...option, removable: true })
+    }
+
+    return { serviceId: service.id, heading, options, hiddenCount }
   })
 }
 
@@ -440,7 +501,7 @@ export function rowNoteFor(state: AiState, role: ModelRole): UseRowNote | null {
   if ((role === "analysis" || role === "summary") && service && !isOllamaService(service) && modelId && !inCatalog) {
     return {
       kind: "learning-unknown-price",
-      tone: "danger",
+      tone: "info",
       params: { model: modelId },
     }
   }

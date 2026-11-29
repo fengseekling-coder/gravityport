@@ -154,6 +154,7 @@ export function registerAiIpc(deps) {
       available: aiCredentialStore.isEncryptionAvailable(),
       services: buildServiceList(settings, keyStatus),
       slots: settings.slots,
+      hiddenModels: settings.hiddenModels || {},
       catalog: { services: AI_PRESET_SERVICES, models: AI_MODELS },
       priceLines: buildPriceLines(settings.slots, month, resolve),
       monthTotals: month,
@@ -247,6 +248,7 @@ export function registerAiIpc(deps) {
     const { removedCustomIds, rekeyedCustomIds } = await aiSettingsStore.applyUpdate({
       slots: payload.slots,
       customServices: payload.customServices,
+      hiddenModels: payload.hiddenModels,
     });
     for (const id of [...removedCustomIds, ...rekeyedCustomIds]) {
       await aiCredentialStore.remove(id);

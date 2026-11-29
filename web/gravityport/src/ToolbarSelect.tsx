@@ -2,8 +2,19 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } f
 import { createPortal } from "react-dom"
 import Icon from "./Icon"
 
-type Option = { value: string; label: string; hint?: string }
-export type ToolbarSelectGroup = { label: string; value: string; options: Option[]; onChange: (value: string) => void }
+type Option = { value: string; label: string; hint?: string; removable?: boolean }
+export type ToolbarSelectGroup = {
+  label: string
+  value: string
+  options: Option[]
+  onChange: (value: string) => void
+  /** 11-28: removable options show an × that calls this (the list stays open). */
+  onRemove?: (value: string) => void
+  removeLabel?: string
+  /** 11-28: one action row at the end of the group (e.g. restore hidden items). */
+  footer?: { label: string; onSelect: () => void }
+}
+type Item = { groupIndex: number; option: Option; footer?: true }
 
 // One trigger, one listbox. With `groups` the listbox holds several labelled
 // single-choice groups (e.g. asset type + sort) and the trigger shows `display`.
@@ -21,8 +32,11 @@ export default function ToolbarSelect({ label, value, options, onChange, groups,
   const popup = useRef<HTMLDivElement>(null)
   const [open, setOpen] = useState(false)
   const sections: ToolbarSelectGroup[] = groups ?? [{ label: "", value: value ?? "", options: options ?? [], onChange: onChange ?? (() => {}) }]
-  const items = sections.flatMap((group, groupIndex) => group.options.map(option => ({ groupIndex, option })))
-  const selected = Math.max(0, items.findIndex(item => item.option.value === sections[item.groupIndex].value))
+  const items: Item[] = sections.flatMap((group, groupIndex) => [
+    ...group.options.map(option => ({ groupIndex, option })),
+    ...(group.footer ? [{ groupIndex, option: { value: `__toolbar-select-footer-${groupIndex}`, label: group.footer.label }, footer: true as const }] : []),
+  ])
+  const selected = Math.max(0, items.findIndex(item => !item.footer && item.option.value === sections[item.groupIndex].value))
   const [active, setActive] = useState(selected)
   const [position, setPosition] = useState<{ left: number; top: number; width: number; maxHeight?: number }>({ left: 0, top: 0, width: 176 })
   const headed = Boolean(groups)
@@ -70,9 +84,23 @@ export default function ToolbarSelect({ label, value, options, onChange, groups,
     if (!open) return
     document.getElementById(`${id}-${active}`)?.scrollIntoView?.({ block: "nearest" })
   }, [open, active, id])
+  // Removing or restoring changes the item count while the list is open.
+  useEffect(() => {
+    if (open && active >= items.length) setActive(Math.max(0, items.length - 1))
+  }, [open, active, items.length])
+  const removeAt = (index: number) => {
+    const item = items[index]
+    const group = item ? sections[item.groupIndex] : undefined
+    if (!item || item.footer || !item.option.removable || !group?.onRemove) return
+    group.onRemove(item.option.value)
+  }
   const choose = (index: number) => {
     const item = items[index]
     if (!item) return
+    if (item.footer) {
+      sections[item.groupIndex].footer?.onSelect()
+      return
+    }
     sections[item.groupIndex].onChange(item.option.value)
     setOpen(false)
     trigger.current?.focus()
@@ -83,6 +111,12 @@ export default function ToolbarSelect({ label, value, options, onChange, groups,
       onClick={() => { if (disabled) return; setActive(selected); setOpen(!open) }}
       onKeyDown={event => {
         if (disabled) return
+        if (open && (event.key === "Delete" || event.key === "Backspace") && items[active]?.option.removable) {
+          event.preventDefault()
+          event.stopPropagation()
+          removeAt(active)
+          return
+        }
         if (["ArrowDown", "ArrowUp", "Home", "End", "Enter", " ", "Escape"].includes(event.key)) {
           event.preventDefault()
           event.stopPropagation()
@@ -100,9 +134,19 @@ export default function ToolbarSelect({ label, value, options, onChange, groups,
     </button>
     {open && !disabled && createPortal(<div ref={popup} id={id} className="toolbar-select-menu" role="listbox" aria-label={label} style={position}>
       {sections.map((group, groupIndex) => {
-        const optionRows = items.map((item, index) => ({ ...item, index })).filter(item => item.groupIndex === groupIndex).map(({ option, index }) =>
-          <div key={option.value} id={`${id}-${index}`} role="option" aria-selected={option.value === group.value} className={`toolbar-select-option ${active === index ? "active" : ""}`} onPointerMove={() => setActive(index)} onMouseDown={event => event.preventDefault()} onClick={() => choose(index)}>
+        const optionRows = items.map((item, index) => ({ ...item, index })).filter(item => item.groupIndex === groupIndex).map(({ option, index, footer }) => footer
+          ? <div key={option.value} id={`${id}-${index}`} role="option" aria-selected={false} className={`toolbar-select-option toolbar-select-footer ${active === index ? "active" : ""}`} onPointerMove={() => setActive(index)} onMouseDown={event => event.preventDefault()} onClick={() => choose(index)}>
+            <span className="option-check" /><span>{option.label}</span>
+          </div>
+          : <div key={option.value} id={`${id}-${index}`} role="option" aria-selected={option.value === group.value} className={`toolbar-select-option ${active === index ? "active" : ""}`} onPointerMove={() => setActive(index)} onMouseDown={event => event.preventDefault()} onClick={() => choose(index)}>
             <span className="option-check">{option.value === group.value && <Icon name="check" size={12} />}</span><span>{option.label}</span>{option.hint ? <span className="option-hint">{option.hint}</span> : null}
+            {option.removable && group.onRemove ? (
+              <button type="button" className="option-remove" tabIndex={-1} aria-label={`${group.removeLabel || "移除"} ${option.label}`} title={group.removeLabel || "移除"}
+                onMouseDown={event => event.preventDefault()}
+                onClick={event => { event.stopPropagation(); group.onRemove?.(option.value) }}>
+                <Icon name="close" size={12} />
+              </button>
+            ) : null}
           </div>)
         if (!headed) return optionRows
         return <div key={`${groupIndex}-${group.label}`} role="group" aria-labelledby={`${id}-g${groupIndex}`} className="toolbar-select-group">

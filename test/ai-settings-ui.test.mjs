@@ -25,6 +25,8 @@ let formatMonthUsd;
 let testPurposeFor;
 let rowNoteFor;
 let testedModelsForRole;
+let isStaleModel;
+let modelMajorVersion;
 let slotChoiceFor;
 
 before(async () => {
@@ -51,6 +53,8 @@ before(async () => {
     rowNoteFor,
     slotChoiceFor,
     testedModelsForRole,
+    isStaleModel,
+    modelMajorVersion,
   } = mod);
   after(async () => {
     await rm(compileRoot, { recursive: true, force: true });
@@ -175,8 +179,11 @@ describe("ai-settings-model: addableServices", () => {
   });
 });
 
+// 选项上的 removable（下拉里的 ×）单独断言，列表比较时去掉。
+const plain = (options) => options.map(({ removable, ...rest }) => rest);
+
 describe("ai-settings-model: modelGroups", () => {
-  it("keeps OpenAI preset analysis group to catalog models only even with 60 tested ids", () => {
+  it("lists every OpenAI text model in the price table and skips tested ids that are not chat models", () => {
     const sixtyIds = Array.from({ length: 60 }, (_, index) => `openai-raw-${index + 1}`);
     const state = makeState({
       servicePatches: {
@@ -191,11 +198,15 @@ describe("ai-settings-model: modelGroups", () => {
     assert.equal(groups.length, 1);
     assert.equal(groups[0].serviceId, "openai");
     assert.equal(groups[0].heading, "OpenAI · 暂不支持学习");
-    assert.deepEqual(groups[0].options, [
+    assert.ok(groups[0].options.every((option) => option.removable === true), "nothing selected: every model can be hidden");
+    assert.equal(groups[0].hiddenCount, 0);
+    assert.deepEqual(plain(groups[0].options), [
       { value: "gpt-6-luna", label: "GPT-6 Luna", hint: "默认" },
       { value: "gpt-6.1-terra", label: "GPT-6.1 Terra", hint: "单价 10 倍" },
       { value: "gpt-6.2-sol", label: "GPT-6.2 Sol", hint: "单价 20 倍" },
+      { value: "gpt-6.2-astra", label: "GPT-6.2 Astra", hint: "单价 80 倍" },
       { value: "gpt-5-nano", label: "GPT-5 nano" },
+      { value: "gpt-5-mini", label: "GPT-5 mini", hint: "单价 3 倍" },
     ]);
   });
 
@@ -257,32 +268,36 @@ describe("ai-settings-model: modelGroups", () => {
     );
 
     const claudePreset = analysisGroups.find((group) => group.serviceId === "claude");
-    assert.deepEqual(claudePreset.options, [
+    assert.deepEqual(plain(claudePreset.options), [
       { value: "claude-haiku-5-5", label: "Claude Haiku 5.5", hint: "默认" },
       { value: "claude-sonnet-5-5", label: "Claude Sonnet 5.5", hint: "单价 20 倍" },
       { value: "claude-opus-5-5", label: "Claude Opus 5.5", hint: "单价 40 倍" },
+      { value: "claude-fable-5-2", label: "Claude Fable 5.2", hint: "单价 80 倍" },
     ]);
 
     const claudeCustom = analysisGroups.find((group) => group.serviceId === "custom-claude");
-    assert.deepEqual(claudeCustom.options, [
+    assert.deepEqual(plain(claudeCustom.options), [
       { value: "claude-haiku-5-5", label: "Claude Haiku 5.5", hint: "默认" },
       { value: "claude-sonnet-5-5", label: "Claude Sonnet 5.5", hint: "单价 20 倍" },
       { value: "claude-opus-5-5", label: "Claude Opus 5.5", hint: "单价 40 倍" },
+      { value: "claude-fable-5-2", label: "Claude Fable 5.2", hint: "单价 80 倍" },
       { value: "claude-opus-4-8", label: "claude-opus-4-8", hint: "单价未知" },
     ]);
 
     const openaiCustom = analysisGroups.find((group) => group.serviceId === "custom-openai");
-    assert.deepEqual(openaiCustom.options, [
+    assert.deepEqual(plain(openaiCustom.options), [
       { value: "gpt-6-luna", label: "GPT-6 Luna", hint: "默认" },
       { value: "gpt-6.1-terra", label: "GPT-6.1 Terra", hint: "单价 10 倍" },
       { value: "gpt-6.2-sol", label: "GPT-6.2 Sol", hint: "单价 20 倍" },
+      { value: "gpt-6.2-astra", label: "GPT-6.2 Astra", hint: "单价 80 倍" },
       { value: "gpt-5-nano", label: "GPT-5 nano" },
+      { value: "gpt-5-mini", label: "GPT-5 mini", hint: "单价 3 倍" },
       { value: "flow-model-a", label: "flow-model-a", hint: "单价未知" },
       { value: "flow-model-b", label: "flow-model-b", hint: "单价未知" },
     ]);
 
     const ollamaGroup = analysisGroups.find((group) => group.serviceId === "ollama");
-    assert.deepEqual(ollamaGroup.options, [
+    assert.deepEqual(plain(ollamaGroup.options), [
       { value: "llama3.2", label: "llama3.2" },
       { value: "qwen2.5", label: "qwen2.5" },
     ]);
@@ -312,7 +327,10 @@ describe("ai-settings-model: modelGroups", () => {
     assert.equal(claudeSummary.length, 1);
     assert.equal(claudeSummary[0].serviceId, "claude");
     assert.equal(claudeSummary[0].heading, "Claude");
-    assert.deepEqual(claudeSummary[0].options, [
+    assert.deepEqual(claudeSummary[0].options.map((option) => [option.value, option.removable === true]), [
+      ["claude-haiku-5-5", true], ["claude-sonnet-5-5", false], ["claude-opus-5-5", true], ["claude-fable-5-2", true],
+    ], "the model in use cannot be hidden");
+    assert.deepEqual(plain(claudeSummary[0].options), [
       { value: "claude-haiku-5-5", label: "Claude Haiku 5.5" },
       { value: "claude-sonnet-5-5", label: "Claude Sonnet 5.5", hint: "默认" },
       { value: "claude-opus-5-5", label: "Claude Opus 5.5" },
@@ -466,7 +484,7 @@ describe("ai-settings-model: rowNoteFor", () => {
     });
     assert.deepEqual(rowNoteFor(learningUnknownState, "summary"), {
       kind: "learning-unknown-price",
-      tone: "danger",
+      tone: "info",
       params: { model: "claude-opus-4-8" },
     });
 
@@ -567,25 +585,66 @@ describe("ai-settings-model: tested models beyond the price table (11-28)", () =
     assert.deepEqual(testedModelsForRole("claude", "image", ["claude-haiku-5-5"]), []);
   });
 
-  it("adds nothing to the learning rows: learning is priced from the table", () => {
-    assert.deepEqual(testedModelsForRole("openai", "analysis", OPENAI_LIST), []);
-    assert.deepEqual(testedModelsForRole("openai", "summary", OPENAI_LIST), []);
+  it("the learning rows get the same tested chat models (the user picks; unknown prices are estimated)", () => {
+    assert.deepEqual(testedModelsForRole("openai", "analysis", OPENAI_LIST), testedModelsForRole("openai", "brain", OPENAI_LIST));
+    assert.deepEqual(testedModelsForRole("openai", "summary", OPENAI_LIST), testedModelsForRole("openai", "brain", OPENAI_LIST));
   });
 
-  it("preset groups append tested models after the table in 对话大脑 and 出图, marked 单价未知", () => {
+  it("preset groups append tested models after the table in every row, marked 单价未知; two generations behind are not shown", () => {
     const state = makeState({
       servicePatches: {
         openai: { hasKey: true, last4: "x9Lm", lastTest: { ok: true, code: "ok", at: "2026-11-28T00:00:00Z", models: OPENAI_LIST } },
       },
+      // 汇总手册只列逐张分析那家；这里两步都不选具体模型，好让每个模型都在列表里。
+      slots: { analysis: { serviceId: "openai", model: "", summaryModel: "" } },
     });
-    const brain = modelGroups(state, "brain").find((group) => group.serviceId === "openai");
-    const brainIds = brain.options.map((option) => option.value);
-    assert.deepEqual(brainIds.slice(0, 5), ["gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-5-mini"]);
-    assert.deepEqual(brainIds.slice(5), ["gpt-5.6-sol", "gpt-5.4-mini", "gpt-4o", "o3"]);
-    assert.ok(brain.options.slice(5).every((option) => option.hint === "单价未知" && option.label === option.value));
-    const image = modelGroups(state, "image").find((group) => group.serviceId === "openai");
+    const now = Date.parse("2026-11-28T00:00:00Z");
+    for (const role of ["analysis", "summary", "brain"]) {
+      const group = modelGroups(state, role, undefined, now).find((entry) => entry.serviceId === "openai");
+      const ids = group.options.map((option) => option.value);
+      assert.deepEqual(ids.slice(0, 6), ["gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-5-nano", "gpt-5-mini"], role);
+      // gpt-4o (4) and o3 (3) are two or more generations behind GPT-6: not shown.
+      assert.deepEqual(ids.slice(6), ["gpt-5.6-sol", "gpt-5.4-mini"], role);
+      assert.ok(group.options.slice(6).every((option) => option.hint === "单价未知" && option.label === option.value));
+    }
+    const image = modelGroups(state, "image", undefined, now).find((group) => group.serviceId === "openai");
     assert.deepEqual(image.options.map((option) => option.value).filter((id) => !AI_MODELS.some((model) => model.id === id)), ["gpt-image-3"]);
-    const analysis = modelGroups(state, "analysis").find((group) => group.serviceId === "openai");
-    assert.ok(analysis.options.every((option) => AI_MODELS.some((model) => model.id === option.value)));
+  });
+
+  it("models released more than a year ago are not shown, except the one in use", () => {
+    const createdAt = { "gpt-5-nano": "2025-08-07T00:00:00Z", "gpt-5-mini": "2025-08-07T00:00:00Z", "gpt-6-luna": "2026-06-01T00:00:00Z", "gpt-5.6-sol": "2026-09-01T00:00:00Z" };
+    const state = makeState({
+      servicePatches: {
+        openai: { hasKey: true, last4: "x9Lm", lastTest: { ok: true, code: "ok", at: "2026-11-28T00:00:00Z", models: ["gpt-5-nano", "gpt-5-mini", "gpt-6-luna", "gpt-5.6-sol"], createdAt } },
+      },
+      slots: { brain: { serviceId: "openai", model: "gpt-5-mini" } },
+    });
+    const now = Date.parse("2026-11-28T00:00:00Z");
+    const brain = modelGroups(state, "brain", undefined, now).find((group) => group.serviceId === "openai");
+    const ids = brain.options.map((option) => option.value);
+    assert.equal(ids.includes("gpt-5-nano"), false, "over a year old");
+    assert.equal(ids.includes("gpt-5-mini"), true, "old but in use");
+    assert.ok(ids.includes("gpt-6-luna") && ids.includes("gpt-5.6-sol"));
+    assert.equal(isStaleModel("openai", "gpt-6-luna", createdAt, 6, now), false);
+    assert.equal(isStaleModel("gemini", "gemini-2.5-flash-lite", undefined, 4, now), true, "no date: two generations behind");
+    assert.equal(isStaleModel("gemini", "gemini-3.5-flash-lite", undefined, 4, now), false, "no date: one generation behind is kept");
+    assert.equal(modelMajorVersion("claude", "claude-opus-4-8"), 4);
+    assert.equal(modelMajorVersion("claude", "claude-3-5-sonnet-20241022"), 3);
+    assert.equal(modelMajorVersion("openai", "o4-mini"), 4);
+  });
+
+  it("models the user hid with × leave the list, count for the restore row, and the model in use stays", () => {
+    const state = makeState({
+      servicePatches: { openai: { hasKey: true, last4: "x9Lm" } },
+      slots: { brain: { serviceId: "openai", model: "gpt-6.2-sol" } },
+    });
+    state.hiddenModels = { openai: ["gpt-6.1-terra", "gpt-6.2-astra", "gpt-6.2-sol"] };
+    const brain = modelGroups(state, "brain").find((group) => group.serviceId === "openai");
+    const ids = brain.options.map((option) => option.value);
+    assert.equal(ids.includes("gpt-6.1-terra"), false);
+    assert.equal(ids.includes("gpt-6.2-astra"), false);
+    assert.equal(ids.includes("gpt-6.2-sol"), true, "hidden but in use");
+    assert.equal(brain.options.find((option) => option.value === "gpt-6.2-sol").removable, undefined);
+    assert.equal(brain.hiddenCount, 2);
   });
 });

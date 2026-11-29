@@ -15,7 +15,7 @@ import {
   GUIDE_OUTPUT_JSON_SCHEMA,
 } from "../../lib/ai/learning-schema.mjs";
 import { fallbackTokenCostUsd, tokenCostUsd } from "../../lib/ai/learning-cost.mjs";
-import { AI_EFFORT_LEVELS, AI_LEARNING_DEFAULT_EFFORT, aiFallbackBillingModel } from "../../lib/ai/model-catalog.mjs";
+import { AI_EFFORT_LEVELS, AI_LEARNING_DEFAULT_EFFORT, aiFallbackBillingModel, aiIsSlowModel } from "../../lib/ai/model-catalog.mjs";
 
 const VALID_EFFORTS = new Set(AI_EFFORT_LEVELS);
 const SUMMARY_HIGH_EFFORTS = new Set(["high", "xhigh", "max"]);
@@ -212,7 +212,10 @@ async function createStructuredMessage({ send, createParams, retryMaxTokens }) {
  */
 export async function analyzeImage(client, { model, image, metadata, signal, systemPrompt, effort }) {
   const resolvedEffort = resolveEffort(effort, AI_LEARNING_DEFAULT_EFFORT.analysis);
-  const limits = ANALYZE_LIMITS_BY_EFFORT[resolvedEffort];
+  // 11-28：慢模型（Fable）和单价表里没有的模型不知道要想多久，低/中档也走流式、10 分钟超时。
+  const limits = aiIsSlowModel(model)
+    ? { ...ANALYZE_LIMITS_BY_EFFORT[resolvedEffort], timeoutMs: 600_000, stream: true }
+    : ANALYZE_LIMITS_BY_EFFORT[resolvedEffort];
   const params = {
     model,
     max_tokens: limits.maxTokens,

@@ -191,6 +191,18 @@ test("stop_reason refusal → refusal；max_tokens（解析失败）→ 用 max_
   assert.equal(bothBad.calls.length, 2);
 });
 
+test("11-28：慢模型（Fable）和单价表外的模型做逐张分析，低档也走流式长超时；Haiku 低档照旧非流式", async () => {
+  for (const [model, streamed] of [["claude-fable-5-2", true], ["claude-mystery-9", true], ["claude-haiku-5-5", false]]) {
+    const { calls, fetchImpl } = makeFakeFetch(() => (streamed
+      ? sseMessageResponse({ text: JSON.stringify(GOOD_NOTE), model })
+      : jsonResponse(200, { id: "msg_s", type: "message", role: "assistant", model, content: [{ type: "text", text: JSON.stringify(GOOD_NOTE) }], stop_reason: "end_turn", usage: { input_tokens: 10, output_tokens: 10 } })));
+    const client = createClaudeClient({ apiKey: FAKE_KEY, baseURL: "https://claude.test.example", outboundFetch: fetchImpl });
+    const outcome = await analyzeImage(client, { model, image: IMAGE, metadata: METADATA, systemPrompt: ANALYSIS_SYSTEM_PROMPT, effort: "low" });
+    assert.equal(outcome.ok, true, model);
+    assert.equal(Boolean(calls[0].body.stream), streamed, `${model} streams: ${streamed}`);
+  }
+});
+
 test("usage 进 tokenCostUsd：Haiku (2276 in / 800 out) = $0.0006276", async () => {
   const { outcome } = await analyzeWith(() => jsonResponse(200, {
     id: "msg_7", type: "message", role: "assistant", model: "claude-haiku-5-5",
@@ -199,8 +211,9 @@ test("usage 进 tokenCostUsd：Haiku (2276 in / 800 out) = $0.0006276", async ()
   }));
   assert.ok(Math.abs(outcome.costUsd - 0.0006276) < 1e-12);
   assert.equal(outcome.costKnown, true);
-  // 模型不在单价表里：costUsd 记 0 且 costKnown=false（不拦流程）。
-  assert.equal(usageToCost("mystery-model", { input_tokens: 10, output_tokens: 10 }), null);
+  // 11-28：模型不在单价表里按最贵一档估算（认不出家族按全表最贵的 Fable $8/$40）：
+  // (10 × 8 + 10 × 40) / 1e6 = 0.00048。
+  assert.ok(Math.abs(usageToCost("mystery-model", { input_tokens: 10, output_tokens: 10 }) - 0.00048) < 1e-15);
 });
 
 test("错误分类：401/403/429（retry-after 0）/500/529/400/连不上；分类结果和 console 里都没有响应体里的假密钥", async () => {

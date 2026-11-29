@@ -308,6 +308,25 @@ export function AiSettingsPanel({ language }: { language: Language }) {
     await updateSlot(choice.slot, choice.patch)
   }
 
+  // 11-28：下拉里点 × 隐藏一个模型、点「恢复」把这家藏起来的都放回来；名单存在本机 AI 设置里。
+  const updateHiddenModels = async (serviceId: string, next: string[]) => {
+    const aiUpdateSettings = api?.aiUpdateSettings
+    if (typeof aiUpdateSettings !== "function" || !state) return
+    setSlotError("")
+    try {
+      const result = await aiUpdateSettings.call(api, { hiddenModels: { [serviceId]: next } })
+      if (result.ok && result.state) setState(result.state)
+      else setSlotError(tr("设置没有保存成功，请重试。"))
+    } catch {
+      setSlotError(tr("设置没有保存成功，请重试。"))
+    }
+  }
+  const hideModel = (serviceId: string, modelId: string) => {
+    const current = state?.hiddenModels?.[serviceId] ?? []
+    if (current.includes(modelId)) return
+    void updateHiddenModels(serviceId, [...current, modelId])
+  }
+
   const handleSelectEffort = async (role: "analysis" | "summary", effort: string) => {
     if (!state) return
     const choice = effortChoiceFor(state, role, effort)
@@ -604,7 +623,7 @@ export function AiSettingsPanel({ language }: { language: Language }) {
         )
         break
       case "learning-unknown-price":
-        text = fillTemplate(tr("{model} 不在单价表里，学习前无法估算花费，不能开始学习。"), note.params)
+        text = fillTemplate(tr("{model} 不在单价表里，学习按这家最贵一档的单价估算花费上限。"), note.params)
         break
       case "unknown-price":
         text = tr("这个模型不在单价表里，无法估算花费。")
@@ -638,6 +657,16 @@ export function AiSettingsPanel({ language }: { language: Language }) {
       value: group.serviceId === currentServiceId ? currentModelId : "",
       options: group.options,
       onChange: (modelId) => void handleSelectModel(role, group.serviceId, modelId),
+      onRemove: (modelId) => hideModel(group.serviceId, modelId),
+      removeLabel: tr("隐藏"),
+      footer: group.hiddenCount > 0
+        ? {
+            label: group.hiddenCount === 1
+              ? tr("恢复 1 个已隐藏的模型")
+              : fillTemplate(tr("恢复 {n} 个已隐藏的模型"), { n: String(group.hiddenCount) }),
+            onSelect: () => void updateHiddenModels(group.serviceId, []),
+          }
+        : undefined,
     }))
 
     const rawNote = state ? rowNoteFor(state, role) : null

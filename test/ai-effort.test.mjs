@@ -131,7 +131,7 @@ test("1. 目录：Claude 表内五档、表外三档、别家/Ollama 空、Claud
   assert.equal(aiEffortFor({ model: "gpt-5-nano", effort: "high" }, "analysis", openai), "");
 });
 
-test("480：Fable 5.2 只进汇总手册和对话大脑——存逐张分析被丢、存汇总和对话大脑照收", async (t) => {
+test("480 / 11-28：Fable 5.2 三个文字用途都能存（模型由用户自己选）", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "mosa-ai-fable-slots-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const store = createAiSettingsStore({ dir });
@@ -141,8 +141,8 @@ test("480：Fable 5.2 只进汇总手册和对话大脑——存逐张分析被�
       brain: { serviceId: "claude", model: "claude-haiku-5-5" },
     },
   });
-  const rejected = await store.applyUpdate({ slots: { analysis: { model: "claude-fable-5-2" } } });
-  assert.equal(rejected.settings.slots.analysis.model, "claude-haiku-5-5", "per-image analysis must not take Fable 5.2");
+  const analysis = await store.applyUpdate({ slots: { analysis: { model: "claude-fable-5-2" } } });
+  assert.equal(analysis.settings.slots.analysis.model, "claude-fable-5-2", "per-image analysis may take Fable 5.2");
   const accepted = await store.applyUpdate({
     slots: {
       analysis: { summaryModel: "claude-fable-5-2", summaryEffort: "xhigh" },

@@ -119,19 +119,29 @@ test("请求形状：五种服务各一条，method/redirect/credentials 固定�
 
 test("成功解析：OpenAI data[].id、Ollama/Gemini 原生 models[].name、models/ 前缀去掉", () => {
   const openai = parseConnectionTestResponse(aiPresetServiceById("openai"), 200, JSON.stringify({ data: [{ id: "gpt-5-nano" }, { id: "gpt-image-2" }] }));
-  assert.deepEqual(openai, { ok: true, code: "ok", models: ["gpt-5-nano", "gpt-image-2"], status: 200 });
+  assert.deepEqual(openai, { ok: true, code: "ok", models: ["gpt-5-nano", "gpt-image-2"], createdAt: {}, status: 200 });
 
   const ollama = parseConnectionTestResponse(aiPresetServiceById("ollama"), 200, JSON.stringify({ models: [{ name: "qwen3:8b" }] }));
-  assert.deepEqual(ollama, { ok: true, code: "ok", models: ["qwen3:8b"], status: 200 });
+  assert.deepEqual(ollama, { ok: true, code: "ok", models: ["qwen3:8b"], createdAt: {}, status: 200 });
 
   const geminiNative = parseConnectionTestResponse(aiPresetServiceById("gemini"), 200, JSON.stringify({ models: [{ name: "models/gemini-3.5-flash-lite" }] }));
-  assert.deepEqual(geminiNative, { ok: true, code: "ok", models: ["gemini-3.5-flash-lite"], status: 200 });
+  assert.deepEqual(geminiNative, { ok: true, code: "ok", models: ["gemini-3.5-flash-lite"], createdAt: {}, status: 200 });
 
   const geminiCompat = parseConnectionTestResponse(aiPresetServiceById("gemini"), 200, JSON.stringify({ data: [{ id: "models/gemini-2.5-flash-lite" }] }));
   assert.deepEqual(geminiCompat.models, ["gemini-2.5-flash-lite"]);
 
   const claude = parseConnectionTestResponse(aiPresetServiceById("claude"), 200, JSON.stringify({ data: [{ id: "claude-haiku-5-5" }] }));
   assert.deepEqual(claude.models, ["claude-haiku-5-5"]);
+
+  // 11-28：清单带发布时间的记下来——OpenAI 的 created（Unix 秒）、Claude 的 created_at。
+  const dated = parseConnectionTestResponse(aiPresetServiceById("openai"), 200, JSON.stringify({ data: [
+    { id: "gpt-6-luna", created: 1767225600 }, { id: "gpt-4o", created: 1715385600 }, { id: "no-date" },
+  ] }));
+  assert.deepEqual(dated.createdAt, { "gpt-6-luna": "2026-01-01T00:00:00.000Z", "gpt-4o": "2024-05-11T00:00:00.000Z" });
+  const claudeDated = parseConnectionTestResponse(aiPresetServiceById("claude"), 200, JSON.stringify({ data: [
+    { id: "claude-haiku-5-5", created_at: "2026-10-01T00:00:00Z" },
+  ] }));
+  assert.deepEqual(claudeDated.createdAt, { "claude-haiku-5-5": "2026-10-01T00:00:00.000Z" });
 });
 
 test("失败归类：状态码 → code，乱码 → bad-response", () => {

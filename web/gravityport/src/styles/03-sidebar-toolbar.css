@@ -365,6 +365,28 @@
   display: inline-flex;
   color: var(--ui-accent);
   flex-shrink: 0;
+}.app .toolbar-select-option .option-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  margin-left: var(--space-1);
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-small);
+  background: transparent;
+  color: var(--ui-muted);
+  visibility: hidden;
+  flex-shrink: 0;
+}.app .toolbar-select-option.active .option-remove,
+.app .toolbar-select-option:hover .option-remove {
+  visibility: visible;
+}.app .toolbar-select-option .option-remove:hover {
+  color: var(--ui-text);
+  background: var(--ui-inset);
+}.app .toolbar-select-footer {
+  color: var(--ui-secondary);
 }.app .option-hint {
   margin-left: auto;
   color: var(--ui-muted);
