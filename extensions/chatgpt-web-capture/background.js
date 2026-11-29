@@ -557,10 +557,42 @@ async function readManagedInstall() {
     const marker = await response.json();
     if (!marker || marker.schema !== 1 || typeof marker.installId !== "string"
       || !marker.installId.trim() || marker.installId.length > 64) return null;
-    return { installId: marker.installId, version: marker.version };
+    const installedAt = typeof marker.installedAt === "string" && marker.installedAt.length <= 64
+      && Number.isFinite(Date.parse(marker.installedAt)) ? marker.installedAt : "";
+    return { installId: marker.installId, version: marker.version, installedAt };
   } catch {
     return null;
   }
+}
+
+// Chrome runs an unpacked extension from the copy it read when it loaded the
+// extension; files GravityPort rewrites later stay on disk until the next
+// reload. A development build can rewrite them without a new version number,
+// so the version alone cannot tell whether the running code is current. The
+// marker's installedAt read right after a load is the revision now running:
+// storage.session is emptied exactly when Chrome rereads the files (extension
+// reload, browser restart) and survives service worker restarts in between.
+const MANAGED_LOADED_KEY = "mosaManagedLoadedV1";
+let loadedManagedRevisionPromise;
+
+async function managedLoadedField() {
+  const loadedInstalledAt = await loadedManagedRevision();
+  return loadedInstalledAt ? { loadedInstalledAt } : {};
+}
+
+function loadedManagedRevision() {
+  if (loadedManagedRevisionPromise) return loadedManagedRevisionPromise;
+  loadedManagedRevisionPromise = (async () => {
+    const session = chrome.storage?.session;
+    if (!session) return "";
+    const stored = (await session.get(MANAGED_LOADED_KEY))?.[MANAGED_LOADED_KEY];
+    if (stored && typeof stored.installedAt === "string") return stored.installedAt;
+    const managed = await readManagedInstall();
+    const installedAt = managed?.installedAt || "";
+    await session.set({ [MANAGED_LOADED_KEY]: { installedAt } });
+    return installedAt;
+  })().catch(() => "");
+  return loadedManagedRevisionPromise;
 }
 
 // A malformed version never authorizes a reload; compare numeric segments,
@@ -590,7 +622,14 @@ function maybeReloadForManagedUpdate(instruction) {
 
     const managed = await readManagedInstall();
     if (!managed || managed.installId !== instruction.installId) return;
-    if (compareManagedExtensionVersions(instruction.version, chrome.runtime.getManifest().version) !== 1) return;
+    const versionOrder = compareManagedExtensionVersions(instruction.version, chrome.runtime.getManifest().version);
+    // Same version, rewritten files (a development build): reload only when
+    // the disk marker is the revision GravityPort names and differs from the
+    // one this code was loaded from.
+    const revision = typeof instruction.installedAt === "string" ? instruction.installedAt : "";
+    const loaded = versionOrder === 0 && revision ? await loadedManagedRevision() : "";
+    const sameVersionRewrite = Boolean(loaded) && managed.installedAt === revision && loaded !== revision;
+    if (versionOrder !== 1 && !sameVersionRewrite) return;
 
     const diskResponse = await fetch(chrome.runtime.getURL("manifest.json"), { cache: "no-store" });
     if (!diskResponse.ok || (await diskResponse.json())?.version !== instruction.version) return;
@@ -600,12 +639,12 @@ function maybeReloadForManagedUpdate(instruction) {
 
     const key = "mosaManagedReloadV1";
     const stored = (await chrome.storage.local.get(key))?.[key];
-    const sameVersion = stored?.version === instruction.version;
+    const sameVersion = stored?.version === instruction.version && String(stored?.revision || "") === revision;
     const attempts = sameVersion && Number.isInteger(stored.attempts) && stored.attempts >= 0 ? stored.attempts : 0;
     const now = Date.now();
     if (sameVersion && (attempts >= 3 || now - Number(stored.lastAt || 0) < 10 * 60 * 1000)) return;
     await chrome.storage.local.set({
-      [key]: { version: instruction.version, attempts: attempts + 1, lastAt: now },
+      [key]: { version: instruction.version, ...(revision ? { revision } : {}), attempts: attempts + 1, lastAt: now },
     });
     chrome.runtime.reload();
   })().catch(() => {}).finally(() => { managedReloadPromise = undefined; });
@@ -632,7 +671,9 @@ function reportCaptureQueueStatus() {
         ...(await captureQueueStatusSnapshot()),
         desktopSync: settings.autoCapture === true && !(await readDesktopSyncJob()),
         extensionId: chrome.runtime.id,
-        managedInstall: managedInstall ? { installId: managedInstall.installId } : null,
+        managedInstall: managedInstall
+          ? { installId: managedInstall.installId, ...(await managedLoadedField()) }
+          : null,
       }),
       cache: "no-cache",
     }, 3_000);
@@ -1415,6 +1456,8 @@ chrome.alarms?.onAlarm?.addListener((alarm) => {
   }
 });
 chrome.alarms?.create?.(CAPTURE_QUEUE_ALARM, { periodInMinutes: 1 });
+// Record the revision Chrome just loaded before any later rewrite can land.
+void loadedManagedRevision();
 void drainCaptureQueue();
 void reportCaptureQueueStatus();
 
