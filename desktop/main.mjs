@@ -703,6 +703,7 @@ function registerIPC() {
     aiCredentialStore,
     aiSettingsStore,
     aiOutboundFetch: serviceOutboundFetch,
+    remoteImageFetch: serviceOutboundFetch,
     access,
     join,
     dirname,

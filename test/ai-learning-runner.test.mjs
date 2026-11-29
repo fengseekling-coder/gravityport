@@ -78,6 +78,62 @@ const GOOD_GUIDE = {
   ],
 };
 
+const FAKE_GEMINI_KEY = `AIzaTEST${"0".repeat(30)}1234`;
+
+/**
+ * 假 OpenAI fetch（Chat Completions）：带图的是逐张分析（一次回完），不带图的是
+ * 汇总（中档起走流式，用量在最后一块）。
+ */
+function makeFakeOpenAiFetch() {
+  const calls = [];
+  const fetchImpl = async (url, init) => {
+    const body = JSON.parse(init.body);
+    const headers = Object.fromEntries(new Headers(init.headers || {}).entries());
+    const userContent = body?.messages?.[1]?.content;
+    const kind = Array.isArray(userContent) && userContent[0]?.type === "image_url" ? "analyze" : "summarize";
+    calls.push({ url: String(url), auth: headers.authorization, kind, body, redirect: init.redirect, credentials: init.credentials });
+    if (kind === "analyze") {
+      return new Response(JSON.stringify({
+        id: "chatcmpl_a", object: "chat.completion", model: "gpt-6-luna-2026-05-01",
+        choices: [{ index: 0, message: { role: "assistant", content: JSON.stringify(GOOD_NOTE), refusal: null }, finish_reason: "stop" }],
+        usage: { prompt_tokens: 2276, completion_tokens: 800 },
+      }), { status: 200, headers: { "content-type": "application/json" } });
+    }
+    const chunks = [
+      { choices: [{ index: 0, delta: { role: "assistant", content: JSON.stringify(GOOD_GUIDE) }, finish_reason: null }] },
+      { choices: [{ index: 0, delta: {}, finish_reason: "stop" }] },
+      { choices: [], usage: { prompt_tokens: 51000, completion_tokens: 6000 } },
+    ];
+    return new Response(`${chunks.map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`).join("")}data: [DONE]\n\n`, {
+      status: 200, headers: { "content-type": "text/event-stream" },
+    });
+  };
+  return { calls, fetchImpl };
+}
+
+/** 假 Gemini fetch（原生接口）：generateContent 是逐张分析，streamGenerateContent 是汇总。 */
+function makeFakeGeminiFetch() {
+  const calls = [];
+  const fetchImpl = async (url, init) => {
+    const body = JSON.parse(init.body);
+    const headers = Object.fromEntries(new Headers(init.headers || {}).entries());
+    const kind = String(url).includes(":streamGenerateContent") ? "summarize" : "analyze";
+    calls.push({ url: String(url), key: headers["x-goog-api-key"], auth: headers.authorization, kind, body, redirect: init.redirect, credentials: init.credentials });
+    if (kind === "analyze") {
+      return new Response(JSON.stringify({
+        candidates: [{ content: { role: "model", parts: [{ text: JSON.stringify(GOOD_NOTE) }] }, finishReason: "STOP", index: 0 }],
+        usageMetadata: { promptTokenCount: 2276, candidatesTokenCount: 500, thoughtsTokenCount: 300, totalTokenCount: 3076 },
+      }), { status: 200, headers: { "content-type": "application/json" } });
+    }
+    const chunk = {
+      candidates: [{ content: { role: "model", parts: [{ text: JSON.stringify(GOOD_GUIDE) }] }, finishReason: "STOP", index: 0 }],
+      usageMetadata: { promptTokenCount: 51000, candidatesTokenCount: 5000, thoughtsTokenCount: 1000, totalTokenCount: 57000 },
+    };
+    return new Response(`data: ${JSON.stringify(chunk)}\r\n\r\n`, { status: 200, headers: { "content-type": "text/event-stream" } });
+  };
+  return { calls, fetchImpl };
+}
+
 /**
  * 假 Claude fetch：按 analyze / summarize 两类回答，行为可逐测试覆盖
  * （overrides.analyze / overrides.summarize 里返回 { status, body } 或抛错）。
@@ -134,6 +190,9 @@ async function makeHarness(t, {
   transientRetryLimit,
   transientMaxWaitMs,
   transientDefaultWaitMs,
+  // 11-29：学习也支持 OpenAI、Gemini。serviceId 选哪家的预设服务，fakeFetch 换成那家的假 fetch。
+  serviceId = "claude",
+  fakeFetch = null,
 } = {}) {
   const root = await mkdtemp(join(tmpdir(), "mosa-learning-runner-"));
   deferTestPathRemoval(root, { recursive: true, force: true });
@@ -168,11 +227,11 @@ async function makeHarness(t, {
   const sourcesDir = join(root, "project", "generated-images");
   await mkdir(sourcesDir, { recursive: true });
 
-  const { calls, fetchImpl } = makeFakeClaudeFetch({ analyze, summarize, summarizeText });
+  const { calls, fetchImpl } = fakeFetch || makeFakeClaudeFetch({ analyze, summarize, summarizeText });
   const credentialStore = createAiCredentialStore({ dir: join(root, "ai"), encryption: createQaAiEncryptionStub() });
   const settingsStore = createAiSettingsStore({ dir: join(root, "ai") });
-  await credentialStore.save("claude", `sk-test-${"0".repeat(30)}1234`);
-  await settingsStore.autoSelectService("claude");
+  await credentialStore.save(serviceId, serviceId === "gemini" ? FAKE_GEMINI_KEY : `sk-test-${"0".repeat(30)}1234`);
+  await settingsStore.autoSelectService(serviceId);
 
   let currentService = { port: runtime.port, clientToken: CLIENT_TOKEN };
   const runner = createLearningRunner({
@@ -320,6 +379,114 @@ test("5 张图：报价 → 开始 → 5 done → 汇总 1 次 → 手册写入�
   assert.equal(quote3.ok, true);
   assert.equal(quote3.kind, "learn");
   assert.equal(quote3.counts.newCount, 2);
+});
+
+async function learnToDone(harness, libraryId) {
+  const quote = await harness.runner.quote({ project: "default", libraryId, language: "zh" });
+  assert.equal(quote.ok, true, JSON.stringify(quote));
+  const started = await harness.runner.start({ quoteToken: quote.quoteToken });
+  assert.equal(started.ok, true);
+  const deadline = Date.now() + 30000;
+  for (;;) {
+    const got = await harness.serviceClient.getRun("default", started.runId);
+    const run = got.payload?.run;
+    if (run?.status === "done") return { quote, run };
+    if (run?.status === "paused") throw new Error(`run paused: ${JSON.stringify(run)}`);
+    if (Date.now() > deadline) throw new Error(`run never finished: ${JSON.stringify(run)}`);
+    await new Promise((resolveWait) => setTimeout(resolveWait, 100));
+  }
+}
+
+async function ledgerAnalysisTotal(harness) {
+  const { readFileSync: readSync } = await import("node:fs");
+  const ledger = JSON.parse(readSync(join(harness.root, "ai", "ai-usage.json"), "utf8"));
+  return ledger.months[Object.keys(ledger.months)[0]].analysis;
+}
+
+test("OpenAI（11-29）：3 张图 → 逐张分析走 Chat Completions、汇总走流式 → 手册写入；模型、默认中档、密钥只在请求头；台账按官方单价求和", async (t) => {
+  const fake = makeFakeOpenAiFetch();
+  const harness = await makeHarness(t, { serviceId: "openai", fakeFetch: fake });
+  const ids = ["o1", "o2", "o3"];
+  await seedImagesViaRuntime(harness, ids);
+  await drainDerivatives(harness);
+  const libraryId = await makeLibraryWithImages(harness, { libraryName: "OpenAI 全流程", imageIds: ids });
+
+  const { quote, run } = await learnToDone(harness, libraryId);
+  assert.equal(quote.service.id, "openai");
+  assert.equal(quote.models.analysis.id, "gpt-6-luna");
+  assert.equal(quote.models.summary.id, "gpt-6.2-sol");
+  assert.equal(quote.models.analysis.effort, "medium", "the default effort is medium for every model");
+  assert.equal(quote.models.summary.effort, "medium");
+  assert.equal(run.doneCount, 3);
+  assert.equal(run.guideRevisionAfter, 1);
+
+  assert.equal(fake.calls.length, 4);
+  const analyzeCalls = fake.calls.filter((call) => call.kind === "analyze");
+  const summarizeCalls = fake.calls.filter((call) => call.kind === "summarize");
+  assert.equal(analyzeCalls.length, 3);
+  assert.equal(summarizeCalls.length, 1);
+  for (const call of fake.calls) {
+    assert.equal(call.url, "https://api.openai.com/v1/chat/completions");
+    assert.match(call.auth, /^Bearer sk-test-/);
+    assert.equal(call.redirect, "error");
+    assert.equal(call.credentials, "omit");
+    assert.equal(call.body.reasoning_effort, "medium");
+    assert.equal(call.body.response_format.json_schema.strict, true);
+  }
+  assert.equal(analyzeCalls[0].body.model, "gpt-6-luna");
+  // 学习发出去的是库里的中图（WebP），两家官方文档都列了 WEBP。
+  assert.match(analyzeCalls[0].body.messages[1].content[0].image_url.url, /^data:image\/webp;base64,/);
+  assert.equal(summarizeCalls[0].body.model, "gpt-6.2-sol");
+  assert.equal(summarizeCalls[0].body.stream, true);
+
+  // 台账：3 张 (2276×0.10 + 800×0.50)/1e6（Luna），汇总 (51000×2 + 6000×10)/1e6（6.2 Sol）。
+  const expected = 3 * ((2276 * 0.1 + 800 * 0.5) / 1e6) + (51000 * 2 + 6000 * 10) / 1e6;
+  const total = await ledgerAnalysisTotal(harness);
+  assert.ok(Math.abs(total - expected) < 1e-9, `ledger ${total} vs expected ${expected}`);
+
+  const state = await harness.serviceClient.getLearningState("default", libraryId);
+  assert.equal(state.payload.guide.entries.length, 3);
+});
+
+test("Gemini（11-29）：3 张图 → 逐张分析走 generateContent、汇总走 streamGenerateContent → 手册写入；密钥在 x-goog-api-key；输出含思考计价", async (t) => {
+  const fake = makeFakeGeminiFetch();
+  const harness = await makeHarness(t, { serviceId: "gemini", fakeFetch: fake });
+  const ids = ["g1", "g2", "g3"];
+  await seedImagesViaRuntime(harness, ids);
+  await drainDerivatives(harness);
+  const libraryId = await makeLibraryWithImages(harness, { libraryName: "Gemini 全流程", imageIds: ids });
+
+  const { quote, run } = await learnToDone(harness, libraryId);
+  assert.equal(quote.service.id, "gemini");
+  assert.equal(quote.models.analysis.id, "gemini-3.1-flash-lite");
+  assert.equal(quote.models.summary.id, "gemini-4-hydrogen");
+  assert.equal(quote.models.analysis.effort, "medium");
+  assert.equal(quote.models.summary.effort, "medium");
+  assert.equal(run.doneCount, 3);
+
+  assert.equal(fake.calls.length, 4);
+  const analyzeCalls = fake.calls.filter((call) => call.kind === "analyze");
+  const summarizeCalls = fake.calls.filter((call) => call.kind === "summarize");
+  assert.equal(analyzeCalls.length, 3);
+  assert.equal(summarizeCalls.length, 1);
+  assert.equal(analyzeCalls[0].url, "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:generateContent");
+  assert.equal(summarizeCalls[0].url, "https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen:streamGenerateContent?alt=sse");
+  for (const call of fake.calls) {
+    assert.equal(call.key, FAKE_GEMINI_KEY);
+    assert.equal(call.auth, undefined);
+    assert.equal(call.url.includes(FAKE_GEMINI_KEY), false);
+    assert.equal(call.redirect, "error");
+    assert.equal(call.credentials, "omit");
+    assert.deepEqual(call.body.generationConfig.thinkingConfig, { thinkingLevel: "medium" });
+    assert.equal(call.body.generationConfig.responseMimeType, "application/json");
+  }
+  assert.equal(analyzeCalls[0].body.contents[0].parts[0].inlineData.mimeType, "image/webp");
+
+  // 台账：3 张 (2276×0.25 + 800×1.50)/1e6（3.1 Flash-Lite，输出 800 = 正文 500 + 思考 300），
+  // 汇总 (51000×1.5 + 6000×7.5)/1e6（4 Hydrogen）。
+  const expected = 3 * ((2276 * 0.25 + 800 * 1.5) / 1e6) + (51000 * 1.5 + 6000 * 7.5) / 1e6;
+  const total = await ledgerAnalysisTotal(harness);
+  assert.ok(Math.abs(total - expected) < 1e-9, `ledger ${total} vs expected ${expected}`);
 });
 
 test("暂停：分析各等 200ms，跑到第 2 张暂停 → pausing → paused；暂停后假 fetch 没有新的分析请求；继续（新令牌）→ 跑完", async (t) => {

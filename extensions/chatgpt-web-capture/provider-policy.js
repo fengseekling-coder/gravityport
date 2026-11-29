@@ -12,6 +12,20 @@
     "/api/trpc/media.getMediaUrlRedirect",
   ]);
   const VIDEO_PROVIDERS = new Set(["flow", "google-ai-studio", "jimeng", "midjourney"]);
+  // Pinterest (2026-11-28): manual right-click saves only, never automatic.
+  // The main site and its country domains; each entry also covers its
+  // subdomains (www., jp., de., …). Keep in sync with manifest.json.
+  const PINTEREST_DOMAINS = Object.freeze([
+    "pinterest.com", "pinterest.co.uk", "pinterest.ca", "pinterest.com.au", "pinterest.de",
+    "pinterest.fr", "pinterest.jp", "pinterest.es", "pinterest.it", "pinterest.ch",
+    "pinterest.at", "pinterest.nz", "pinterest.ie", "pinterest.com.mx", "pinterest.pt",
+    "pinterest.se", "pinterest.dk", "pinterest.cl", "pinterest.ph", "pinterest.co.kr",
+  ]);
+  const PINTEREST_DOCUMENT_PATTERNS = Object.freeze(PINTEREST_DOMAINS.map((domain) => `https://*.${domain}/*`));
+
+  function isPinterestHost(host) {
+    return PINTEREST_DOMAINS.some((domain) => host === domain || host.endsWith(`.${domain}`));
+  }
 
   function providerForPageUrl(value) {
     let url;
@@ -30,6 +44,7 @@
     if (host === "jimeng.jianying.com") return "jimeng";
     if (host === "www.midjourney.com") return "midjourney";
     if (host === "www.lovart.ai") return "lovart";
+    if (isPinterestHost(host)) return "pinterest";
     return "";
   }
 
@@ -52,6 +67,7 @@
 
   root.MosaProviderPolicy = Object.freeze({
     FLOW_PATH,
+    PINTEREST_DOCUMENT_PATTERNS,
     isFlowMediaRedirectUrl,
     providerForPageUrl,
     supportsVideo,

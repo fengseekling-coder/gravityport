@@ -204,10 +204,16 @@ test("blocked：no-service（没选分析服务）", async (t) => {
   assert.equal(quote.blocked, "no-service");
 });
 
-for (const serviceId of ["openai", "ollama"]) {
-  test(`blocked：unsupported-service（${serviceId}）`, async (t) => {
-    const quote = await quoteBlocked(t, { libraryName: `不支持-${serviceId}`, setup: { autoSelect: serviceId, key: null } });
-    assert.equal(quote.blocked, "unsupported-service", serviceId);
+test("blocked：unsupported-service（只剩本机 Ollama）", async (t) => {
+  const quote = await quoteBlocked(t, { libraryName: "不支持-ollama", setup: { autoSelect: "ollama", key: null } });
+  assert.equal(quote.blocked, "unsupported-service");
+});
+
+// 11-29：学习也支持 OpenAI、Gemini —— 选了它们不再被拦成「不支持」，没存密钥就是 no-key。
+for (const serviceId of ["openai", "gemini"]) {
+  test(`blocked：no-key（选了 ${serviceId} 没存密钥，不再是 unsupported-service）`, async (t) => {
+    const quote = await quoteBlocked(t, { libraryName: `没密钥-${serviceId}`, setup: { autoSelect: serviceId, key: null } });
+    assert.equal(quote.blocked, "no-key", serviceId);
   });
 }
 
@@ -216,19 +222,24 @@ test("blocked：no-key（选了 Claude 没存密钥）", async (t) => {
   assert.equal(quote.blocked, "no-key");
 });
 
-test("blocked：unknown-price（模型不在单价表里）", async (t) => {
+test("11-28：单价表外的模型照样能报价（按这家最贵一档估算）；没选模型才拦 unknown-price", async (t) => {
   const env = await makeDeps(t);
   // 库里放一张可学的图（empty 检查在估价之前，空库会先被 empty 拦下）。
   await seedLearnableImage(env, "up1");
   const created = await runtimeRequest(env.runtime.port, "/api/learning-libraries", { method: "POST", body: { projectId: "default", name: "单价未知" } });
   await runtimeRequest(env.runtime.port, `/api/learning-libraries/${created.payload.library.id}/members`, { method: "POST", body: { projectId: "default", assetIds: ["up1"] } });
+  const analysisSlot = { serviceId: "claude", model: "claude-mystery-9", summaryModel: "claude-mystery-9" };
   env.deps.aiSettingsStore = {
-    read: async () => ({ slots: { analysis: { serviceId: "claude", model: "mystery-model", summaryModel: "mystery-model" } }, customServices: [] }),
+    read: async () => ({ slots: { analysis: { ...analysisSlot } }, customServices: [] }),
   };
   registerAiLearningIpc(env.deps);
   const quote = await env.ipc.handlers.get("ai-learning-quote")(trustedEvent, { project: "default", libraryId: created.payload.library.id });
-  assert.equal(quote.ok, false);
-  assert.equal(quote.blocked, "unknown-price");
+  assert.equal(quote.blocked, undefined, JSON.stringify(quote));
+  analysisSlot.model = "";
+  analysisSlot.summaryModel = "";
+  const empty = await env.ipc.handlers.get("ai-learning-quote")(trustedEvent, { project: "default", libraryId: created.payload.library.id });
+  assert.equal(empty.ok, false);
+  assert.equal(empty.blocked, "unknown-price");
 });
 
 // 测试侧播种：同库 store 建图 + 自己清衍生队列。

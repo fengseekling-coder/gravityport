@@ -10,26 +10,32 @@
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import {
-  fetchProviderDeletionSettings,
   fetchWebCaptureStatus,
   requestWebCaptureRetry,
-  updateProviderDeletionSettings,
   type MosaWebCaptureStatus,
 } from "./mosa-api.js"
 import { translate, type Language } from "./i18n.js"
 import { bundledExtensionVersion } from "./bundled-extension-version.js"
-import { handleExternalLinkClick } from "./external-link.js"
 import { desktopAPI, writeTextToClipboard } from "./desktop.js"
+import { handleExternalLinkClick } from "./external-link.js"
 import "./web-capture-status.css"
 
 // The extension posts a queue status about once a minute (a chrome.alarms
 // minute beat, plus one right after each capture), so five minutes of silence
 // means it is really gone while one delayed alarm beat does not.
 export const EXTENSION_ACTIVE_WINDOW_MS = 5 * 60 * 1000
-export const DOWNLOAD_PAGE_URL = "https://gravityport.azhuilab.com/#download"
 
 const LAST_ERROR_MAX_CHARS = 120
 const RETRIED_RESET_MS = 4000
+
+/** The website's illustrated install guide (2026-11-28) in the card's language.
+ * The website only explains how to load the extension; it offers no package,
+ * so the card links the guide and never a download. */
+export function extensionGuideUrl(language: Language): string {
+  return language === "en"
+    ? "https://gravityport.azhuilab.com/en/guide/"
+    : "https://gravityport.azhuilab.com/guide/"
+}
 
 /** Latest instant the extension demonstrably talked to this server. */
 export function extensionLastActiveAt(bridge: MosaWebCaptureStatus | null): number | null {
@@ -83,12 +89,7 @@ export type WebCaptureStatusCardViewProps = {
   retried: boolean
   onRefresh: () => void
   onRetry: () => void
-  /** undefined while the deletion-sync switch has not loaded yet. */
-  deletionSyncEnabled: boolean | undefined
-  deletionSyncSaving: boolean
-  deletionSyncError: boolean
-  onDeletionSyncChange: (enabled: boolean) => void
-  /** More switch rows about the extension (后台收录), shown above the deletion-sync row. */
+  /** More switch rows about the extension (后台收录), shown at the bottom of the card. */
   children?: ReactNode
 }
 
@@ -102,10 +103,6 @@ export function WebCaptureStatusCardView({
   retried,
   onRefresh,
   onRetry,
-  deletionSyncEnabled,
-  deletionSyncSaving,
-  deletionSyncError,
-  onDeletionSyncChange,
   children,
 }: WebCaptureStatusCardViewProps) {
   const t = (text: string) => translate(text, language)
@@ -176,12 +173,24 @@ export function WebCaptureStatusCardView({
       <p>{t("然后在扩展设置里打开「自动收录」。")}</p>
     </div>
   )
+  // 11-28：安装、换装两组步骤的末尾各一行，链到官网图文教程（配图、Edge、常见问题）。
+  const guideUrl = extensionGuideUrl(language)
+  const guideLink = (
+    <p className="web-capture-guide">
+      <a href={guideUrl} target="_blank" rel="noreferrer" onClick={(event) => handleExternalLinkClick(event, guideUrl)}>
+        {t("查看图文安装教程")}
+      </a>
+    </p>
+  )
   const loading = status === undefined
   const extensionVersion = status?.lastExtensionVersion || ""
   const versionGap = extensionVersion && bundledVersion
     ? compareExtensionVersions(extensionVersion, bundledVersion)
     : null
-  const outdated = active && !extensionManaged && !migrate && versionGap !== null && versionGap < 0
+  // The extension ships with the App only (2026-11-28). An older extension that
+  // is not the App's own copy, while the App has no copy to offer, can only be
+  // fixed by reinstalling GravityPort; a store-installed one updates itself.
+  const outdated = active && !available && versionGap !== null && versionGap < 0
   const pending = status?.queue.pending ?? 0
   const lastError = status?.lastError ? status.lastError.slice(0, LAST_ERROR_MAX_CHARS) : ""
   const stateLabel = loading
@@ -283,30 +292,17 @@ export function WebCaptureStatusCardView({
           </div>
         </div>
         {outdated ? (
-          <p className="settings-card-desc">
-            <a
-              className="web-capture-update-link"
-              href={DOWNLOAD_PAGE_URL}
-              target="_blank"
-              rel="noreferrer"
-              onClick={(event) => handleExternalLinkClick(event, DOWNLOAD_PAGE_URL)}
-            >
-              {t("有新版扩展")}
-            </a>
-          </p>
+          <p className="settings-card-desc web-capture-update-note">{t("有新版扩展，请重新安装 GravityPort 后按提示重新加载扩展。")}</p>
         ) : null}
         {!loading && !active && !available ? (
-          <p className="settings-card-desc">
-            {t("前往官网安装浏览器扩展，并在扩展设置中开启「自动收录」。")}{" "}
-            <a href={DOWNLOAD_PAGE_URL} target="_blank" rel="noreferrer" onClick={(event) => handleExternalLinkClick(event, DOWNLOAD_PAGE_URL)}>{t("前往官网下载")}</a>
-          </p>
+          <p className="settings-card-desc">{t("未找到 GravityPort 自带的浏览器扩展，请重新安装 GravityPort。")}</p>
         ) : null}
       </div>
       {!loading && !active && available ? (
         <div className="web-capture-note">
           <p className="web-capture-lead">{t("安装浏览器扩展（装一次，以后跟随 App 自动更新）：")}</p>
           {installationSteps}
-          <small>{t("其他安装方式：")}<a href={DOWNLOAD_PAGE_URL} target="_blank" rel="noreferrer" onClick={(event) => handleExternalLinkClick(event, DOWNLOAD_PAGE_URL)}>{t("前往官网下载")}</a></small>
+          {guideLink}
         </div>
       ) : null}
       {migrate ? (
@@ -314,30 +310,11 @@ export function WebCaptureStatusCardView({
           <p className="web-capture-lead">{t("按以下步骤重新加载一次扩展，之后将跟随 App 自动更新：")}</p>
           {installationSteps}
           <p className="web-capture-tip">{t("不要先移除旧扩展，直接加载这个文件夹就行，等待入库的图片会保留。换好后，旧的扩展文件夹可以删掉。")}</p>
+          {guideLink}
         </div>
       ) : null}
       {messages.length > 0 ? <div className="web-capture-messages">{messages}</div> : null}
       {children}
-      <div className="settings-card-sub">
-        <div className="settings-card-head">
-          <strong>{t("同步即梦中的删除")}</strong>
-          <button
-            type="button"
-            className={`settings-switch ${deletionSyncEnabled === true ? "enabled" : ""}`}
-            role="switch"
-            aria-checked={deletionSyncEnabled === true}
-            aria-label={t("同步即梦中的删除")}
-            disabled={deletionSyncEnabled === undefined || deletionSyncSaving}
-            onClick={() => onDeletionSyncChange(deletionSyncEnabled !== true)}
-          >
-            <span />
-          </button>
-        </div>
-        <p className="settings-card-desc">
-          {t("在即梦网站中删除的作品，对应素材将移到回收站。在 GravityPort 中收藏、评分、分组或加了标签的素材不会被移动。")}
-        </p>
-        {deletionSyncError ? <p className="web-capture-error">{t("无法保存同步设置")}</p> : null}
-      </div>
     </section>
   )
 }
@@ -347,9 +324,6 @@ export function WebCaptureStatusCard({ language, children }: { language: Languag
   const [refreshing, setRefreshing] = useState(false)
   const [retrying, setRetrying] = useState(false)
   const [retried, setRetried] = useState(false)
-  const [deletionSyncEnabled, setDeletionSyncEnabled] = useState<boolean | undefined>(() => undefined)
-  const [deletionSyncSaving, setDeletionSyncSaving] = useState(false)
-  const [deletionSyncError, setDeletionSyncError] = useState(false)
   const retriedTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   const load = useCallback(() => {
@@ -361,11 +335,6 @@ export function WebCaptureStatusCard({ language, children }: { language: Languag
         if (!controller.signal.aborted) setStatus(null)
       })
       .finally(() => setRefreshing(false))
-    fetchProviderDeletionSettings(controller.signal)
-      .then((next) => setDeletionSyncEnabled(next.jimengDeleteSyncEnabled))
-      .catch(() => {
-        if (!controller.signal.aborted) setDeletionSyncEnabled(undefined)
-      })
     return controller
   }, [])
 
@@ -393,19 +362,6 @@ export function WebCaptureStatusCard({ language, children }: { language: Languag
       .finally(() => setRetrying(false))
   }
 
-  // No optimistic flip: the checkbox keeps the server's last known value until
-  // the save answers, so a failed save never shows a state the server disagrees
-  // with (the switch decides whether captures move to the trash).
-  const changeDeletionSync = (enabled: boolean) => {
-    if (deletionSyncEnabled === undefined || deletionSyncSaving) return
-    setDeletionSyncSaving(true)
-    setDeletionSyncError(false)
-    updateProviderDeletionSettings({ jimengDeleteSyncEnabled: enabled })
-      .then((next) => setDeletionSyncEnabled(next.jimengDeleteSyncEnabled))
-      .catch(() => setDeletionSyncError(true))
-      .finally(() => setDeletionSyncSaving(false))
-  }
-
   return (
     <WebCaptureStatusCardView
       language={language}
@@ -417,10 +373,6 @@ export function WebCaptureStatusCard({ language, children }: { language: Languag
       retried={retried}
       onRefresh={load}
       onRetry={retry}
-      deletionSyncEnabled={deletionSyncEnabled}
-      deletionSyncSaving={deletionSyncSaving}
-      deletionSyncError={deletionSyncError}
-      onDeletionSyncChange={changeDeletionSync}
     >
       {children}
     </WebCaptureStatusCardView>

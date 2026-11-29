@@ -103,7 +103,18 @@ const PROVIDER_CONFIG = {
     tempPrefix: "lovart",
     assetIdPrefix: "web-lovart",
   },
+  // 2026-11-28: images the user saves by hand from Pinterest's website (the
+  // extension never captures there automatically). Not AI generations.
+  pinterest: {
+    label: "Pinterest",
+    sourceType: "web-pinterest",
+    skill: "Pinterest web save",
+    tempPrefix: "pinterest",
+    assetIdPrefix: "web-pinterest",
+  },
 } as const;
+// Sources whose captures are not generations: no generation event is recorded.
+const NON_GENERATIVE_PROVIDERS = new Set(["pinterest"]);
 const ALLOWED_PROVIDERS = new Set(Object.keys(PROVIDER_CONFIG));
 type ProviderId = keyof typeof PROVIDER_CONFIG;
 const MIME_TO_EXT: Record<string, string> = { "image/png": ".png", "image/jpeg": ".jpg", "image/jpg": ".jpg", "image/webp": ".webp", "image/gif": ".gif", "image/avif": ".avif" };
@@ -1113,6 +1124,7 @@ async function recordCapturedGeneration(store: Store, asset: StoredAsset, input:
   capturedAt: string;
 }): Promise<Metadata | null> {
   if (typeof store.recordGenerationEvent !== "function" || !asset?.id) return null;
+  if (NON_GENERATIVE_PROVIDERS.has(String(input.provider || ""))) return null;
   return store.recordGenerationEvent({
     project_id: input.projectId,
     output_asset_id: asset.id,

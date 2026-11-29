@@ -44,10 +44,11 @@ export const EXPECTED_PRELOAD_API_KEYS = Object.freeze([
   "startNativeDrag",
   "writeClipboardFiles",
   "writeClipboardImage",
+  "writeClipboardRemoteImage", // 11-28：Pinterest Pin 图（只认 i.pinimg.com）进剪贴板，不落盘
   "writeClipboardText",
 ]);
 
 // desktop/preload.cjs 里 ipcRenderer.invoke 的个数，以代码为准（新增批准通道时
 // 这里同步 +1，三份引用方共用）。任务 458：AI 设置页五个通道，27 → 32。
 // 任务 463：学习后台六个通道，32 → 38。
-export const EXPECTED_PRELOAD_INVOKE_COUNT = 38;
+export const EXPECTED_PRELOAD_INVOKE_COUNT = 39;

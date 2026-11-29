@@ -771,13 +771,12 @@ export async function decideWebCapturePairRequest(id: string, allow: boolean): P
 }
 
 // Task 385 — live deletion requests: a viewer-shown asset that an AI assistant
-// (MCP) or the Jimeng delete sync wants to move to Trash. The server's list is
+// (MCP) wants to move to Trash. The server's list is
 // authoritative; SSE `live-deletion-requests` only signals a refetch.
 export type MosaLiveDeletionRequest = {
   id: string
   projectId: string
   assetId: string
-  requesterKind: "mcp" | "jimeng"
   requesterName: string
   expiresAt: number
 }
@@ -796,7 +795,6 @@ export async function fetchLiveDeletionRequests(signal?: AbortSignal): Promise<{
         id: String(row.id || ""),
         projectId: String(row.projectId || "default"),
         assetId: String(row.assetId || ""),
-        requesterKind: requester.kind === "jimeng" ? "jimeng" as const : "mcp" as const,
         requesterName: String(requester.name || ""),
         expiresAt: Number(row.expiresAt || 0),
       }
@@ -830,25 +828,6 @@ export async function reportViewerPresence(projectId: string, assetId: string | 
     body: { projectId, assetId },
     countMutation: false,
   })
-}
-
-export type MosaProviderDeletionSettings = {
-  jimengDeleteSyncEnabled: boolean
-}
-
-/** GET /api/web-capture/provider-deletion-settings — the "move provider-site
- * deletions to the Trash" switch that the server's deletion-sync ingest route
- * reads (default on when the library has no saved value). */
-export async function fetchProviderDeletionSettings(signal?: AbortSignal): Promise<MosaProviderDeletionSettings> {
-  const data = await requestJson<JsonValue>("/api/web-capture/provider-deletion-settings", { signal })
-  return { jimengDeleteSyncEnabled: data?.jimengDeleteSyncEnabled !== false }
-}
-
-export async function updateProviderDeletionSettings(
-  patch: Partial<MosaProviderDeletionSettings>,
-): Promise<MosaProviderDeletionSettings> {
-  const data = await requestJson<JsonValue>("/api/web-capture/provider-deletion-settings", { method: "POST", body: patch })
-  return { jimengDeleteSyncEnabled: data?.jimengDeleteSyncEnabled !== false }
 }
 
 function buildAssetParams(q: AssetQuery, options: { limit: number; cursor?: string; includeTotal?: boolean }) {

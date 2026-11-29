@@ -31,7 +31,11 @@ async function installed(f) {
   const marker = JSON.parse(await readFile(join(f.target, "gravityport-managed.json"), "utf8"));
   assert.deepEqual(marker, { schema: 1, installId: "uuid-123", version: "0.15.46", installedAt: "2026-11-02T00:00:00.000Z" });
   assert.equal(await readFile(join(f.target, "background.js"), "utf8"), "new background");
-  assert.deepEqual(await readManagedExtension(f.target), { version: "0.15.46", installId: "uuid-123", path: f.target });
+  // installedAt identifies this copy of the files: a development build can
+  // rewrite them without a new version (11-29).
+  assert.deepEqual(await readManagedExtension(f.target), {
+    version: "0.15.46", installId: "uuid-123", installedAt: "2026-11-02T00:00:00.000Z", path: f.target,
+  });
 }
 
 test("fresh install creates a pinned-key managed folder", async (t) => {

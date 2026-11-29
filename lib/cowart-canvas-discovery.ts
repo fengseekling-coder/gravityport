@@ -1,7 +1,8 @@
-import { createReadStream, watch, type FSWatcher } from "node:fs";
+import { createReadStream } from "node:fs";
 import { createInterface } from "node:readline";
 import { lstat, readdir, realpath, stat } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { createDirectoryWatch, type WatchImpl } from "./directory-watch.js";
 import { resolveSourceLocations } from "./source-locations.js";
 
 const DEFAULT_LOOKBACK_DAYS = 14;
@@ -13,7 +14,7 @@ interface Discovery { start(): Promise<DiscoveryStatus>; stop(): void; reconcile
 export function createCowartCanvasDiscovery(options: {
   onDiscover?: (input: { projectDir: string; discoveredBy: string; discoveredAt: string }) => Promise<unknown>;
   sessionsDir?: string; managerDir?: string; dedicatedCanvasDir?: string;
-  knownProjectDirs?: () => string[]; debounceMs?: number; pollIntervalMs?: number; lookbackDays?: number;
+  knownProjectDirs?: () => string[]; debounceMs?: number; pollIntervalMs?: number; lookbackDays?: number; watchImpl?: WatchImpl;
 } = {}): Discovery {
   if (typeof options.onDiscover !== "function") throw new Error("Cowart canvas discovery requires an onDiscover callback.");
   const { codexSessionsDir: sessionsDir } = resolveSourceLocations({
@@ -27,8 +28,11 @@ export function createCowartCanvasDiscovery(options: {
   const lookbackDays = options.lookbackDays != null && Number.isFinite(options.lookbackDays) ? Math.max(1, options.lookbackDays) : DEFAULT_LOOKBACK_DAYS;
   const cache = new Map<string, { mtimeMs: number; size: number; projectDirs: string[] }>();
   const dirtySessionPaths = new Set<string>();
-  let watcher: FSWatcher | null = null; let poller: ReturnType<typeof setInterval> | null = null; let timer: ReturnType<typeof setTimeout> | null = null;
-  let reconciling = false; let reconcileAgain = false; let initialScan = true;
+  // Task 473: the Codex sessions root may be missing when discovery starts
+  // or removed later; the watcher follows it from scan to scan.
+  const sessionWatch = createDirectoryWatch(sessionsDir, (_event, fileName) => { const changedPath = fileName == null ? "" : String(fileName); scheduleReconcile(changedPath.endsWith(".jsonl") ? changedPath : undefined); }, { watchImpl: options.watchImpl });
+  let poller: ReturnType<typeof setInterval> | null = null; let timer: ReturnType<typeof setTimeout> | null = null;
+  let running = false; let reconciling = false; let reconcileAgain = false; let initialScan = true;
   const state: Omit<DiscoveryStatus, "watching" | "polling"> = { sessionsDir, enabled: false, lastScanAt: null, lastDiscoveredAt: null, lastDiscoveredCount: 0, totalDiscovered: 0, candidateCount: 0, lastError: null, lastErrorCode: null };
 
   async function reconcile(): Promise<DiscoveryResult> {
@@ -50,7 +54,7 @@ export function createCowartCanvasDiscovery(options: {
       state.lastError = discoveryError?.message || null;
       state.lastErrorCode = discoveryError?.code || null;
       return { discovered, candidates, queued: false };
-    } catch (error) { state.lastScanAt = new Date().toISOString(); state.lastError = error instanceof Error ? error.message : String(error); state.lastErrorCode = lastErrorCodeOf(error); throw error; } finally { reconciling = false; if (reconcileAgain) { reconcileAgain = false; scheduleReconcile(); } }
+    } catch (error) { state.lastScanAt = new Date().toISOString(); state.lastError = error instanceof Error ? error.message : String(error); state.lastErrorCode = lastErrorCodeOf(error); throw error; } finally { reconciling = false; if (running) sessionWatch.ensure(); if (reconcileAgain) { reconcileAgain = false; scheduleReconcile(); } }
   }
 
   function scheduleReconcile(sessionPath?: string): void {
@@ -59,12 +63,16 @@ export function createCowartCanvasDiscovery(options: {
   }
 
   async function start(): Promise<DiscoveryStatus> {
-    await reconcile();
-    try { watcher = watch(sessionsDir, { recursive: true }, (_event, fileName) => { const changedPath = fileName == null ? "" : String(fileName); scheduleReconcile(changedPath.endsWith(".jsonl") ? changedPath : undefined); }); watcher.on("error", () => { watcher?.close(); watcher = null; }); } catch { watcher = null; }
+    if (running) return status();
+    running = true;
+    try { await reconcile(); } catch (error) { running = false; sessionWatch.close(); throw error; }
+    // stop() during the first scan wins: nothing is armed afterwards.
+    if (!running) return status();
+    sessionWatch.ensure();
     poller = setInterval(() => reconcile().catch(() => {}), pollIntervalMs); state.enabled = true; return status();
   }
-  function stop(): void { if (timer) clearTimeout(timer); timer = null; if (poller) clearInterval(poller); poller = null; watcher?.close(); watcher = null; state.enabled = false; }
-  function status(): DiscoveryStatus { return { ...state, watching: Boolean(watcher), polling: Boolean(poller) }; }
+  function stop(): void { running = false; if (timer) clearTimeout(timer); timer = null; if (poller) clearInterval(poller); poller = null; sessionWatch.close(); state.enabled = false; }
+  function status(): DiscoveryStatus { return { ...state, watching: sessionWatch.watching, polling: Boolean(poller) }; }
   return { start, stop, reconcile, scheduleReconcile, status };
 }
 

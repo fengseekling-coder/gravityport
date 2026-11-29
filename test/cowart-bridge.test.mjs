@@ -461,3 +461,32 @@ test("keeps the Cowart bridge enabled when the first scan fails", async (t) => {
   assert.equal(after.lastError, null);
   assert.equal(after.polling, true);
 });
+
+// Task 473: the bridge creates its canvas directory on start, but the
+// directory can be removed while it runs. A watcher on a removed directory
+// watches nothing and would not see it come back.
+test("Cowart bridge drops its watcher when the canvas directory is removed and arms a new one when it returns", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "mosa-cowart-watch-"));
+  deferTestPathRemoval(root, { recursive: true, force: true });
+  const projectRoot = join(root, "project");
+  const store = createAssetStore({ projectRoot, managerDir: join(projectRoot, "mosa") });
+  const canvasDir = join(root, "cowart-data", "mosa");
+  const bridge = createCowartAssetBridge({ store, canvasDir, debounceMs: 10, pollIntervalMs: 60_000 });
+  t.after(async () => { await bridge.stop(); await rm(root, { recursive: true, force: true }); });
+
+  const started = await bridge.start();
+  assert.equal(started.watching, true, "start creates the canvas directory and watches it");
+
+  await rm(canvasDir, { recursive: true, force: true });
+  await bridge.reconcile();
+  const removed = bridge.status();
+  assert.equal(removed.watching, false, "a removed directory is not being watched");
+  assert.equal(removed.polling, true);
+
+  await mkdir(canvasDir, { recursive: true });
+  await bridge.reconcile();
+  assert.equal(bridge.status().watching, true);
+
+  await bridge.stop();
+  assert.equal(bridge.status().watching, false);
+});

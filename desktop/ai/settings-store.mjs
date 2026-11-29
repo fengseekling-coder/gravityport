@@ -31,7 +31,24 @@ export function emptyAiSettings() {
     },
     customServices: [],
     lastTests: {},
+    // 11-28：用户在模型下拉里点 × 隐藏的模型，按服务分开记。
+    hiddenModels: {},
   };
+}
+
+const MAX_HIDDEN_MODELS = 1000;
+const MAX_MODEL_ID_LENGTH = 200;
+
+function normalizeHiddenList(value) {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set();
+  for (const id of value) {
+    const text = typeof id === "string" ? id.trim() : "";
+    if (!text || text.length > MAX_MODEL_ID_LENGTH || seen.has(text)) continue;
+    seen.add(text);
+    if (seen.size >= MAX_HIDDEN_MODELS) break;
+  }
+  return [...seen];
 }
 
 /**
@@ -171,6 +188,9 @@ export function createAiSettingsStore({ dir }) {
         ? stored.customServices.filter((entry) => entry && typeof entry === "object" && CUSTOM_SERVICE_ID_RE.test(entry.id))
         : [],
       lastTests: stored?.lastTests && typeof stored.lastTests === "object" ? stored.lastTests : {},
+      hiddenModels: Object.fromEntries(Object.entries(stored?.hiddenModels && typeof stored.hiddenModels === "object" ? stored.hiddenModels : {})
+        .map(([serviceId, list]) => [serviceId, normalizeHiddenList(list)])
+        .filter(([, list]) => list.length > 0)),
     };
     return merged;
   }
@@ -233,6 +253,9 @@ export function createAiSettingsStore({ dir }) {
         code: String(result.code || ""),
         at: new Date().toISOString(),
         models: Array.isArray(result.models) ? result.models.map((id) => String(id)) : [],
+        ...(result.createdAt && typeof result.createdAt === "object" && Object.keys(result.createdAt).length
+          ? { createdAt: Object.fromEntries(Object.entries(result.createdAt).slice(0, 2000).map(([id, at]) => [String(id), String(at)])) }
+          : {}),
         ...(result.display && typeof result.display === "object" ? { display: result.display } : {}),
       };
       await writeSettings(settings);
@@ -247,7 +270,7 @@ export function createAiSettingsStore({ dir }) {
      * 同一个 id 改了地址或格式：服务留着，但旧密钥是填给旧地址的，不能跟着
      * 发到新地址——id 进 rekeyedCustomIds，调用方删掉它的密钥，用户重新填。
      */
-    async applyUpdate({ slots, customServices } = {}) {
+    async applyUpdate({ slots, customServices, hiddenModels } = {}) {
       const settings = await this.read();
       const previousCustomIds = settings.customServices.map((entry) => entry.id);
       const previousById = new Map(settings.customServices.map((entry) => [entry.id, entry]));
@@ -274,6 +297,7 @@ export function createAiSettingsStore({ dir }) {
         .map((entry) => entry.id);
       // 删掉的、改了地址的：旧的测试结果都作废。
       for (const id of [...removedCustomIds, ...rekeyedCustomIds]) delete settings.lastTests[id];
+      for (const id of removedCustomIds) delete settings.hiddenModels[id];
 
       // 删掉的自定义服务：用到它的槽位退回「未选择」。
       for (const role of ["analysis", "brain", "image"]) {
@@ -285,6 +309,15 @@ export function createAiSettingsStore({ dir }) {
       }
 
       const knownServices = await knownServiceMap(settings.customServices);
+      // 隐藏名单：只收认识的服务，每个服务整张替换。
+      if (hiddenModels && typeof hiddenModels === "object" && !Array.isArray(hiddenModels)) {
+        for (const [serviceId, list] of Object.entries(hiddenModels)) {
+          if (!knownServices.has(serviceId)) continue;
+          const normalized = normalizeHiddenList(list);
+          if (normalized.length) settings.hiddenModels[serviceId] = normalized;
+          else delete settings.hiddenModels[serviceId];
+        }
+      }
       if (slots && typeof slots === "object") {
         settings.slots.analysis = normalizeSlotUpdate("analysis", slots.analysis, settings.slots.analysis, knownServices, settings.lastTests);
         settings.slots.brain = normalizeSlotUpdate("brain", slots.brain, settings.slots.brain, knownServices, settings.lastTests);

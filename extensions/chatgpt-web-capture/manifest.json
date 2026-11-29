@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "GravityPort Web Capture",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAofKTi8b+4rBSTVqJFccjuwj7wljVkVriU4N05gYSDuHviShLUFQxMjYMGRUQFHi81Y3hx2hVCgB5Fuz3hxKiZvSsEnSOax7pp4raSu3st7r/SFXy7+T0Hwvrv47oDnbPDeYFoSrgRRHGSLaX0hid/EhALBunFpQJmjdKrA+OL9n6RQBe8Lp7hrkZhReMV8h569JEOnHNw63BGr9y8OgSjdtb680bpDg9Acz3yM5A9CeeIFhYPNVHL1uCGTyRUK/zAbaOeRFVJkyFu1tTnA901Ik0TzbPkPmSKdVW/BdvwrYZsieYJZbdaA9KGtUwfMCm8jC/t8y8+w1Zx4bmuPKplQIDAQAB",
-  "version": "0.15.52",
+  "version": "0.15.53",
   "description": "Saves AI-generated images and videos, with their prompts, to the local GravityPort library.",
   "permissions": ["storage", "contextMenus", "alarms", "unlimitedStorage"],
   "host_permissions": [
@@ -29,6 +29,7 @@
     "https://www.lovart.ai/*",
     "https://a.lovart.ai/*",
     "https://assets-persist.lovart.ai/*",
+    "https://i.pinimg.com/*",
     "http://127.0.0.1/*",
     "http://localhost/*"
   ],
@@ -97,6 +98,33 @@
     {
       "matches": ["https://www.lovart.ai/*"],
       "js": ["provider-policy.js", "provider-lovart.js"],
+      "run_at": "document_idle",
+      "all_frames": false
+    },
+    {
+      "matches": [
+        "https://*.pinterest.com/*",
+        "https://*.pinterest.co.uk/*",
+        "https://*.pinterest.ca/*",
+        "https://*.pinterest.com.au/*",
+        "https://*.pinterest.de/*",
+        "https://*.pinterest.fr/*",
+        "https://*.pinterest.jp/*",
+        "https://*.pinterest.es/*",
+        "https://*.pinterest.it/*",
+        "https://*.pinterest.ch/*",
+        "https://*.pinterest.at/*",
+        "https://*.pinterest.nz/*",
+        "https://*.pinterest.ie/*",
+        "https://*.pinterest.com.mx/*",
+        "https://*.pinterest.pt/*",
+        "https://*.pinterest.se/*",
+        "https://*.pinterest.dk/*",
+        "https://*.pinterest.cl/*",
+        "https://*.pinterest.ph/*",
+        "https://*.pinterest.co.kr/*"
+      ],
+      "js": ["provider-policy.js", "provider-pinterest.js"],
       "run_at": "document_idle",
       "all_frames": false
     }

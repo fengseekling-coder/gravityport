@@ -15,7 +15,11 @@ import {
   GUIDE_OUTPUT_JSON_SCHEMA,
 } from "../../lib/ai/learning-schema.mjs";
 import { fallbackTokenCostUsd, tokenCostUsd } from "../../lib/ai/learning-cost.mjs";
-import { AI_EFFORT_LEVELS, AI_LEARNING_DEFAULT_EFFORT, aiFallbackBillingModel } from "../../lib/ai/model-catalog.mjs";
+import { AI_EFFORT_LEVELS, AI_LEARNING_DEFAULT_EFFORT, aiFallbackBillingModel, aiIsSlowModel } from "../../lib/ai/model-catalog.mjs";
+import { retryAfterMsFromHeaders } from "./provider-http.mjs";
+
+// 重试头的解析三家共用（provider-http.mjs）；这里照旧导出，调用方和测试不用改。
+export { retryAfterMsFromHeaders };
 
 const VALID_EFFORTS = new Set(AI_EFFORT_LEVELS);
 const SUMMARY_HIGH_EFFORTS = new Set(["high", "xhigh", "max"]);
@@ -41,33 +45,6 @@ export function createClaudeClient({ apiKey, baseURL, outboundFetch }) {
     maxRetries: 0,
     fetch: (url, init) => outboundFetch(url, { ...init, redirect: "error", credentials: "omit" }),
   });
-}
-
-/**
- * 解析响应头里的 retry-after-ms / retry-after（与 SDK client.mjs 887–904 行一致）。
- * 先看 retry-after-ms（浮点毫秒），没有/无效/为 0 再看 retry-after（浮点秒数或 HTTP 日期）。
- * 结果为有限正数时返回毫秒数，否则返回 null；不设上限（上限由 runner 决定）。
- */
-export function retryAfterMsFromHeaders(headers, nowMs = Date.now()) {
-  if (!headers || typeof headers.get !== "function") return null;
-  let timeoutMs;
-  const retryAfterMsHeader = headers.get("retry-after-ms");
-  if (retryAfterMsHeader) {
-    const parsedMs = parseFloat(retryAfterMsHeader);
-    if (Number.isFinite(parsedMs) && parsedMs > 0) timeoutMs = parsedMs;
-  }
-  if (timeoutMs === undefined) {
-    const retryAfterHeader = headers.get("retry-after");
-    if (retryAfterHeader) {
-      const parsedSeconds = parseFloat(retryAfterHeader);
-      if (!Number.isNaN(parsedSeconds)) {
-        timeoutMs = parsedSeconds * 1000;
-      } else {
-        timeoutMs = Date.parse(retryAfterHeader) - nowMs;
-      }
-    }
-  }
-  return Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : null;
 }
 
 /** 错误按类判断（只用 instanceof 和 status），永不按错误文字判断。 */
@@ -212,7 +189,10 @@ async function createStructuredMessage({ send, createParams, retryMaxTokens }) {
  */
 export async function analyzeImage(client, { model, image, metadata, signal, systemPrompt, effort }) {
   const resolvedEffort = resolveEffort(effort, AI_LEARNING_DEFAULT_EFFORT.analysis);
-  const limits = ANALYZE_LIMITS_BY_EFFORT[resolvedEffort];
+  // 11-28：慢模型（Fable）和单价表里没有的模型不知道要想多久，低/中档也走流式、10 分钟超时。
+  const limits = aiIsSlowModel(model)
+    ? { ...ANALYZE_LIMITS_BY_EFFORT[resolvedEffort], timeoutMs: 600_000, stream: true }
+    : ANALYZE_LIMITS_BY_EFFORT[resolvedEffort];
   const params = {
     model,
     max_tokens: limits.maxTokens,

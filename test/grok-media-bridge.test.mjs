@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { createReadStream } from "node:fs";
+import { EventEmitter } from "node:events";
+import { createReadStream, existsSync, watch } from "node:fs";
 import { appendFile, chmod, mkdir, mkdtemp, readFile, realpath, symlink, utimes, writeFile } from "node:fs/promises";
 import { removeTestPath as rm, deferTestPathRemoval } from "./test-cleanup.mjs";
 import { tmpdir } from "node:os";
@@ -1262,6 +1263,47 @@ test("reports sourceFound:false for a missing sessions root without any error", 
   assert.equal(after.lastError, null);
   assert.equal(after.sourceFound, true);
   assert.equal(after.totalImported, 1);
+});
+
+// Task 473: on Linux, the recursive fs.watch of some Node 24 releases (24.16.0
+// among them) does not throw for a missing root — it returns a watcher that
+// watches nothing. watchImpl reproduces that platform behavior everywhere.
+test("Grok bridge does not report a watcher for a missing sessions root and follows the root as it comes and goes", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "mosa-grok-inert-watch-"));
+  deferTestPathRemoval(root, { recursive: true, force: true });
+  const sessionsDir = join(root, "grok-sessions");
+  const store = createAssetStore({ projectRoot: join(root, "project"), managerDir: join(root, "manager") });
+  const watchedRoots = [];
+  const inertForMissingRoot = (watchRoot, options, listener) => {
+    watchedRoots.push(watchRoot);
+    if (existsSync(watchRoot)) return watch(watchRoot, options, listener);
+    return Object.assign(new EventEmitter(), { close() {} });
+  };
+  const bridge = createGrokMediaBridge({ store, sessionsDir, stableWindowMs: 0, debounceMs: 10, pollIntervalMs: 60_000, watchImpl: inertForMissingRoot });
+  t.after(async () => { await bridge.stop(); await rm(root, { recursive: true, force: true }); });
+
+  const started = await bridge.start();
+  assert.equal(started.sourceFound, false);
+  assert.equal(started.watching, false, "no directory, so nothing is being watched");
+  assert.deepEqual(watchedRoots, [], "watch() is never asked to watch a root that does not exist");
+
+  // Grok creates its folders on first use: the next scan imports and arms a real watcher.
+  const mediaDir = join(sessionsDir, WORKSPACE, SESSION_ID, "images");
+  await mkdir(mediaDir, { recursive: true });
+  await writeFile(join(mediaDir, "1.png"), pngFixture(640, 360));
+  await bridge.reconcile();
+  assert.equal(bridge.status().sourceFound, true);
+  assert.equal(bridge.status().watching, true);
+  assert.deepEqual(watchedRoots, [resolve(sessionsDir)]);
+
+  // Grok's data is removed while the bridge runs: no longer watched.
+  await rm(sessionsDir, { recursive: true, force: true });
+  await bridge.reconcile();
+  const removed = bridge.status();
+  assert.equal(removed.sourceFound, false);
+  assert.equal(removed.lastError, null);
+  assert.equal(removed.watching, false, "a removed root is not being watched");
+  assert.equal(removed.polling, true);
 });
 
 async function waitFor(condition, timeoutMs = 4000) {

@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
-import { chmod, mkdir, mkdtemp, realpath, writeFile } from "node:fs/promises";
+import { EventEmitter } from "node:events";
+import { existsSync, watch } from "node:fs";
+import { chmod, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { deferTestPathRemoval } from "./test-cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { discoverCowartProjectsFromCodexSessions } from "../lib/cowart-canvas-discovery.js";
+import { createCowartCanvasDiscovery, discoverCowartProjectsFromCodexSessions } from "../lib/cowart-canvas-discovery.js";
 
 test("discovers only projects with a real Cowart launch call and canvas marker", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "mosa-cowart-discovery-"));
@@ -349,3 +351,57 @@ async function writeSession(sessionPath, cwd, call) {
     { type: "response_item", payload: call },
   ].map((entry) => JSON.stringify(entry)).join("\n") + "\n", "utf8");
 }
+
+// Task 473: on Linux, the recursive fs.watch of some Node 24 releases does not
+// throw for a missing root — it returns a watcher that watches nothing.
+// Discovery used to watch the Codex sessions root once at start and never
+// again, so a root that appeared later was only ever polled.
+test("discovery does not report a watcher for a missing sessions root and follows the root as it comes and goes", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "mosa-cowart-discovery-watch-"));
+  deferTestPathRemoval(root, { recursive: true, force: true });
+  const sessionsDir = join(root, "sessions");
+  const watchedRoots = [];
+  const inertForMissingRoot = (watchRoot, options, listener) => {
+    watchedRoots.push(watchRoot);
+    if (existsSync(watchRoot)) return watch(watchRoot, options, listener);
+    return Object.assign(new EventEmitter(), { close() {} });
+  };
+  const discovery = createCowartCanvasDiscovery({ sessionsDir, onDiscover: async () => ({}), debounceMs: 10, pollIntervalMs: 60_000, watchImpl: inertForMissingRoot });
+  t.after(() => discovery.stop());
+
+  const started = await discovery.start();
+  assert.equal(started.enabled, true);
+  assert.equal(started.polling, true);
+  assert.equal(started.watching, false, "no directory, so nothing is being watched");
+  assert.deepEqual(watchedRoots, []);
+
+  await mkdir(sessionsDir, { recursive: true });
+  await discovery.reconcile();
+  assert.equal(discovery.status().watching, true);
+  assert.equal(watchedRoots.length, 1);
+
+  await rm(sessionsDir, { recursive: true, force: true });
+  await discovery.reconcile();
+  assert.equal(discovery.status().watching, false, "a removed root is not being watched");
+
+  discovery.stop();
+  await mkdir(sessionsDir, { recursive: true });
+  await discovery.reconcile();
+  assert.equal(discovery.status().watching, false, "a stopped discovery does not re-arm on a direct scan");
+});
+
+test("stopping discovery during its first scan leaves nothing armed", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "mosa-cowart-discovery-stop-"));
+  deferTestPathRemoval(root, { recursive: true, force: true });
+  const sessionsDir = join(root, "sessions");
+  await mkdir(sessionsDir, { recursive: true });
+  const discovery = createCowartCanvasDiscovery({ sessionsDir, onDiscover: async () => ({}), debounceMs: 10, pollIntervalMs: 60_000 });
+  t.after(() => discovery.stop());
+
+  const starting = discovery.start();
+  discovery.stop();
+  const status = await starting;
+  assert.equal(status.enabled, false);
+  assert.equal(status.polling, false, "no poller after stop()");
+  assert.equal(status.watching, false, "no watcher after stop()");
+});

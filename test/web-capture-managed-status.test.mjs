@@ -98,3 +98,39 @@ test("GET includes managedExtension availability and metadata", async () => {
     installId: managed.installId, extensionManaged: true,
   });
 });
+
+// 11-29: a development build rewrites the managed files without a new
+// version. The extension reports the installedAt it was loaded from; a
+// different installedAt on disk means Chrome still runs the previous files.
+const rewritten = { ...managed, installedAt: "2026-11-29T17:00:00.000Z" };
+const sameVersion = { ...input, extensionVersion: "0.15.46" };
+
+test("same version with a newer install on disk gets a reload naming that install", async () => {
+  const result = await requestRoute({
+    body: { ...sameVersion, managedInstall: { installId: "abc", loadedInstalledAt: "2026-11-28T17:03:00.000Z" } },
+    installed: rewritten,
+  });
+  assert.equal(result.status, 200);
+  assert.deepEqual(result.data.extensionReload, { version: "0.15.46", installId: "abc", installedAt: rewritten.installedAt });
+});
+
+for (const [name, managedInstall, installed] of [
+  ["the loaded install is the one on disk", { installId: "abc", loadedInstalledAt: rewritten.installedAt }, rewritten],
+  ["an extension that does not report its loaded install", { installId: "abc" }, rewritten],
+  ["a different install ID", { installId: "xyz", loadedInstalledAt: "2026-11-28T17:03:00.000Z" }, rewritten],
+  ["a disk marker without installedAt", { installId: "abc", loadedInstalledAt: "2026-11-28T17:03:00.000Z" }, managed],
+]) {
+  test(`no same-version reload for ${name}`, async () => {
+    const result = await requestRoute({ body: { ...sameVersion, managedInstall }, installed });
+    assert.equal(result.status, 200);
+    assert.equal(Object.hasOwn(result.data, "extensionReload"), false);
+  });
+}
+
+test("a newer version still reloads without naming an install", async () => {
+  const result = await requestRoute({
+    body: { ...input, managedInstall: { installId: "abc", loadedInstalledAt: "2026-11-28T17:03:00.000Z" } },
+    installed: rewritten,
+  });
+  assert.deepEqual(result.data.extensionReload, { version: "0.15.46", installId: "abc" });
+});

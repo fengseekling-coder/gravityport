@@ -36,8 +36,11 @@ export function LearningStartDialog({
   const serviceLabel = quote.service?.label || quote.service?.id || "Claude"
   const analysisModel = quote.models?.analysis?.label || quote.models?.analysis?.id || ""
   const summaryModel = quote.models?.summary?.label || quote.models?.summary?.id || ""
-  const analysisEffort = tr(effortLabelKey(quote.models?.analysis?.effort || "low"))
-  const summaryEffort = tr(effortLabelKey(quote.models?.summary?.effort || "medium"))
+  // 「模型（档位）」：没有档位可选的模型（用它自己的默认）只写模型名。
+  const withEffort = (model: string, effort: string | undefined) =>
+    effort ? fillNamed("{model}（{effort}）", { model, effort: tr(effortLabelKey(effort)) }) : model
+  const analysisLine = withEffort(analysisModel, quote.models?.analysis?.effort)
+  const summaryLine = withEffort(summaryModel, quote.models?.summary?.effort)
   const longEdge = Number(quote.privacy?.longEdge ?? 960)
 
   const title = kind === "summary-only"
@@ -60,18 +63,15 @@ export function LearningStartDialog({
   })
 
   const privacyLine = newCount > 0
-    ? fillNamed("每张图的缩小版（长边 {longEdge} 像素）、提示词和来源平台会发给 {service}：{analysisModel}（{analysisEffort}）逐张分析，{summaryModel}（{summaryEffort}）整理手册。", {
+    ? fillNamed("每张图的缩小版（长边 {longEdge} 像素）、提示词和来源平台会发给 {service}：{analysis} 逐张分析，{summary} 整理手册。", {
         longEdge,
         service: serviceLabel,
-        analysisModel,
-        analysisEffort,
-        summaryModel,
-        summaryEffort,
+        analysis: analysisLine,
+        summary: summaryLine,
       })
-    : fillNamed("已分析的文字笔记会发给 {service}：{summaryModel}（{summaryEffort}）整理手册，不发送图片。", {
+    : fillNamed("已分析的文字笔记会发给 {service}：{summary} 整理手册，不发送图片。", {
         service: serviceLabel,
-        summaryModel,
-        summaryEffort,
+        summary: summaryLine,
       })
 
   const confirmLabel = kind === "summary-only"

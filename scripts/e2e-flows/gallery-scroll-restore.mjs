@@ -366,21 +366,62 @@ function pageSource({ coverId, groupName }) {
     await waitFor(() => selectedId() === '${coverId}', 'stack cover selected');
     const s1before = measure();
     if (!s1before.loaded || s1before.loaded < ${PLAIN_TOTAL}) throw new Error('root window not fully loaded before stack: ' + s1before.loaded);
+    const revisionNow = async () => (await (await fetch('/api/library-revision?project=default', { credentials: 'same-origin', cache: 'no-store' })).json()).revision;
+    const revisionBeforeStack = await revisionNow();
+    // Entering the stack: the members its first screen shows are fetched and
+    // decoded before the list swap, never left to the lazy cards, which only
+    // start loading after the first frame and paint their black background
+    // until then. Resource timing start times give the order whatever the
+    // machine's speed; thumbnails the root view already shows come from the
+    // memory cache and log no new entry.
+    const warmBeforeEnter = new Set([...grid().querySelectorAll('.asset-card img')]
+      .filter((img) => img.complete && img.naturalWidth > 0).map((img) => img.currentSrc));
+    performance.clearResourceTimings();
+    let stackSwapAt = 0;
+    const swapObserver = new MutationObserver(() => {
+      if (!stackSwapAt && loaded() === ${STACK_MEMBERS}) stackSwapAt = performance.now();
+    });
+    swapObserver.observe(grid(), { attributes: true, attributeFilter: ['data-loaded-assets'] });
     coverEl.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
     await waitFor(() => loaded() === ${STACK_MEMBERS} && document.querySelector('.viewer-title'), 'stack view opens');
     await settle('stack view');
+    swapObserver.disconnect();
+    const memberSources = [...grid().querySelectorAll('.asset-card img')].map((img) => img.currentSrc).filter(Boolean);
+    const fetchStarts = new Map(performance.getEntriesByType('resource').map((entry) => [entry.name, entry.startTime]));
+    const coldAtSwap = memberSources.filter((src) => !warmBeforeEnter.has(src)
+      && !(fetchStarts.has(src) && fetchStarts.get(src) < stackSwapAt));
+    // A hidden window skips the warm-up (it shows no flash).
+    if (document.visibilityState === 'visible') {
+      if (!stackSwapAt) throw new Error('stack list swap was not observed');
+      if (memberSources.length !== ${STACK_MEMBERS}) throw new Error('stack view shows ' + memberSources.length + ' member thumbnails, want ${STACK_MEMBERS}');
+      if (coldAtSwap.length) throw new Error('entering the stack swapped in ' + coldAtSwap.length + ' member thumbnail(s) not requested before the swap: ' + coldAtSwap.join(', '));
+    }
+    result.stackEnter = { members: memberSources.length, coldAtSwap: coldAtSwap.length, visibility: document.visibilityState };
     const stackTop = Math.round(grid().scrollTop);
     if (stackTop !== 0) throw new Error('stack view did not start at the top: ' + stackTop);
+    // View return cache: coming back to an unchanged library re-fetches no
+    // gallery page (the 341-card window used to come back as 4 serial pages).
+    const pageRequests = [];
+    const fetchBeforeBack = window.fetch;
+    window.fetch = (...args) => {
+      const url = String(args[0] instanceof Request ? args[0].url : args[0]);
+      if (/\\/api\\/assets\\?/.test(url)) pageRequests.push(url);
+      return fetchBeforeBack(...args);
+    };
     document.querySelectorAll('.toolbar-left button')[0].click();
     const backStarted = performance.now();
     await waitFor(() => grid() && !document.querySelector('.viewer-title'), 'back lands in the root gallery');
     await settle('after stack back');
+    window.fetch = fetchBeforeBack;
     const backMs = Math.round(performance.now() - backStarted);
+    const revisionAfterBack = await revisionNow();
+    const libraryUnchanged = revisionAfterBack === revisionBeforeStack;
+    if (libraryUnchanged && pageRequests.length) throw new Error('stack back re-fetched ' + pageRequests.length + ' gallery page(s) for an unchanged library');
     const s1after = measure();
     if (s1after.loaded < s1before.loaded) throw new Error('stack back lost loaded cards: ' + s1after.loaded + ' < ' + s1before.loaded);
     assertSamePosition(s1before, s1after, 'stack back');
     if (selectedId() !== '${coverId}') throw new Error('stack back did not restore the focused cover: ' + selectedId());
-    result.stackBack = { before: s1before, after: s1after, stackTop, selected: selectedId(), backMs, failed: false };
+    result.stackBack = { before: s1before, after: s1after, stackTop, selected: selectedId(), backMs, pageRequests: pageRequests.length, libraryUnchanged, failed: false };
 
     // ── step 4: again, leaving through the blank-menu 返回素材库 ──
     const cover2 = realCard('${coverId}');

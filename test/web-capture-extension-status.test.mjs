@@ -151,7 +151,8 @@ before(async () => {
   assert.equal(typeof card.WebCaptureStatusCardView, "function");
   assert.equal(typeof card.isExtensionRecentlyActive, "function");
   assert.equal(typeof card.compareExtensionVersions, "function");
-  assert.equal(card.DOWNLOAD_PAGE_URL, "https://gravityport.azhuilab.com/#download");
+  // The extension ships with the App only (2026-11-28): the card links no website download.
+  assert.equal(card.DOWNLOAD_PAGE_URL, undefined);
   // Outside the bundler there is no injected version.
   assert.equal(bundledVersionModule.bundledExtensionVersion(), "");
 });
@@ -186,10 +187,6 @@ const viewBase = {
   retried: false,
   onRefresh: noop,
   onRetry: noop,
-  deletionSyncEnabled: true,
-  deletionSyncSaving: false,
-  deletionSyncError: false,
-  onDeletionSyncChange: noop,
 };
 
 const renderCard = (overrides = {}) =>
@@ -231,13 +228,14 @@ test("loading state shows 正在加载… and neither verdict", () => {
   assert.doesNotMatch(html, /未连接/);
 });
 
-test("not connected shows the verdict, the install guidance, and the download link", () => {
+test("not connected without the App's own extension asks to reinstall GravityPort, with no website link", () => {
   const html = renderCard({ active: false });
   assert.match(html, /未连接/);
-  assert.match(html, /前往官网安装浏览器扩展/);
-  assert.match(html, /「自动收录」/);
-  assert.match(html, new RegExp(String.raw`href="${card.DOWNLOAD_PAGE_URL.replace(/[/.#]/g, "\\$&")}"`));
+  assert.match(html, /<p class="settings-card-desc">未找到 GravityPort 自带的浏览器扩展，请重新安装 GravityPort。<\/p>/);
+  assert.doesNotMatch(html, /gravityport\.azhuilab\.com|前往官网/);
   assert.doesNotMatch(html, /v0\.15\.36/);
+  const en = renderCard({ language: "en", active: false });
+  assert.match(en, /GravityPort’s built-in browser extension was not found\. Reinstall GravityPort\./);
 });
 
 test("managed folder when disconnected shows one-time loading instructions", () => {
@@ -282,14 +280,25 @@ test("connected shows the verdict and the version row", () => {
   assert.doesNotMatch(html, /有新版扩展/);
 });
 
-test("a version older than the bundled one offers the download link", () => {
+test("an older extension the App cannot replace asks to reinstall GravityPort, with no website link", () => {
   const html = renderCard({
     active: true,
     bundledVersion: "0.15.37",
     status: bridgeStatus({ lastExtensionVersion: "0.15.36" }),
   });
-  assert.match(html, /有新版扩展/);
-  assert.match(html, new RegExp(String.raw`href="${card.DOWNLOAD_PAGE_URL.replace(/[/.#]/g, "\\$&")}"`));
+  assert.match(html, /有新版扩展，请重新安装 GravityPort 后按提示重新加载扩展。/);
+  assert.doesNotMatch(html, /<a [^>]*web-capture-update|gravityport\.azhuilab\.com/);
+  // A store-installed extension updates itself through the store: no hint.
+  const store = renderCard({
+    active: true,
+    bundledVersion: "0.15.47",
+    status: bridgeStatus({
+      lastExtensionId: "bhjibabaiccjjfcdbimeeaoaikhcfncc",
+      lastExtensionVersion: "0.15.45",
+      managedExtension: { available: true, path: "/private/test/chrome", version: "0.15.47", installId: "abc", extensionManaged: false },
+    }),
+  });
+  assert.doesNotMatch(store, /有新版扩展/);
 });
 
 test("equal or newer extension versions, a missing bundled version, or a missing report never hint", () => {
@@ -388,34 +397,12 @@ test("refresh stays enabled after the promise settles (no stuck disabled state)"
   assert.doesNotMatch(idle, /disabled/);
 });
 
-test("the deletion sync switch renders loaded, unknown and failing states (task 258)", () => {
-  // Loaded: the shared settings switch, on, with the exact task copy and the keep note.
-  const enabled = renderCard({});
-  assert.match(enabled, /同步即梦中的删除/);
-  assert.match(enabled, /在即梦网站中删除的作品，对应素材将移到回收站。在 GravityPort 中收藏、评分、分组或加了标签的素材不会被移动。/);
-  assert.match(enabled, /class="settings-switch enabled"/);
-  assert.match(enabled, /role="switch"/);
-  assert.match(enabled, /aria-checked="true"/);
-  assert.doesNotMatch(enabled, /无法保存同步设置/);
-
-  // Still loading: the switch is visible but disabled and off — it decides
-  // trash moves, so it must never show a guessed state.
-  const loading = renderCard({ deletionSyncEnabled: undefined });
-  assert.match(loading, /disabled/);
-  assert.match(loading, /aria-checked="false"/);
-
-  // Saving keeps the switch disabled without changing its value.
-  const saving = renderCard({ deletionSyncSaving: true });
-  assert.match(saving, /disabled/);
-  assert.match(saving, /aria-checked="true"/);
-
-  // A failed save surfaces the error line next to the switch.
-  assert.match(renderCard({ deletionSyncError: true }), /无法保存同步设置/);
-
-  // English rendering of the new copy.
-  const english = renderCard({ language: "en" });
-  assert.match(english, /Sync Jimeng deletions/);
-  assert.match(english, /Assets deleted on the Jimeng website are moved to Trash. Assets favorited, rated, grouped, or tagged in GravityPort are not moved./);
+// Jimeng delete sync was removed (2026-11-28): the card carries no switch for it.
+test("the extension card has no Jimeng deletion sync switch", () => {
+  for (const language of ["zh", "en"]) {
+    const html = renderCard({ language });
+    assert.doesNotMatch(html, /同步即梦中的删除|Sync Jimeng deletions|在即梦网站中删除|deleted on the Jimeng website/);
+  }
 });
 
 // ---- Task 310: offline-queue storage diagnostics ----
@@ -562,22 +549,24 @@ test("the head row carries the name, the state and 刷新 only; the update link 
   assert.match(head, /浏览器扩展/);
   assert.match(head, /已连接 · v0\.15\.36/);
   assert.match(head, /刷新/);
-  assert.doesNotMatch(head, /有新版扩展/, "the update link no longer wraps inside the title row");
-  assert.match(html, /<p class="settings-card-desc"><a class="web-capture-update-link"[^>]*>有新版扩展<\/a><\/p>/);
+  assert.doesNotMatch(head, /有新版扩展/, "the update hint no longer wraps inside the title row");
+  assert.match(html, /<p class="settings-card-desc web-capture-update-note">有新版扩展，请重新安装 GravityPort 后按提示重新加载扩展。<\/p>/);
   // The card and its buttons use the shared settings-card pieces.
   assert.match(html, /<section class="settings-section settings-card web-capture-status-card"/);
   assert.match(html, /class="settings-action-btn web-capture-refresh"/);
 });
 
 test("pending, storage and error notices form one group between the head and the switch rows", () => {
-  const html = renderCard({
+  const switchRow = React.createElement("div", { className: "settings-card-sub", "data-row": "background-capture" }, "后台收录");
+  const html = renderStatic(React.createElement(card.WebCaptureStatusCardView, {
+    ...viewBase,
     active: true,
     status: bridgeStatus({
       lastExtensionVersion: "0.15.36",
       lastError: "ingest rejected",
       queue: { reportedAt: null, pending: 2, failed: 0, storageBytes: 480 * 1024 * 1024, storageLimitBytes: 512 * 1024 * 1024, urlOnly: 3, evicted: 2, items: [] },
     }),
-  });
+  }, switchRow));
   const group = /<div class="web-capture-messages">([\s\S]*?)<\/div>/.exec(html)?.[1] || "";
   for (const line of ["2 个素材等待重试", "离线空间即将用尽", "2 个素材因离线空间不足", "3 个素材仅保存了网址", "最近一次收录无法完成（ingest rejected）"]) {
     assert.ok(group.includes(line), `${line} is inside the notice group`);
@@ -588,15 +577,15 @@ test("pending, storage and error notices form one group between the head and the
   assert.doesNotMatch(renderCard({ active: true, status: bridgeStatus({ lastExtensionVersion: "0.15.36" }) }), /web-capture-messages/);
 });
 
-test("extra switch rows (后台收录) render inside the card, above the deletion sync row", () => {
+test("extra switch rows (后台收录) render inside the card, as its last part", () => {
   const row = React.createElement("div", { className: "settings-card-sub", "data-row": "background-capture" }, "后台收录");
   const html = renderStatic(React.createElement(card.WebCaptureStatusCardView, { ...viewBase }, row));
   const section = /<section[\s\S]*<\/section>/.exec(html)?.[0] || "";
   assert.ok(section.includes('data-row="background-capture"'), "the row is inside the extension card");
-  assert.ok(section.indexOf('data-row="background-capture"') < section.indexOf("同步即梦中的删除"), "it comes before the deletion sync row");
-  assert.equal(section.split('class="settings-card-sub"').length - 1, 2, "both rows are card sub-sections");
-  // Without it the card still ends with the deletion sync row alone.
-  assert.equal(renderCard({}).split('class="settings-card-sub"').length - 1, 1);
+  assert.ok(section.trimEnd().endsWith('后台收录</div></section>'), "the row closes the card");
+  assert.equal(section.split('class="settings-card-sub"').length - 1, 1, "the row is the card's only sub-section");
+  // Without it the card has no sub-section at all.
+  assert.equal(renderCard({}).split('class="settings-card-sub"').length - 1, 0);
 });
 
 // ---- 2026-11-26 copy changes ----
@@ -635,12 +624,34 @@ test("the last failed capture is a sentence with the raw reason in brackets", ()
   assert.match(en, /The latest capture couldn’t be collected \(image exceeds 64MB limit\)/);
 });
 
-test("the install notes end with one lead-in and the download link, not the same phrase twice", () => {
+test("the install notes link the website's illustrated guide and offer no download", () => {
   const managed = { available: true, path: "/private/test/chrome", version: "0.15.46", installId: "abc", extensionManaged: false };
+  const guideLine = (url, text) => new RegExp(
+    `<p class="web-capture-guide"><a href="${url.replace(/[.\/]/g, "\\$&")}" target="_blank" rel="noreferrer">${text}</a></p></div>`
+  );
+  assert.equal(card.extensionGuideUrl("zh"), "https://gravityport.azhuilab.com/guide/");
+  assert.equal(card.extensionGuideUrl("en"), "https://gravityport.azhuilab.com/en/guide/");
+
+  // First install: the guide is the last line under the three steps.
   const zh = renderCard({ status: bridgeStatus({ managedExtension: managed }) });
-  // Full-width colon, then the link directly: no space in Chinese.
-  assert.match(zh, /<small>其他安装方式：<a [^>]*>前往官网下载<\/a><\/small>/);
-  assert.doesNotMatch(zh, /也可以去官网下载/);
+  assert.match(zh, /加载已解压的扩展程序/);
+  assert.match(zh, guideLine("https://gravityport.azhuilab.com/guide/", "查看图文安装教程"));
+  assert.doesNotMatch(zh, /其他安装方式|前往官网|#download|downloads\//);
   const en = renderCard({ language: "en", status: bridgeStatus({ managedExtension: managed }) });
-  assert.match(en, /<small>Other ways to install: <a [^>]*>Download from website<\/a><\/small>/);
+  assert.match(en, guideLine("https://gravityport.azhuilab.com/en/guide/", "See the illustrated install guide"));
+  assert.doesNotMatch(en, /Other ways to install|Download from website|#download/);
+
+  // Switching from an older unpacked copy: the guide follows the keep-queued tip.
+  const migrate = renderCard({ active: true, status: bridgeStatus({
+    lastExtensionId: "hjcildpmialbefmcdpdooenlojecjpli", lastExtensionVersion: "0.15.45", managedExtension: managed,
+  }) });
+  assert.match(migrate, /旧的扩展文件夹可以删掉。<\/p><p class="web-capture-guide">/);
+  assert.equal(migrate.split("查看图文安装教程").length - 1, 1);
+
+  // Nothing to install from here: no guide line.
+  const followsApp = renderCard({ active: true, status: bridgeStatus({
+    lastExtensionVersion: "0.15.46", managedExtension: { ...managed, extensionManaged: true },
+  }) });
+  assert.doesNotMatch(followsApp, /web-capture-guide|gravityport\.azhuilab\.com/);
+  assert.doesNotMatch(renderCard({ active: false }), /web-capture-guide/);
 });

@@ -1,7 +1,7 @@
-import { watch, type FSWatcher } from "node:fs";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, readdir, stat } from "node:fs/promises";
 import { basename, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { createDirectoryWatch, type WatchImpl } from "./directory-watch.js";
 import { PIXEL_HASH_VERSION, safePixelDigest } from "./image-pixel-hash.js";
 import {
   createAssetViaGate,
@@ -23,7 +23,7 @@ interface Bridge { start(): Promise<BridgeStatus>; stop(): Promise<void>; reconc
 interface CanvasStoreRecord { typeName?: string; type?: string; id?: string; meta?: Record<string, unknown>; props?: Record<string, unknown>; [key: string]: unknown; }
 interface CanvasSnapshot { store?: Record<string, CanvasStoreRecord>; }
 
-export function createCowartAssetBridge(options: { store?: Store; canvasDir?: string; projectId?: string; cowartProjectDir?: string | null; sourceId?: string | null; debounceMs?: number; pollIntervalMs?: number; } = {}): Bridge {
+export function createCowartAssetBridge(options: { store?: Store; canvasDir?: string; projectId?: string; cowartProjectDir?: string | null; sourceId?: string | null; debounceMs?: number; pollIntervalMs?: number; watchImpl?: WatchImpl; } = {}): Bridge {
   const store = options.store as Store;
   if (!store || typeof store.createAsset !== "function" || typeof store.listAssets !== "function") throw new Error("Cowart bridge requires a GravityPort store.");
   const canvasDir = resolve(options.canvasDir || store.cowartCanvasDir);
@@ -33,7 +33,8 @@ export function createCowartAssetBridge(options: { store?: Store; canvasDir?: st
   const debounceMs = options.debounceMs != null && Number.isFinite(options.debounceMs) ? Math.max(0, options.debounceMs) : 300;
   const pollIntervalMs = options.pollIntervalMs != null && Number.isFinite(options.pollIntervalMs) ? Math.max(100, options.pollIntervalMs) : 30000;
   const processedSignatures = new Map<string, string>();
-  let watcher: FSWatcher | null = null; let poller: ReturnType<typeof setInterval> | null = null; let timer: ReturnType<typeof setTimeout> | null = null; let reconciling = false; let reconcileAgain = false; let enabled = false; let activeReconcile: Promise<ReconcileResult> | null = null; let stopPromise: Promise<void> | null = null;
+  const canvasWatch = createDirectoryWatch(canvasDir, () => scheduleReconcile(), { watchImpl: options.watchImpl });
+  let poller: ReturnType<typeof setInterval> | null = null; let timer: ReturnType<typeof setTimeout> | null = null; let reconciling = false; let reconcileAgain = false; let enabled = false; let activeReconcile: Promise<ReconcileResult> | null = null; let stopPromise: Promise<void> | null = null;
   const state: Omit<BridgeStatus, "watching" | "polling" | "busy"> = { canvasDir, cowartProjectDir, sourceId, enabled: false, lastScanAt: null, lastImportedAt: null, lastImportCount: 0, totalImported: 0, lastSkippedCount: 0, lastError: null, lastErrorCode: null };
 
   async function reconcile(): Promise<ReconcileResult> {
@@ -49,6 +50,9 @@ export function createCowartAssetBridge(options: { store?: Store; canvasDir?: st
       } catch (error) { state.lastScanAt = new Date().toISOString(); state.lastError = error instanceof Error ? error.message : String(error); state.lastErrorCode = lastErrorCodeOf(error); throw error; } finally {
         reconciling = false;
         activeReconcile = null;
+        // Task 473: the canvas directory can be removed and recreated while
+        // the bridge runs; the watcher follows it from scan to scan.
+        if (enabled) canvasWatch.ensure();
         if (reconcileAgain && enabled) { reconcileAgain = false; scheduleReconcile(); } else reconcileAgain = false;
       }
     })();
@@ -72,8 +76,7 @@ export function createCowartAssetBridge(options: { store?: Store; canvasDir?: st
       // clears lastError again.
     }
     if (!enabled) return apiStatus();
-    try { watcher = watch(canvasDir, { recursive: true }, () => scheduleReconcile()); watcher.on("error", () => { watcher?.close(); watcher = null; }); } catch { watcher = null; }
-    if (!enabled) { watcher?.close(); watcher = null; return apiStatus(); }
+    canvasWatch.ensure();
     poller = setInterval(() => { if (enabled) reconcile().catch(() => {}); }, pollIntervalMs); return apiStatus();
   }
   function stop(): Promise<void> {
@@ -81,12 +84,12 @@ export function createCowartAssetBridge(options: { store?: Store; canvasDir?: st
     enabled = false; state.enabled = false; reconcileAgain = false;
     if (timer) clearTimeout(timer); timer = null;
     if (poller) clearInterval(poller); poller = null;
-    watcher?.close(); watcher = null;
+    canvasWatch.close();
     const currentReconcile = activeReconcile;
     stopPromise = Promise.resolve(currentReconcile).catch(() => {}).then(() => {}).finally(() => { stopPromise = null; });
     return stopPromise;
   }
-  function apiStatus(): BridgeStatus { return { ...state, watching: Boolean(watcher), polling: Boolean(poller), busy: reconciling || reconcileAgain || Boolean(timer) }; }
+  function apiStatus(): BridgeStatus { return { ...state, watching: canvasWatch.watching, polling: Boolean(poller), busy: reconciling || reconcileAgain || Boolean(timer) }; }
   return { start, stop, reconcile, scheduleReconcile, status: apiStatus };
 }
 

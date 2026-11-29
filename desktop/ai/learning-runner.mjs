@@ -1,5 +1,5 @@
 // 任务 463：学习后台的流程（跑学习）。全进程同一时间最多跑一次学习；密钥
-// 只在主进程，花钱的调用（analyzeImage / summarizeGuide）经 createClaudeClient
+// 只在主进程，花钱的调用（analyzeImage / summarizeGuide）按服务家族取（learning-providers）、经各家的 createClient
 // 发出；读图、写结果都走服务 HTTP（learning-service-client），服务和路由永远
 // 看不到密钥。日志只记 run id、阶段、计数、错误分类和状态码 —— 密钥、请求头、
 // 服务返回原文、图片 base64 一律不进日志、不进数据库、不进 IPC 返回值。
@@ -18,9 +18,9 @@ import {
   tokenCostUsd,
 } from "../../lib/ai/learning-cost.mjs";
 import { normalizeGuideEntries } from "../../lib/ai/learning-schema.mjs";
-import { aiEffortFor, aiModelById, aiPresetServiceById, aiServiceFamily } from "../../lib/ai/model-catalog.mjs";
+import { aiEffortFor, aiModelById, aiPresetServiceById } from "../../lib/ai/model-catalog.mjs";
 import { createLearningServiceClient } from "./learning-service-client.mjs";
-import { createClaudeClient, analyzeImage, summarizeGuide } from "./claude-client.mjs";
+import { learningProviderFor } from "./learning-providers.mjs";
 import { ANALYSIS_SYSTEM_PROMPT, SUMMARY_SYSTEM_PROMPT, MERGE_SYSTEM_PROMPT, fillLanguage } from "./learning-prompts.mjs";
 import { recordAiUsage } from "./usage-ledger.mjs";
 
@@ -58,7 +58,7 @@ export function createLearningRunner({
   settingsStore,
   ledgerDir,
   outboundFetch,
-  createClient = createClaudeClient,
+  providerFor = learningProviderFor,
   now = () => Date.now(),
   concurrency = 4,
   chunkSize = SUMMARY_CHUNK_SIZE,
@@ -112,9 +112,8 @@ export function createLearningRunner({
       if (custom) service = { ...custom, custom: true };
     }
     if (!service) return { failure: "no-service" };
-    // 这张单只放行 Claude / Claude 格式的自定义服务（OpenAI、Gemini、Ollama
-    // 是第 8 张单）。
-    if (aiServiceFamily(service) !== "claude" || service.format === "ollama") return { failure: "unsupported-service" };
+    // Claude、OpenAI、Gemini 和两种格式的自定义服务都能学（11-29）；本机 Ollama 还没有实现。
+    if (!providerFor(service)) return { failure: "unsupported-service" };
     if (credentialStore.isEncryptionAvailable() !== true) return { failure: "encryption-unavailable" };
     const key = await credentialStore.readForRequest(serviceId);
     if (!key) return { failure: "no-key" };
@@ -213,6 +212,8 @@ export function createLearningRunner({
       estimateUsd: estimate.estimateUsd,
       capUsd: estimate.capUsd,
       serviceId: resolved.service.id,
+      // 选调用实现用（预设还是自定义、哪种接口格式）；只有这两个字段，不带密钥。
+      service: { id: resolved.service.id, format: String(resolved.service.format || "") },
       baseUrl: String(resolved.service.baseUrl || ""),
       analysisModel: resolved.analysisModel,
       summaryModel: resolved.summaryModel,
@@ -516,9 +517,14 @@ export function createLearningRunner({
             return;
           }
           const sentEpoch = context.strikeEpoch;
-          const client = createClient({ apiKey: key, baseURL: context.entry.baseUrl, outboundFetch });
+          const provider = providerFor(context.entry.service);
+          if (!provider) {
+            pausedReason = "unknown";
+            return;
+          }
+          const client = provider.createClient({ apiKey: key, baseURL: context.entry.baseUrl, outboundFetch });
           // 不传 signal：已经发出去的请求不打断，避免服务端已算完收费却拿不到 usage（照实计价、不白扔快做完的分析）。
-          const outcome = await analyzeImage(client, {
+          const outcome = await provider.analyzeImage(client, {
             model: analysisModel,
             effort: analysisEffort,
             image: input.payload.image,
@@ -752,7 +758,12 @@ export function createLearningRunner({
       active = null;
       return;
     }
-    const client = createClient({ apiKey: key, baseURL: context.entry.baseUrl, outboundFetch });
+    const provider = providerFor(context.entry.service);
+    if (!provider) {
+      await stop("unknown");
+      return;
+    }
+    const client = provider.createClient({ apiKey: key, baseURL: context.entry.baseUrl, outboundFetch });
     const validRefs = new Set(notes.map((_, index) => index + 1));
     let guide = null;
     let usage = null;
@@ -761,7 +772,7 @@ export function createLearningRunner({
     const summarizeOnce = async (content, systemPrompt) => {
       let strikes = 0;
       for (;;) {
-        const outcome = await summarizeGuide(client, {
+        const outcome = await provider.summarizeGuide(client, {
           model: context.entry.summaryModel,
           effort: summaryEffort,
           userContent: content,

@@ -1,13 +1,14 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
+import { flushSync } from "react-dom"
 import Icon from "./Icon"
 import ToolbarSelect from "./ToolbarSelect"
 import ColumnControl from "./ColumnControl"
 import ImageViewer from "./ImageViewer"
 import { PINTEREST_CHROME_IDLE, PinterestPinDetail, PinterestView, openExternalPinterestLink, type PinterestChrome, type PinterestViewHandle } from "./PinterestView"
 import { pinterestFormat, pinterestText } from "./pinterest-strings"
-import type { PinterestStatus } from "./pinterest-api"
+import type { PinterestPin, PinterestStatus } from "./pinterest-api"
 import { translate, type Language } from "./i18n"
-import { buildContextMenu, buildGroupMenu, buildLearningLibraryMenu, type MenuContext, type MenuEntry } from "./context-menus"
+import { buildContextMenu, buildGroupMenu, buildLearningLibraryMenu, buildPinterestPinMenu, type MenuContext, type MenuEntry } from "./context-menus"
 import { createStack, renameStack, dissolveStack, removeAssetsFromStack, addAssetsToStack, reorderStack, assignStackToGroup, trashStack, restoreAssets, permanentlyDeleteAssets, emptyTrash, listStackMemberIds, listStackMemberPaths, dropAssetsOnCard } from "./library-actions"
 import { planStackDropUndo, runStackDropUndo } from "./stack-drop-undo"
 import { describeError, importFailureTail, messageForErrorCode, errorMessage } from "./error-messages"
@@ -68,7 +69,7 @@ import {
   fetchSchemaUpgradeNotice, acknowledgeSchemaUpgradeNotice,
   fetchLibraryRevision, fetchLibraryChanges, fetchGalleryRows, readMutationState,
   mosaMutationHeaders, mergeAssetDetail, galleryImageSrcSet, type MosaAsset, type MosaNavigation, type MosaLibraryLocation,
-  type AssetQuery, type MosaVersionRow, type MosaGenerationHistory, type MosaRecipeHistory,
+  type AssetQuery, type AssetPage, type MosaVersionRow, type MosaGenerationHistory, type MosaRecipeHistory,
   fetchAssetRecipes,
   fetchImportSimilarCheck, resolveImportDuplicates, type ImportSimilarState,
   fetchWebCapturePairRequests, decideWebCapturePairRequest, type MosaWebCapturePairRequest,
@@ -81,6 +82,7 @@ import type { AlreadyInLibraryEntry } from "./import-pipeline"
 import { VideoPosterQueue } from "./video-poster"
 import { MenuRow } from "./MenuRow"
 import { isVideoUrl, ThumbMedia, VideoMark } from "./ThumbMedia"
+import { needsImagePlaceholder } from "./original-display"
 import { GroupDialogs } from "./GroupDialogs"
 import { PINTEREST_ENTRY, SettingsDialog } from "./SettingsDialog"
 import { VersionSection } from "./VersionSection"
@@ -169,6 +171,101 @@ const GALLERY_WINDOW_WARMUP_PX = 1200
 const GALLERY_HYDRATE_WARMUP_PX = 400
 const GALLERY_MAX_MOUNTED_CARDS = 380
 const GALLERY_MAX_HYDRATED_CARDS = 320
+
+// View return cache (11-28): leaving a gallery view keeps its list, the sync
+// baseline it was exact at, and the thumbnails that were on screen. Coming
+// back while the library revision still equals that baseline shows the list
+// at once instead of re-fetching every loaded page in series, and the
+// on-screen thumbnails are decoded before the swap, so the remounted cards
+// never flash their black background. Stack views are not kept: their page
+// carries the live stack summary the empty-stack exit reads.
+type ViewReturnSnapshot = {
+  assets: MosaAsset[]
+  nextCursor: string | null
+  total: number | null
+  /** Sync baseline the list was exact at; null when it was not (a sync in
+   * flight, a card pinned by the viewer) — such a view always re-fetches. */
+  revision: number | null
+  /** currentSrc of the thumbnails on screen when the view was left. */
+  warm: string[]
+}
+const VIEW_RETURN_CACHE_LIMIT = 3
+const WARM_DECODE_BUDGET_MS = 150
+const WARM_DECODE_MAX_IMAGES = 48
+
+function onScreenThumbSources(grid: HTMLElement | null): string[] {
+  if (!grid) return []
+  const box = grid.getBoundingClientRect()
+  const sources: string[] = []
+  for (const image of grid.querySelectorAll<HTMLImageElement>(".asset-card img")) {
+    const rect = image.getBoundingClientRect()
+    if (rect.bottom <= box.top || rect.top >= box.bottom || rect.width === 0) continue
+    if (image.currentSrc && image.complete && image.naturalWidth > 0) sources.push(image.currentSrc)
+    if (sources.length >= WARM_DECODE_MAX_IMAGES) break
+  }
+  return sources
+}
+
+/** A thumbnail to decode ahead of its card: either a resolved URL (a card
+ * that was on screen) or the card's own src/srcset/sizes, so the browser
+ * picks the very file the card will ask for. */
+type WarmSource = { src: string; srcSet?: string; sizes?: string }
+
+/** The grid's live column tracks — the inputs of the masonry model. */
+function readGalleryTracks(grid: HTMLElement): { columns: number; columnWidth: number; gap: number } | null {
+  const styles = getComputedStyle(grid)
+  const tracks = styles.gridTemplateColumns.split(/\s+/).map(value => Number.parseFloat(value)).filter(Number.isFinite)
+  const columnWidth = tracks[0] || 0
+  if (!(columnWidth > 0)) return null
+  return { columns: tracks.length, columnWidth, gap: Number.parseFloat(styles.columnGap) || 0 }
+}
+
+/** The thumbnails `list` will show on its first screen once it replaces the
+ * grid's content: lay it out with the grid's current tracks, at the restored
+ * position when the view has one (else the top), and describe each card's
+ * image exactly as the card renders it. Videos and undisplayable originals
+ * paint no decodable still, so they are skipped. */
+function firstScreenThumbs(list: MosaAsset[], grid: HTMLElement | null, record: GalleryScrollRecord | null | undefined): WarmSource[] {
+  if (!grid || !list.length) return []
+  const tracks = readGalleryTracks(grid)
+  if (!tracks) return []
+  const model = buildMasonryModel(list.map(a => a.height / a.width), tracks.columns, tracks.columnWidth, tracks.gap, { spanWide: true })
+  const styles = getComputedStyle(grid)
+  const padding = (Number.parseFloat(styles.paddingTop) || 0) + (Number.parseFloat(styles.paddingBottom) || 0)
+  const maxScrollTop = Math.max(0, model.totalHeight + padding - grid.clientHeight)
+  const ids = list.map(a => a.id)
+  const scrollTop = record ? resolveRestoredScrollTop(model, ids, record, grid.clientHeight, maxScrollTop) : 0
+  const sources: WarmSource[] = []
+  for (const index of locateMasonryWindow(model, scrollTop, grid.clientHeight, 0, WARM_DECODE_MAX_IMAGES)) {
+    const a = list[index]
+    const src = a.thumbnail_url
+    if (!src || isVideoUrl(src) || needsImagePlaceholder(src)) continue
+    sources.push({ src, srcSet: galleryImageSrcSet(a) || undefined, sizes: galleryImageSizes(model.placements[index].width) })
+  }
+  return sources
+}
+
+/** Decode `sources` off-DOM, waiting at most `budgetMs`. The images stay
+ * referenced in `keep` until the next warm-up so their decoded bitmaps are
+ * still cached when the real cards mount. */
+async function warmDecode(sources: WarmSource[], budgetMs: number, keep: { current: HTMLImageElement[] }): Promise<void> {
+  const images = sources.map(source => {
+    const image = new Image()
+    image.decoding = "async"
+    // sizes and srcset before src, so the selection never starts on src alone.
+    if (source.sizes) image.sizes = source.sizes
+    if (source.srcSet) image.srcset = source.srcSet
+    image.src = source.src
+    return image
+  })
+  keep.current = images
+  let timer: ReturnType<typeof setTimeout> | undefined
+  await Promise.race([
+    Promise.allSettled(images.map(image => image.decode())),
+    new Promise(resolve => { timer = setTimeout(resolve, budgetMs) }),
+  ])
+  if (timer !== undefined) clearTimeout(timer)
+}
 
 type NavSnapshot = {
   active: string
@@ -320,7 +417,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   // The context menu carries its target with it: stack menus act on the
   // right-clicked stack without touching the selection, so the handlers read
   // the menu state instead of guessing from the focused asset.
-  const [menu, setMenu] = useState<{ x: number; y: number; entries: MenuEntry[]; target: MenuContext["target"] | "group" | "learning-library"; selectionCount: number; stackId: string; stackName: string; stackCount: number; groupName?: string; learningLibrary?: { id: string; name: string } } | null>(null)
+  const [menu, setMenu] = useState<{ x: number; y: number; entries: MenuEntry[]; target: MenuContext["target"] | "group" | "learning-library" | "pinterest-pin"; selectionCount: number; stackId: string; stackName: string; stackCount: number; groupName?: string; learningLibrary?: { id: string; name: string }; pin?: PinterestPin } | null>(null)
   // The menu clamps into the window by its real rendered size, not a row
   // estimate: the effect measures after mount and corrects before paint.
   const menuRef = useRef<HTMLDivElement>(null)
@@ -405,8 +502,8 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   const pairDecidingRef = useRef<Set<string>>(new Set())
   const pairRefreshRef = useRef<() => void>(() => {})
   const pairDecideRef = useRef<(id: string, result: AuthorizationResult) => void>(() => {})
-  // Task 385 — live deletion requests (MCP / Jimeng delete sync asking before
-  // they trash the asset the viewer shows). Same authoritative-list shape as
+  // Task 385 — live deletion requests (an MCP AI assistant asking before it
+  // trashes the asset the viewer shows). Same authoritative-list shape as
   // the pairing queue; both feed one authorization dialog queue.
   const [liveDeleteRequests, setLiveDeleteRequests] = useState<MosaLiveDeletionRequest[]>([])
   // The service clock the queue was fetched against: the countdown computes
@@ -489,6 +586,8 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   const liveScrollRef = useRef<{ key: string; record: GalleryScrollRecord } | null>(null)
   const pendingScrollRestoreRef = useRef<{ viewKey: string; reveal: boolean } | null>(null)
   const restoringScrollRef = useRef(false)
+  const viewReturnCacheRef = useRef(new Map<string, ViewReturnSnapshot>())
+  const warmImagesRef = useRef<HTMLImageElement[]>([])
   // The bottom-right "back to top" button shows once the gallery is more than
   // one screen down.
   const [showToTop, setShowToTop] = useState(false)
@@ -646,10 +745,32 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     // still shows the outgoing view.
     const isViewSwitch = viewKeyRef.current !== viewKey
     if (isViewSwitch) {
+      const leavingKey = committedViewKeyRef.current
+      // Return cache — before reset(), while the baseline still belongs to
+      // the leaving view and its cards are still on screen.
+      const leavingStackId = (() => {
+        try { return String((JSON.parse(leavingKey || "[]") as unknown[])[5] ?? "") } catch { return "?" }
+      })()
+      if (leavingKey && assetsRef.current.length && !leavingStackId) {
+        const sync = librarySyncRef.current
+        const cache = viewReturnCacheRef.current
+        cache.delete(leavingKey)
+        cache.set(leavingKey, {
+          assets: assetsRef.current,
+          nextCursor: nextCursorRef.current,
+          total: pageTotalRef.current,
+          revision: sync?.quiescent() ? sync.getBaseline() : null,
+          warm: onScreenThumbSources(gridRef.current),
+        })
+        while (cache.size > VIEW_RETURN_CACHE_LIMIT) {
+          const oldest = cache.keys().next()
+          if (oldest.done) break
+          cache.delete(oldest.value)
+        }
+      }
       // The sync baseline belongs to the view it merged into; the fresh view
       // establishes its own.
       librarySyncRef.current?.reset()
-      const leavingKey = committedViewKeyRef.current
       const live = liveScrollRef.current
       if (leavingKey) {
         // No live record means the view was never scrolled (it sits at the
@@ -700,8 +821,16 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         // Review 2-6 D.1: a view with no baseline yet pins one from the
         // server's revision counter before the first page is requested.
         const baselineAtStart = await librarySyncRef.current?.ensureBaseline(project) ?? null
-        let page = await fetchAssetPage(buildQuery(), { signal: controller.signal })
-        let collected = page.assets
+        if (controller.signal.aborted) return
+        // Back to a view left unchanged: its kept list is exactly the library
+        // at this revision, so nothing needs fetching.
+        const returning = isViewSwitch ? viewReturnCacheRef.current.get(viewKey) : undefined
+        const reuse = returning && returning.revision !== null && returning.revision === baselineAtStart
+          ? returning : null
+        let page: AssetPage = reuse
+          ? { assets: reuse.assets, nextCursor: reuse.nextCursor, total: reuse.total, revision: null, stack: null }
+          : await fetchAssetPage(buildQuery(), { signal: controller.signal })
+        let collected = reuse ? [...reuse.assets] : page.assets
         // Follow-up pages until `target` items are collected — shared by the
         // same-view window refresh and the scroll restore (a remembered view
         // must come back with at least the window it was left with, or the
@@ -740,12 +869,28 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         }
         if (windowRefresh) {
           await followUpPages(Math.max(assetsRef.current.length, GALLERY_PAGE_SIZE))
-        } else if (isViewSwitch) {
+        } else if (isViewSwitch && !reuse) {
           const remembered = scrollMemoryRef.current.get(viewKey)
           const target = Math.max(GALLERY_PAGE_SIZE, remembered?.loaded ?? 0)
           if (target > collected.length) await followUpPages(target)
         }
         if (controller.signal.aborted) return
+        // Decode the thumbnails the view's first frame shows before the swap,
+        // so the fresh cards never paint their black background: coming back
+        // to a kept view, the ones that were on screen when it was left (the
+        // restored position shows them again); entering a stack, the members
+        // that land on its first screen — mostly never downloaded, since only
+        // the cover showed outside, and lazy images would only start loading
+        // after that first frame. A hidden window shows no flash, and defers
+        // decoding anyway.
+        const warm = !isViewSwitch || document.visibilityState !== "visible" ? []
+          : returning?.warm.length ? returning.warm.map(src => ({ src }))
+            : stackId ? firstScreenThumbs(collected, gridRef.current, scrollMemoryRef.current.get(viewKey))
+              : []
+        if (warm.length) {
+          await warmDecode(warm, WARM_DECODE_BUDGET_MS, warmImagesRef)
+          if (controller.signal.aborted) return
+        }
         // 355: a sync fallback's same-view reload can land on a stack view
         // whose members were all removed while this batch was dropped. The
         // reload itself succeeds (the stack row survives with 0 members), so
@@ -1218,6 +1363,8 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   assetsRef.current = assets
   const nextCursorRef = useRef<string | null>(null)
   nextCursorRef.current = nextCursor
+  const pageTotalRef = useRef<number | null>(null)
+  pageTotalRef.current = pageTotal
   const asset = assets.find((a) => a.id === selected) || assets[0]
   useEffect(() => {
     if (canvasOpen && !asset) setCanvasOpen(false)
@@ -1310,7 +1457,6 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     }).catch(() => {})
   }
   const liveDeleteTimeoutToast = (row: MosaLiveDeletionRequest) => {
-    if (row.requesterKind === "jimeng") return tr("已拒绝「即梦删除同步」的删除请求（超时）")
     if (!row.requesterName) return tr("已拒绝 AI 助手的删除请求（超时）")
     return fillNamed("已拒绝 {name} 的删除请求（超时）", { name: row.requesterName })
   }
@@ -1525,15 +1671,13 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   const galleryRowModel = (): MasonryModel | null => {
     const grid = gridRef.current
     if (!grid) return null
-    const styles = getComputedStyle(grid)
-    const tracks = styles.gridTemplateColumns.split(/\s+/).map(value => Number.parseFloat(value)).filter(Number.isFinite)
-    const colWidth = tracks[0] || 0
-    if (!(colWidth > 0)) return null
-    const gap = Number.parseFloat(styles.columnGap) || 0
+    const tracks = readGalleryTracks(grid)
+    if (!tracks) return null
+    const { columns: trackCount, columnWidth: colWidth, gap } = tracks
     const ratios = assets.map(a => a.height / a.width)
-    const signature = galleryModelSignature(ratios, tracks.length, colWidth) + `|${gap}`
+    const signature = galleryModelSignature(ratios, trackCount, colWidth) + `|${gap}`
     if (rowModelRef.current?.key === signature) return rowModelRef.current.model
-    const model = buildMasonryModel(ratios, tracks.length, colWidth, gap, { spanWide: true })
+    const model = buildMasonryModel(ratios, trackCount, colWidth, gap, { spanWide: true })
     rowModelRef.current = { key: signature, model }
     return model
   }
@@ -1640,7 +1784,10 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         const landed = buildScrollRecord(model, ids, grid.scrollTop, ids.length, selectionRef.current.selected)
         liveScrollRef.current = landed ? { key: pending.viewKey, record: landed } : null
         setShowToTop(grid.scrollTop > grid.clientHeight)
-        updateGalleryWindow()
+        // Render the window for the restored position in this same frame:
+        // a plain state update lands after the paint, which showed one frame
+        // of empty viewport (the window still derived for the old position).
+        flushSync(() => updateGalleryWindow())
       } finally {
         restoringScrollRef.current = false
       }
@@ -4055,6 +4202,32 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     setMenu({ x, y, entries, target: "group", selectionCount: 0, stackId: "", stackName: "", stackCount: 0, groupName: name })
   }
 
+  // Pinterest Pin（卡片或查看器里）的右键菜单：打开、复制图片和链接，不存内容。
+  const openPinterestPinMenu = (pin: PinterestPin, x: number, y: number, inViewer: boolean) => {
+    menuRequestRef.current += 1
+    const canCopyImage = !/video/i.test(pin.media_type) && Boolean(pin.image?.url || pin.thumbnail?.url)
+      && typeof desktopAPI()?.writeClipboardRemoteImage === "function"
+    const entries = translateMenuEntries(buildPinterestPinMenu({ inViewer, hasLink: Boolean(pin.link), canCopyImage }), 0)
+    setMenu({ x, y, entries, target: "pinterest-pin", selectionCount: 0, stackId: "", stackName: "", stackCount: 0, pin })
+  }
+  const runPinterestPinMenuAction = (pin: PinterestPin, id: string) => {
+    const open = (url: string) => {
+      void openExternalPinterestLink(url).then(ok => { if (!ok) notify("无法打开链接") })
+    }
+    if (id === "pinterest-open-viewer") pinterestViewRef.current?.openPin(pin.id)
+    else if (id === "pinterest-open-pin") open(pin.pin_url)
+    else if (id === "pinterest-open-link" && pin.link) open(pin.link)
+    else if (id === "pinterest-copy-image") {
+      const url = pin.image?.url || pin.thumbnail?.url
+      const copy = desktopAPI()?.writeClipboardRemoteImage
+      if (!url || !copy) return
+      copy(url).then(result => notify(result?.ok ? "已复制图片" : "无法复制图片")).catch(() => notify("无法复制图片"))
+    }
+    else if (id === "pinterest-copy-pin-link") {
+      writeText(pin.pin_url).then(() => notify("已复制 Pin 链接")).catch(() => notify("无法复制链接"))
+    }
+  }
+
   // 任务 459：侧栏学习库行的右键菜单（重命名 / 删除）。
   const openLearningLibraryMenu = (id: string, name: string, x: number, y: number) => {
     menuRequestRef.current += 1
@@ -4290,6 +4463,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     if (!target) return
     if (target.target === "group") { if (target.groupName) runGroupMenuAction(target.groupName, id); return }
     if (target.target === "learning-library") { if (target.learningLibrary) runLearningLibraryMenuAction(target.learningLibrary, id); return }
+    if (target.target === "pinterest-pin") { if (target.pin) runPinterestPinMenuAction(target.pin, id); return }
     const ids = [...batchIds]
     // Asset menu
     if (id === "open-viewer") setPreview(true)
@@ -5083,6 +5257,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
             onSelectPin={() => setDetail(true)}
             onChrome={setPinterestChrome}
             onOpenSettings={() => { setSettingTab("连接"); setSettingsRevealCard("pinterest"); setSettings(true) }}
+            onPinContextMenu={openPinterestPinMenu}
           />
         ) : (
           <>

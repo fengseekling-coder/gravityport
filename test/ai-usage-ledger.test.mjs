@@ -24,7 +24,7 @@ test("单价文字：文字模型（Haiku）、按张计价、OpenAI 出图、Ol
   assert.equal(fill(haiku.template, haiku.params), "单价 输入 $0.10 · 输出 $0.50（每百万 token）· 本月 $0.00");
 
   const banana = aiPriceLine("gemini-nano-banana-2.1", 0);
-  assert.equal(fill(banana.template, banana.params), "单价 约 $0.034 一张（1K）· 本月 $0.00");
+  assert.equal(fill(banana.template, banana.params), "单价 $0.0336 一张 · 本月 $0.00");
 
   const openaiImage = aiPriceLine("gpt-image-2", 0);
   assert.equal(fill(openaiImage.template, openaiImage.params), "单价 图像输出 $30.00（每百万 token）· 本月 $0.00");

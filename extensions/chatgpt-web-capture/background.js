@@ -23,8 +23,9 @@ const CAPTURE_QUEUE_MAX_BYTES = 512 * 1024 * 1024;
 // the byte budget or the safety cap forced it. Lives in chrome.storage.local
 // and resets once the queue is empty again (review 2-2).
 const CAPTURE_QUEUE_EVICTIONS_KEY = "mosaCaptureQueueEvictionsV1";
-const DELETION_QUEUE_KEY = "mosaDeletionQueueV1";
-const DELETION_BATCH_MAX_ITEMS = 200;
+// Jimeng delete sync was removed in 0.15.53; an update clears the notices
+// earlier versions left queued for GravityPort.
+const LEGACY_DELETION_QUEUE_KEY = "mosaDeletionQueueV1";
 const CAPTURE_MEDIA_DB = "mosa-web-capture-media-v1";
 const CAPTURE_MEDIA_STORE = "media";
 const LEGACY_DEV_TOKEN = "mosa-web-capture-dev";
@@ -60,7 +61,8 @@ const MOSA_AUTO_REPAIR_MIN_INTERVAL_MS = 10 * 60 * 1000;
 const serviceIdentityVerifiedUntil = new Map();
 let serviceIdentityState = "unknown";
 let pairingFlowPromise = null;
-const WEB_IMAGE_PROVIDERS = new Set(["chatgpt", "gemini", "flow", "google-ai-studio", "jimeng", "midjourney", "lovart"]);
+// Pinterest (2026-11-28) is manual right-click only; its adapter never captures automatically.
+const WEB_IMAGE_PROVIDERS = new Set(["chatgpt", "gemini", "flow", "google-ai-studio", "jimeng", "midjourney", "lovart", "pinterest"]);
 const WEB_VIDEO_PROVIDERS = new Set(["flow", "google-ai-studio", "jimeng", "midjourney"]);
 const MAX_IMAGE_BYTES = 15 * 1024 * 1024;
 const MAX_VIDEO_BYTES = 96 * 1024 * 1024;
@@ -80,6 +82,8 @@ const REMOTE_MEDIA_HOSTS = new Set([
   // lookalike suffix host must not pass.
   "a.lovart.ai",
   "assets-persist.lovart.ai",
+  // Pinterest Pin images (manual saves).
+  "i.pinimg.com",
 ]);
 let settingsMigration;
 let queueDrainPromise;
@@ -220,7 +224,7 @@ function senderAllowedForMessage(message, sender) {
   if (message.type === "mosa.reportConversationTurns") return context.provider === "chatgpt";
   if (message.type === "mosa.probeFlowMedia") return context.provider === "flow";
   if (message.type === "mosa.fetchMidjourneyOriginal") return context.provider === "midjourney";
-  if (message.type === "mosa.reportProviderDeletions") return context.provider === "jimeng";
+  if (message.type === "mosa.fetchPinterestOriginal") return context.provider === "pinterest";
   if (["mosa.beginVideoTransfer", "mosa.videoTransferChunk", "mosa.commitVideoTransfer", "mosa.abortVideoTransfer"].includes(message.type)) {
     return context.provider === "flow" || context.provider === "google-ai-studio" || context.provider === "jimeng" || context.provider === "midjourney";
   }
@@ -553,10 +557,42 @@ async function readManagedInstall() {
     const marker = await response.json();
     if (!marker || marker.schema !== 1 || typeof marker.installId !== "string"
       || !marker.installId.trim() || marker.installId.length > 64) return null;
-    return { installId: marker.installId, version: marker.version };
+    const installedAt = typeof marker.installedAt === "string" && marker.installedAt.length <= 64
+      && Number.isFinite(Date.parse(marker.installedAt)) ? marker.installedAt : "";
+    return { installId: marker.installId, version: marker.version, installedAt };
   } catch {
     return null;
   }
+}
+
+// Chrome runs an unpacked extension from the copy it read when it loaded the
+// extension; files GravityPort rewrites later stay on disk until the next
+// reload. A development build can rewrite them without a new version number,
+// so the version alone cannot tell whether the running code is current. The
+// marker's installedAt read right after a load is the revision now running:
+// storage.session is emptied exactly when Chrome rereads the files (extension
+// reload, browser restart) and survives service worker restarts in between.
+const MANAGED_LOADED_KEY = "mosaManagedLoadedV1";
+let loadedManagedRevisionPromise;
+
+async function managedLoadedField() {
+  const loadedInstalledAt = await loadedManagedRevision();
+  return loadedInstalledAt ? { loadedInstalledAt } : {};
+}
+
+function loadedManagedRevision() {
+  if (loadedManagedRevisionPromise) return loadedManagedRevisionPromise;
+  loadedManagedRevisionPromise = (async () => {
+    const session = chrome.storage?.session;
+    if (!session) return "";
+    const stored = (await session.get(MANAGED_LOADED_KEY))?.[MANAGED_LOADED_KEY];
+    if (stored && typeof stored.installedAt === "string") return stored.installedAt;
+    const managed = await readManagedInstall();
+    const installedAt = managed?.installedAt || "";
+    await session.set({ [MANAGED_LOADED_KEY]: { installedAt } });
+    return installedAt;
+  })().catch(() => "");
+  return loadedManagedRevisionPromise;
 }
 
 // A malformed version never authorizes a reload; compare numeric segments,
@@ -586,7 +622,14 @@ function maybeReloadForManagedUpdate(instruction) {
 
     const managed = await readManagedInstall();
     if (!managed || managed.installId !== instruction.installId) return;
-    if (compareManagedExtensionVersions(instruction.version, chrome.runtime.getManifest().version) !== 1) return;
+    const versionOrder = compareManagedExtensionVersions(instruction.version, chrome.runtime.getManifest().version);
+    // Same version, rewritten files (a development build): reload only when
+    // the disk marker is the revision GravityPort names and differs from the
+    // one this code was loaded from.
+    const revision = typeof instruction.installedAt === "string" ? instruction.installedAt : "";
+    const loaded = versionOrder === 0 && revision ? await loadedManagedRevision() : "";
+    const sameVersionRewrite = Boolean(loaded) && managed.installedAt === revision && loaded !== revision;
+    if (versionOrder !== 1 && !sameVersionRewrite) return;
 
     const diskResponse = await fetch(chrome.runtime.getURL("manifest.json"), { cache: "no-store" });
     if (!diskResponse.ok || (await diskResponse.json())?.version !== instruction.version) return;
@@ -596,12 +639,12 @@ function maybeReloadForManagedUpdate(instruction) {
 
     const key = "mosaManagedReloadV1";
     const stored = (await chrome.storage.local.get(key))?.[key];
-    const sameVersion = stored?.version === instruction.version;
+    const sameVersion = stored?.version === instruction.version && String(stored?.revision || "") === revision;
     const attempts = sameVersion && Number.isInteger(stored.attempts) && stored.attempts >= 0 ? stored.attempts : 0;
     const now = Date.now();
     if (sameVersion && (attempts >= 3 || now - Number(stored.lastAt || 0) < 10 * 60 * 1000)) return;
     await chrome.storage.local.set({
-      [key]: { version: instruction.version, attempts: attempts + 1, lastAt: now },
+      [key]: { version: instruction.version, ...(revision ? { revision } : {}), attempts: attempts + 1, lastAt: now },
     });
     chrome.runtime.reload();
   })().catch(() => {}).finally(() => { managedReloadPromise = undefined; });
@@ -628,7 +671,9 @@ function reportCaptureQueueStatus() {
         ...(await captureQueueStatusSnapshot()),
         desktopSync: settings.autoCapture === true && !(await readDesktopSyncJob()),
         extensionId: chrome.runtime.id,
-        managedInstall: managedInstall ? { installId: managedInstall.installId } : null,
+        managedInstall: managedInstall
+          ? { installId: managedInstall.installId, ...(await managedLoadedField()) }
+          : null,
       }),
       cache: "no-cache",
     }, 3_000);
@@ -774,122 +819,6 @@ function reportConversationTurnsThrottled(payload = {}) {
         });
     }, TURN_BINDING_REPORT_THROTTLE_MS);
   });
-}
-
-// Jimeng deletion notices when GravityPort is offline. Like capture tickets,
-// they queue in chrome.storage.local (never in the 512MB media budget), are
-// deduplicated per item id and expire after 7 days. The App endpoint accepts
-// at most 200 items per POST (lib/provider-deletion-sync.mjs), so the queue
-// flushes in 200-item batches until it is empty or the App goes unreachable.
-let deletionQueueMutationPromise = Promise.resolve();
-
-function mutateDeletionQueue(operation) {
-  const run = deletionQueueMutationPromise.catch(() => undefined).then(operation);
-  deletionQueueMutationPromise = run.catch(() => undefined);
-  return run;
-}
-
-async function readProviderDeletionQueue() {
-  const stored = await chrome.storage.local.get({ [DELETION_QUEUE_KEY]: [] });
-  const now = Date.now();
-  return (Array.isArray(stored[DELETION_QUEUE_KEY]) ? stored[DELETION_QUEUE_KEY] : [])
-    .filter((entry) => entry && entry.provider && entry.itemId && now - Number(entry.createdAt || 0) <= CAPTURE_QUEUE_MAX_AGE_MS);
-}
-
-function deletionQueueEntryKey(entry) {
-  return `${String(entry?.provider || "")}\u001f${String(entry?.itemId || "")}`;
-}
-
-async function queueProviderDeletions(provider, items) {
-  await mutateDeletionQueue(async () => {
-    const queue = await readProviderDeletionQueue();
-    const seen = new Set(queue.map(deletionQueueEntryKey));
-    for (const item of items) {
-      const key = `${provider}\u001f${item.itemId}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      queue.push({ provider, recordId: item.recordId, itemId: item.itemId, createdAt: Date.now() });
-    }
-    await chrome.storage.local.set({ [DELETION_QUEUE_KEY]: queue });
-  });
-}
-
-// Delivers every queued deletion notice in ≤200-item batches. Delivered
-// batches and permanently refused batches (other 4xx) leave the queue; the
-// App being gone, a timeout, 5xx and 401/403 (pairing broken) keep the rest
-// queued for the next drain, exactly like capture tickets.
-async function flushProviderDeletionQueue() {
-  const queue = await readProviderDeletionQueue();
-  if (!queue.length) return { delivered: 0, pending: 0 };
-  const settings = await getSettings();
-  const token = String(settings.mosaToken || "").trim();
-  if (!token) return { delivered: 0, pending: queue.length };
-  let baseUrl;
-  try {
-    baseUrl = normalizeBaseUrl(settings.mosaBaseUrl || DEFAULTS.mosaBaseUrl);
-  } catch {
-    return { delivered: 0, pending: queue.length };
-  }
-  if (await verifyServiceIdentity(baseUrl, token) !== "ok") return { delivered: 0, pending: queue.length };
-  const settled = new Set();
-  let delivered = 0;
-  for (let start = 0; start < queue.length; start += DELETION_BATCH_MAX_ITEMS) {
-    const batch = queue.slice(start, start + DELETION_BATCH_MAX_ITEMS);
-    try {
-      const response = await fetchWithTimeout(`${baseUrl}/api/ingest/web-capture-provider-deletions`, {
-        method: "POST",
-        headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
-        body: JSON.stringify({
-          provider: batch[0].provider,
-          items: batch.map(({ recordId, itemId }) => ({ recordId, itemId })),
-        }),
-        cache: "no-cache",
-      }, 3_000);
-      await response.arrayBuffer().catch(() => {});
-      if (response.ok) {
-        for (const entry of batch) settled.add(deletionQueueEntryKey(entry));
-        delivered += batch.length;
-        continue;
-      }
-      const error = ingestResponseError(`GravityPort deletion report failed (${response.status})`, response.status);
-      if (classifyCaptureError(error) === "permanent") {
-        for (const entry of batch) settled.add(deletionQueueEntryKey(entry));
-        continue;
-      }
-      break;
-    } catch {
-      // App gone or request timed out: the rest of the queue stays.
-      break;
-    }
-  }
-  if (settled.size) {
-    await mutateDeletionQueue(async () => {
-      const current = await readProviderDeletionQueue();
-      const next = current.filter((entry) => !settled.has(deletionQueueEntryKey(entry)));
-      if (next.length !== current.length) {
-        await chrome.storage.local.set({ [DELETION_QUEUE_KEY]: next });
-      }
-    });
-  }
-  return { delivered, pending: queue.length - settled.size };
-}
-
-async function reportProviderDeletionsToMosa(payload = {}) {
-  const provider = String(payload?.provider || "").trim().toLowerCase();
-  const rawItems = Array.isArray(payload?.items) ? payload.items : [];
-  const items = rawItems
-    .map((entry) => ({
-      recordId: String(entry?.recordId || "").trim().slice(0, 128),
-      itemId: String(entry?.itemId || "").trim(),
-    }))
-    .filter((entry) => /^\d{1,32}$/.test(entry.itemId));
-  if (provider !== "jimeng" || !items.length) return { reported: false, reason: "empty" };
-  // Queue first, then try to deliver: a notice recorded while GravityPort is
-  // closed must survive exactly like a queued capture (review 2-2 E).
-  await queueProviderDeletions(provider, items);
-  const outcome = await flushProviderDeletionQueue().catch(() => ({ delivered: 0 }));
-  if (outcome.delivered > 0) return { reported: true, status: 200 };
-  return { reported: false, reason: "queued" };
 }
 
 async function mosaReachable() {
@@ -1514,25 +1443,23 @@ chrome.windows?.onRemoved?.addListener((windowId) => {
   });
 });
 
-chrome.runtime.onStartup?.addListener(() => { void drainCaptureQueue(); void flushProviderDeletionQueue(); });
+chrome.runtime.onStartup?.addListener(() => { void drainCaptureQueue(); });
 chrome.runtime.onInstalled?.addListener(() => {
   chrome.alarms?.create?.(CAPTURE_QUEUE_ALARM, { periodInMinutes: 1 });
   void drainCaptureQueue();
-  void flushProviderDeletionQueue();
+  void chrome.storage.local.remove(LEGACY_DELETION_QUEUE_KEY).catch(() => {});
 });
 chrome.alarms?.onAlarm?.addListener((alarm) => {
   if (alarm?.name === CAPTURE_QUEUE_ALARM) {
     void expireDesktopSyncJob();
     void reportCaptureQueueStatus().finally(() => drainCaptureQueue());
-    // Deletion notices ride the same minute beat; they queue on their own and
-    // never touch the capture queue's byte budget.
-    void flushProviderDeletionQueue();
   }
 });
 chrome.alarms?.create?.(CAPTURE_QUEUE_ALARM, { periodInMinutes: 1 });
+// Record the revision Chrome just loaded before any later rewrite can land.
+void loadedManagedRevision();
 void drainCaptureQueue();
 void reportCaptureQueueStatus();
-void flushProviderDeletionQueue();
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!message || typeof message.type !== "string") return false;
@@ -1587,17 +1514,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     reportConversationTurnsThrottled(message.payload)
       .then((result) => sendResponse({ ok: true, ...result }))
       .catch(() => sendResponse({ ok: true, reported: false }));
-    return true;
-  }
-
-  if (message.type === "mosa.reportProviderDeletions") {
-    // Best effort deletion sync: never surface failures to the page.
-    reportProviderDeletionsToMosa(message.payload)
-      .then((result) => sendResponse({ ok: true, ...result }))
-      .catch((error) => sendResponse({
-        ok: false,
-        error: error instanceof Error ? error.message : String(error),
-      }));
     return true;
   }
 
@@ -1760,6 +1676,16 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   if (message.type === "mosa.fetchMidjourneyOriginal") {
     fetchMidjourneyOriginal(message.previewUrl)
+      .then((result) => sendResponse({ ok: true, ...result }))
+      .catch((error) => sendResponse({
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+      }));
+    return true;
+  }
+
+  if (message.type === "mosa.fetchPinterestOriginal") {
+    fetchPinterestOriginal(message.imageUrl)
       .then((result) => sendResponse({ ok: true, ...result }))
       .catch((error) => sendResponse({
         ok: false,
@@ -2094,6 +2020,76 @@ async function fetchMidjourneyOriginal(previewUrl) {
     }
   }
   throw lastError || new Error("Midjourney original download failed.");
+}
+
+// Pinterest pages show /236x/, /474x/ or /736x/ renditions; the full image
+// sits under /originals/ with the same hash, possibly with another extension.
+// The URL is validated and re-derived so a page can never point this at an
+// arbitrary origin; requests carry no cookies.
+const PINTEREST_IMAGE_FILE = /^([0-9a-f]{32})\.(jpe?g|png|webp|gif)$/i;
+const PINTEREST_ORIGINAL_EXTENSIONS = ["jpg", "png", "gif", "webp"];
+
+function pinterestOriginalCandidates(imageUrl) {
+  let parsed;
+  try {
+    parsed = new URL(String(imageUrl || ""));
+  } catch {
+    throw new Error("Invalid Pinterest image URL.");
+  }
+  if (parsed.protocol !== "https:" || parsed.hostname.toLowerCase() !== "i.pinimg.com" || parsed.username || parsed.password || parsed.port) {
+    throw new Error("Unsupported Pinterest image URL.");
+  }
+  const segments = parsed.pathname.split("/").filter(Boolean);
+  const file = PINTEREST_IMAGE_FILE.exec(segments[segments.length - 1] || "");
+  // <size>/ab/cd/ef/<hash>.<ext>: the three directory levels mirror the hash.
+  if (!file || segments.length !== 5) throw new Error("Unsupported Pinterest image URL.");
+  const directories = segments.slice(1, 4).join("/");
+  const hash = file[1].toLowerCase();
+  const ownExtension = file[2].toLowerCase() === "jpeg" ? "jpg" : file[2].toLowerCase();
+  const extensions = [ownExtension, ...PINTEREST_ORIGINAL_EXTENSIONS.filter((ext) => ext !== ownExtension)];
+  return [
+    ...extensions.map((ext) => ({ url: `https://i.pinimg.com/originals/${directories}/${hash}.${ext}`, variant: "original" })),
+    { url: `https://i.pinimg.com/736x/${directories}/${hash}.jpg`, variant: "preview" },
+  ];
+}
+
+async function fetchPinterestOriginal(imageUrl) {
+  const candidates = pinterestOriginalCandidates(imageUrl);
+  let lastError = null;
+  for (const candidate of candidates) {
+    try {
+      const response = await fetchWithTimeout(candidate.url, { credentials: "omit", cache: "no-cache" }, 20_000);
+      if (!response.ok) {
+        lastError = mediaDownloadError(`Pinterest original download failed (${response.status})`, response.status);
+        response.body?.cancel?.().catch?.(() => {});
+        continue;
+      }
+      const contentType = String(response.headers.get("content-type") || "").split(";", 1)[0].trim().toLowerCase();
+      if (contentType && !contentType.startsWith("image/")) {
+        lastError = new Error("Pinterest original did not return an image.");
+        response.body?.cancel?.().catch?.(() => {});
+        continue;
+      }
+      const blob = await response.blob();
+      if (!blob || blob.size < 100) {
+        lastError = new Error("Pinterest original empty/too small");
+        continue;
+      }
+      if (blob.size > MAX_IMAGE_BYTES) {
+        throw new Error("Pinterest original exceeds GravityPort capture size limit.");
+      }
+      return {
+        imageBase64: bufferToBase64(await blob.arrayBuffer()),
+        mimeType: contentType || blob.type || "image/jpeg",
+        finalUrl: response.url || candidate.url,
+        variant: candidate.variant,
+      };
+    } catch (error) {
+      if (error instanceof Error && /exceeds GravityPort capture size limit/.test(error.message)) throw error;
+      lastError = error instanceof Error ? error : new Error(String(error));
+    }
+  }
+  throw lastError || new Error("Pinterest original download failed.");
 }
 
 function migrateSettingsToLocal() {
@@ -2711,6 +2707,8 @@ async function refreshContextMenus() {
       "https://jimeng.jianying.com/*",
       "https://www.midjourney.com/*",
       "https://www.lovart.ai/*",
+      // Pinterest: manual saves only (provider-pinterest.js).
+      ...(globalThis.MosaProviderPolicy?.PINTEREST_DOCUMENT_PATTERNS || []),
     ],
   });
   chrome.contextMenus.create({

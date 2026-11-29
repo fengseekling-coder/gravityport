@@ -31,13 +31,10 @@
   opacity: 1;
 }
 
-/* 有新版扩展：卡头下一行。说明行里的链接默认随说明文字的灰色，这一个要被看见，
-   用正文色加下划线；不用强调色（浅色主题下强调色不排小字）。 */
-.web-capture-update-link,
-.app .settings-card-desc a.web-capture-update-link {
+/* 有新版扩展：卡头下一行。说明文字默认是灰色，这一句要被看见，用正文色；
+   不用强调色（浅色主题下强调色不排小字）。 */
+.app .settings-card-desc.web-capture-update-note {
   color: var(--ui-text);
-  font-size: var(--type-body-size);
-  text-decoration: underline;
 }
 
 /* 「（跟随 App 自动更新）」接在状态和版本号后面，放不下时折到下一行。全角括号左半边
@@ -140,6 +137,12 @@
 .web-capture-tip {
   color: var(--ui-muted);
   font-size: var(--type-body-size);
+}
+
+/* 步骤末尾的「查看图文安装教程」：随说明文字的灰色加下划线（`.web-capture-note a`），
+   和上面的步骤隔开一档。 */
+.web-capture-note .web-capture-guide {
+  margin: var(--space-2) 0 0;
 }
 
 /* 待重试、空间提示和错误提示收成一组，组内 8px，和卡片其他区块之间 12px。 */

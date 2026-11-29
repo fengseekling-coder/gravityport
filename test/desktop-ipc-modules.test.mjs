@@ -16,6 +16,7 @@ test("registerClipboardIpc, registerMiscIpc, and registerLibraryLocationIpc regi
     "paste-from-clipboard",
     "write-clipboard-text",
     "write-clipboard-image",
+    "write-clipboard-remote-image",
     "start-native-file-drag",
     "write-clipboard-files",
     "library-file-flags",

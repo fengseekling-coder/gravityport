@@ -51,6 +51,10 @@ function fakeNativeImage() {
       created.push(path);
       return { isEmpty: () => false };
     },
+    createFromBuffer: (buffer) => {
+      created.push(buffer);
+      return { isEmpty: () => false };
+    },
   };
 }
 
@@ -179,6 +183,40 @@ test("write-clipboard-image copies a library file and refuses out-of-library pat
   assert.equal(nativeImage.created.length, 1);
   assert.equal(existsSync(nativeImage.created[0]), true, "the resolved library file is handed to nativeImage");
   assert.equal(clipboard.calls.writeImage.length, 1);
+});
+
+test("write-clipboard-remote-image copies a Pin image from i.pinimg.com in memory and refuses everything else", async () => {
+  const ipc = makeFakeIpcMain();
+  const clipboard = fakeClipboard();
+  const nativeImage = fakeNativeImage();
+  const fetched = [];
+  const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]);
+  registerClipboardIpc({
+    ipcMain: ipc,
+    trustedRendererEvent: trustByMarker,
+    clipboard,
+    nativeImage,
+    clipboardImageTarget,
+    MAX_CLIPBOARD_TEXT_LENGTH: 1_000_000,
+    getLibraryDir: () => "/unused-by-this-handler",
+    remoteImageFetch: async (url, init) => {
+      fetched.push({ url, credentials: init?.credentials });
+      return new Response(jpeg, { status: 200, headers: { "content-type": "image/jpeg", "content-length": String(jpeg.length) } });
+    },
+  });
+  const handler = ipc.handlers.get("write-clipboard-remote-image");
+  const pin = "https://i.pinimg.com/originals/ab/cd/ef.jpg";
+
+  assert.deepEqual(await handler(untrustedEvent, pin), { ok: false, reason: "unavailable" });
+  for (const url of ["https://evil.example/a.jpg", "http://i.pinimg.com/a.jpg", "https://i.pinimg.com.evil.example/a.jpg", "file:///etc/passwd", 42]) {
+    assert.deepEqual(await handler(trustedEvent, url), { ok: false, reason: "invalid" }, String(url));
+  }
+  assert.deepEqual(fetched, [], "refused URLs never reach the network");
+
+  assert.deepEqual(await handler(trustedEvent, pin), { ok: true });
+  assert.deepEqual(fetched, [{ url: pin, credentials: "omit" }]);
+  assert.equal(clipboard.calls.writeImage.length, 1);
+  assert.deepEqual(nativeImage.created, [jpeg], "decoded from the fetched bytes, never from a file");
 });
 
 // --- C2: installation-id --------------------------------------------------

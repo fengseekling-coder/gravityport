@@ -92,6 +92,8 @@ async function harness({ marker = { schema: 1, installId: "abc", version: "0.15.
   return {
     local, calls, statusBodies, context, pending,
     setInstruction(value) { replyInstruction = value; },
+    // GravityPort rewrites the managed files on disk while this code runs.
+    setMarker(value) { marker = value; },
     async report() { const result = await context.reportCaptureQueueStatus(); await tick(); return result; },
     async beginLiveDelivery() {
       // Same live delivery entry as the queue harness, with the POST held open.
@@ -196,4 +198,63 @@ test("15: numeric dotted versions compare by segment", async () => {
   assert.equal(h.context.compareManagedExtensionVersions("0.15.10", "0.15.9"), 1);
   assert.equal(h.context.compareManagedExtensionVersions("1.0.0", "0.99.99"), 1);
   assert.equal(h.context.compareManagedExtensionVersions("0.15.45", "0.15.45"), 0);
+});
+
+// 11-29: a development build rewrites the files without a new version.
+// Chrome keeps running the copy it loaded, so the version alone cannot tell
+// the running code is stale; the marker's installedAt read at load can.
+const LOADED_AT = "2026-11-28T17:03:00.000Z";
+const REWRITTEN_AT = "2026-11-29T17:00:00.000Z";
+const sameVersionOpts = {
+  marker: { schema: 1, installId: "abc", version: "0.15.46", installedAt: LOADED_AT },
+  current: "0.15.46", disk: "0.15.46", instruction: null,
+};
+const rewrite = { version: "0.15.46", installId: "abc", installedAt: REWRITTEN_AT };
+
+test("16: status reports the install the running code was loaded from", async () => {
+  const h = await harness(sameVersionOpts);
+  h.setMarker({ ...sameVersionOpts.marker, installedAt: REWRITTEN_AT });
+  await h.report();
+  assert.deepEqual(h.statusBodies[0].managedInstall, { installId: "abc", loadedInstalledAt: LOADED_AT },
+    "the loaded install, not the one rewritten on disk since");
+});
+
+test("17: same version rewritten on disk reloads once and records the revision", async () => {
+  const h = await harness(sameVersionOpts);
+  h.setMarker({ ...sameVersionOpts.marker, installedAt: REWRITTEN_AT });
+  await h.context.maybeReloadForManagedUpdate(rewrite);
+  assert.equal(h.calls.length, 1);
+  assert.equal(h.calls[0].stored.version, "0.15.46");
+  assert.equal(h.calls[0].stored.revision, REWRITTEN_AT);
+  assert.equal(h.calls[0].stored.attempts, 1);
+});
+
+for (const [number, label, setup, instruction] of [
+  [18, "disk still holds the loaded install", () => {}, rewrite],
+  [19, "the instruction names another install than the disk", (h) => h.setMarker({ ...sameVersionOpts.marker, installedAt: "2026-11-29T18:00:00.000Z" }), rewrite],
+  [20, "a same-version instruction without installedAt", (h) => h.setMarker({ ...sameVersionOpts.marker, installedAt: REWRITTEN_AT }), { version: "0.15.46", installId: "abc" }],
+]) {
+  test(`${number}: ${label} blocks a same-version reload`, async () => {
+    const h = await harness(sameVersionOpts);
+    setup(h);
+    await h.context.maybeReloadForManagedUpdate(instruction);
+    assert.equal(h.calls.length, 0);
+  });
+}
+
+test("21: a marker without installedAt at load never triggers a same-version reload", async () => {
+  const h = await harness({ ...sameVersionOpts, marker: { schema: 1, installId: "abc", version: "0.15.46" } });
+  h.setMarker({ ...sameVersionOpts.marker, installedAt: REWRITTEN_AT });
+  await h.context.maybeReloadForManagedUpdate(rewrite);
+  assert.equal(h.calls.length, 0, "without a loaded revision the running code cannot be told stale");
+});
+
+test("22: a new revision of the same version starts its own attempt count", async () => {
+  const h = await harness({ ...sameVersionOpts, stored: { mosaManagedReloadV1: {
+    version: "0.15.46", revision: "2026-11-27T10:00:00.000Z", attempts: 3, lastAt: Date.now() - 60_000,
+  } } });
+  h.setMarker({ ...sameVersionOpts.marker, installedAt: REWRITTEN_AT });
+  await h.context.maybeReloadForManagedUpdate(rewrite);
+  assert.equal(h.calls.length, 1);
+  assert.equal(h.calls[0].stored.attempts, 1);
 });

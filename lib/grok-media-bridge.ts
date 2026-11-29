@@ -1,11 +1,12 @@
 import { createHash, randomUUID } from "node:crypto";
-import { createReadStream, watch, type FSWatcher } from "node:fs";
+import { createReadStream } from "node:fs";
 import { lstat, readFile, readdir, realpath, stat } from "node:fs/promises";
 import type { Stats } from "node:fs";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { PIXEL_HASH_VERSION, safePixelDigest } from "./image-pixel-hash.js";
 import { resolveSourceLocations } from "./source-locations.js";
+import { createDirectoryWatch, type WatchImpl } from "./directory-watch.js";
 import {
   canUpgradeMetadata,
   createAssetViaGate,
@@ -40,7 +41,7 @@ interface DeferredObservation { size: number; mtimeMs: number; firstSeenAt: numb
 interface Bridge { start(): Promise<BridgeStatus>; stop(): Promise<void>; reconcile(): Promise<ReconcileResult>; scheduleReconcile(): void; status(): BridgeStatus; }
 interface MediaPromptCall { toolName: string; prompt: string; contextUserPrompt: string; userPrompt: string; aspectRatio: string | null; model: string; callId: string; }
 
-export function createGrokMediaBridge(options: { store?: Store; sessionsDir?: string; projectId?: string; debounceMs?: number; pollIntervalMs?: number; stableWindowMs?: number; nowMs?: () => number; signal?: AbortSignal; } = {}): Bridge {
+export function createGrokMediaBridge(options: { store?: Store; sessionsDir?: string; projectId?: string; debounceMs?: number; pollIntervalMs?: number; stableWindowMs?: number; nowMs?: () => number; signal?: AbortSignal; watchImpl?: WatchImpl; } = {}): Bridge {
   const store = options.store;
   if (!store || typeof store.createAsset !== "function" || typeof store.listAssets !== "function") throw new Error("Grok media bridge requires a GravityPort store.");
   const { grokSessionsDir: sessionsDir } = resolveSourceLocations({
@@ -55,7 +56,8 @@ export function createGrokMediaBridge(options: { store?: Store; sessionsDir?: st
   const processedSignatures = new Map<string, string>();
   const deferredObservations = new Map<string, DeferredObservation>();
   const sessionMetadataCache = new Map<string, CachedSessionMetadata>();
-  let watcher: FSWatcher | null = null; let poller: ReturnType<typeof setInterval> | null = null; let timer: ReturnType<typeof setTimeout> | null = null; let stableRescanTimer: ReturnType<typeof setTimeout> | null = null;
+  const sessionWatch = createDirectoryWatch(sessionsDir, scheduleReconcile, { watchImpl: options.watchImpl });
+  let poller: ReturnType<typeof setInterval> | null = null; let timer: ReturnType<typeof setTimeout> | null = null; let stableRescanTimer: ReturnType<typeof setTimeout> | null = null;
   let enabled = false; let reconciling = false; let reconcileAgain = false;
   let activeReconcile: Promise<ReconcileResult> | null = null; let stopPromise: Promise<void> | null = null;
   const state: Omit<BridgeStatus, "watching" | "polling" | "busy"> = { sessionsDir, enabled: false, lastScanAt: null, lastImportedAt: null, lastImportCount: 0, totalImported: 0, lastSkippedCount: 0, lastError: null, lastErrorCode: null, lastWarning: null, sourceFound: null };
@@ -99,16 +101,16 @@ export function createGrokMediaBridge(options: { store?: Store; sessionsDir?: st
     poller = setInterval(() => { if (enabled) reconcile().catch(() => {}); }, pollIntervalMs);
     return apiStatus();
   }
-  function stop(): Promise<void> { if (stopPromise) return stopPromise; enabled = false; state.enabled = false; reconcileAgain = false; if (timer) clearTimeout(timer); timer = null; if (stableRescanTimer) clearTimeout(stableRescanTimer); stableRescanTimer = null; if (poller) clearInterval(poller); poller = null; watcher?.close(); watcher = null; const currentReconcile = activeReconcile; stopPromise = Promise.resolve(currentReconcile).catch(() => {}).then(() => {}).finally(() => { stopPromise = null; }); return stopPromise; }
+  function stop(): Promise<void> { if (stopPromise) return stopPromise; enabled = false; state.enabled = false; reconcileAgain = false; if (timer) clearTimeout(timer); timer = null; if (stableRescanTimer) clearTimeout(stableRescanTimer); stableRescanTimer = null; if (poller) clearInterval(poller); poller = null; sessionWatch.close(); const currentReconcile = activeReconcile; stopPromise = Promise.resolve(currentReconcile).catch(() => {}).then(() => {}).finally(() => { stopPromise = null; }); return stopPromise; }
   // Task 452: the sessions root may not exist yet when the bridge starts (it
-  // is no longer created on start), so a failed watch() is retried after every
-  // scan instead of leaving the bridge poll-only forever. Same shape as the
-  // Codex bridge's ensureWatchers.
+  // is no longer created on start), so the watcher is re-checked after every
+  // scan instead of leaving the bridge poll-only forever. Task 473: it only
+  // counts as watching while the root really is a directory.
   function ensureWatchers(): void {
     if (!enabled) return;
-    if (!watcher) watcher = createSessionWatcher(sessionsDir, scheduleReconcile, () => { watcher = null; });
+    sessionWatch.ensure();
   }
-  function apiStatus(): BridgeStatus { return { ...state, watching: Boolean(watcher), polling: Boolean(poller), busy: reconciling || reconcileAgain || Boolean(timer) }; }
+  function apiStatus(): BridgeStatus { return { ...state, watching: sessionWatch.watching, polling: Boolean(poller), busy: reconciling || reconcileAgain || Boolean(timer) }; }
   return { start, stop, reconcile, scheduleReconcile, status: apiStatus };
 }
 
@@ -512,19 +514,6 @@ function ratioFromDimensions(w: number | null, h: number | null): string { if (!
 function gcd(l: number, r: number): number { let a = Math.abs(l); let b = Math.abs(r); while (b) [a, b] = [b, a % b]; return a || 1; }
 function mimeTypeForExtension(ext: string): string { return ({ ".apng": "image/apng", ".avif": "image/avif", ".gif": "image/gif", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".svg": "image/svg+xml", ".webp": "image/webp", ".mp4": "video/mp4", ".m4v": "video/x-m4v", ".mov": "video/quicktime", ".webm": "video/webm" } as Record<string, string>)[ext] || "application/octet-stream"; }
 async function walkFiles(root: string): Promise<string[]> { let entries; try { entries = await readdir(root, { withFileTypes: true }); } catch (error: unknown) { if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return []; throw error; } const files: string[] = []; for (const entry of entries) { if (entry.name.startsWith(".") || entry.name.endsWith(".lock")) continue; const entryPath = join(root, entry.name); if (entry.isSymbolicLink()) { if (!entry.isDirectory()) files.push(entryPath); continue; } if (entry.isDirectory()) files.push(...await walkFiles(entryPath)); else if (entry.isFile()) files.push(entryPath); } return files; }
-function createSessionWatcher(root: string, onChange: () => void, onUnavailable: () => void): FSWatcher | null {
-  try {
-    const sessionWatcher = watch(root, { recursive: true }, onChange);
-    sessionWatcher.on("error", () => {
-      sessionWatcher.close();
-      onUnavailable();
-    });
-    return sessionWatcher;
-  } catch {
-    onUnavailable();
-    return null;
-  }
-}
 function lastErrorCodeOf(error: unknown): string | null { const code = (error as NodeJS.ErrnoException | undefined)?.code; return typeof code === "string" && code ? code : null; }
 export async function sha256File(filePath: string): Promise<string> { const hash = createHash("sha256"); await pipeline(createReadStream(filePath), hash); return hash.digest("hex"); }
 function isSafeChildPath(parent: string, child: string): boolean { const p = relative(resolve(parent), resolve(child)); return Boolean(p) && !p.startsWith("..") && !p.includes(`..${sep}`) && !isAbsolute(p); }

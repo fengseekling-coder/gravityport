@@ -839,7 +839,10 @@ function friendlyCaptureError(message) {
   }
 
   function imageForSource(sourceUrl) {
-    return Array.from(document.images || []).find((candidate) => imageSourceFor(candidate)?.url === sourceUrl) || null;
+    // Flow tiles have no direct source; they are found by the source their
+    // capture used (the token's original or the media-id redirect).
+    const sourceOf = currentProvider() === "flow" ? flowTileMediaSource : imageSourceFor;
+    return Array.from(document.images || []).find((candidate) => sourceOf(candidate)?.url === sourceUrl) || null;
   }
 
   function promptRetryKey(provider, sourceUrl, mediaKind = "image") {
@@ -1181,10 +1184,10 @@ function friendlyCaptureError(message) {
     while (flowProbeFailures.size > FLOW_PROBE_FAILURES_MAX) flowProbeFailures.delete(flowProbeFailures.keys().next().value);
   }
 
-  // New /asb/… tiles only carry thumbnail bytes; probe and capture both go
-  // through the same-origin redirect endpoint (already policy-allowed) so the
-  // archived media is the original. Old redirect-src tiles keep their source
-  // unchanged.
+  // Media-id tiles outside flow-image-tile (possibly videos) are probed and
+  // captured through the same-origin redirect endpoint (already
+  // policy-allowed); image tiles use their /asb/ token (see below). Old
+  // redirect-src tiles keep their source unchanged.
   function flowMediaRedirectUrl(mediaId) {
     return `${location.origin}/fx/api/trpc/media.getMediaUrlRedirect?name=${encodeURIComponent(mediaId)}`;
   }
@@ -1193,9 +1196,63 @@ function friendlyCaptureError(message) {
     const direct = imageSourceFor(img);
     if (direct) return direct;
     const mediaId = flowTileMediaId(img);
-    return mediaId
-      ? { kind: "local", url: flowMediaRedirectUrl(mediaId) }
-      : null;
+    if (!mediaId) return null;
+    if (isFlowImageTile(img)) return { kind: "local", url: flowAsbOriginalUrl(flowImageAsbToken(img)) };
+    return { kind: "local", url: flowMediaRedirectUrl(mediaId) };
+  }
+
+  // Flow's media server takes the rendition after "=": a grid tile is
+  // /asb/<token>=s512-rw, the enlarged image in the edit view /asb/<token>=s0.
+  // "=s0" is the original at full size (checked on flow.google.com, 11-29: a
+  // 286×512 tile's token at =s0 loads 768×1376, the Nano Banana Pro 1K
+  // output), and every rendition of one image — grid tile, edit view, the
+  // edit view's rail and history thumbnails — carries the same token. The
+  // media-id redirect endpoint answers flow.google.com with the site's HTML
+  // shell, so image tiles are fetched through their token instead.
+  const FLOW_ASB_TOKEN_PATTERN = /^[A-Za-z0-9_-]+$/;
+
+  function flowAsbToken(value) {
+    const href = flowAsbImageHref(value);
+    if (!href) return "";
+    const rest = new URL(href).pathname.slice("/asb/".length);
+    const token = rest.split("=")[0];
+    return !rest.includes("/") && FLOW_ASB_TOKEN_PATTERN.test(token) ? token : "";
+  }
+
+  function flowAsbOriginalUrl(token) {
+    return `${location.origin}/asb/${token}=s0`;
+  }
+
+  function flowImageAsbToken(img) {
+    return flowAsbToken(img?.currentSrc) || flowAsbToken(elementAttribute(img, "src")) || flowAsbToken(img?.src);
+  }
+
+  // A tile rendered by flow-image-tile is a still image. Other media-id tiles
+  // may stand for a video and keep the probe, which tells the two apart.
+  function isFlowImageTile(img) {
+    return Boolean(flowTileMediaId(img) && ancestorWithTag(img, "flow-image-tile") && flowImageAsbToken(img));
+  }
+
+  // A manual save comes from the element the user pointed at, so it needs no
+  // on-screen floor; the 128px edge still keeps icons and avatars out.
+  function isLoadedFlowAsbImage(img) {
+    if (!(img instanceof HTMLImageElement) || !img.complete) return false;
+    const width = Number(img.naturalWidth || img.width || 0);
+    const height = Number(img.naturalHeight || img.height || 0);
+    return width >= FLOW_TILE_MIN_EDGE && height >= FLOW_TILE_MIN_EDGE;
+  }
+
+  // The element that stands for the image when the prompt is looked up: the
+  // grid tile when it is on the page, otherwise the largest rendition shown.
+  function flowAsbMediaFor(token, fallback) {
+    const renditions = Array.from(document.images || []).filter((candidate) => flowImageAsbToken(candidate) === token);
+    const tile = renditions.find((candidate) => isFlowImageTile(candidate));
+    if (tile) return tile;
+    const area = (candidate) => {
+      const rect = candidate.getBoundingClientRect?.();
+      return rect ? Math.max(0, rect.width) * Math.max(0, rect.height) : 0;
+    };
+    return renditions.reduce((best, candidate) => (area(candidate) > area(best) ? candidate : best), fallback);
   }
 
   async function captureFlowMediaThumbnail(img) {
@@ -1209,6 +1266,18 @@ function friendlyCaptureError(message) {
     try {
       const source = flowTileMediaSource(img);
       if (!source) return false;
+      if (isFlowImageTile(img)) {
+        // The tile's own bytes are the 512px rendition; the payload carries
+        // no size so GravityPort measures the original it downloads.
+        rememberSeen(key);
+        flowProbeFailures.delete(key);
+        const result = await sendCapture("flow", source, img, { trustMediaMetrics: false });
+        if (!result?.response?.ok) {
+          if (handOffNeedsRetry(result?.response)) releaseSeenForRetry(key);
+        }
+        else if (!result.hasPrompt) schedulePromptRetry("flow", source, "image", { trustMediaMetrics: false });
+        return true;
+      }
       const probeResponse = await chrome.runtime.sendMessage({
         type: "mosa.probeFlowMedia",
         url: source.url,
@@ -1284,34 +1353,35 @@ function friendlyCaptureError(message) {
     )) || null;
   }
 
-  // A tile with a media id is saved as its original through the redirect
-  // endpoint, exactly like automatic capture (a video tile saves the video).
-  // An /asb/ image without an id — the enlarged preview — has no original to
-  // ask for, so the image on screen is saved as it is; the generic 512px
-  // floor keeps bare thumbnails out.
+  // Right-click on any rendition of a Flow image — grid tile, the enlarged
+  // image in the edit view, or the edit view's rail and history thumbnails —
+  // saves the original through the shared token at "=s0", never the bytes
+  // on screen. A media-id tile that is not an image tile may stand for a
+  // video and keeps the probe (a video tile saves the video).
   async function saveFlowAsbImage(img) {
     const rejection = "无法保存：请在支持的网站上选择生成的图片";
     const mediaId = flowTileMediaId(img);
-    if (!mediaId) {
-      const href = flowAsbImageHref(img.currentSrc) || flowAsbImageHref(img.src);
-      if (!href || !isVisibleLoadedImage(img, MIN_EDGE)) return { ok: false, error: rejection };
-      const { response } = await sendCapture("flow", { kind: "local", url: href }, img, { captureMode: "manual" });
-      return response || { ok: true };
+    if (mediaId && !isFlowImageTile(img)) {
+      if (!isVisibleFlowMediaThumbnail(img)) return { ok: false, error: rejection };
+      const source = { kind: "local", url: flowMediaRedirectUrl(mediaId) };
+      const probeResponse = await chrome.runtime.sendMessage({ type: "mosa.probeFlowMedia", url: source.url });
+      const probe = probeResponse?.ok ? probeResponse.result : null;
+      if (probe?.mediaKind === "video" && probe.mediaUrl) {
+        const videoSource = { kind: "remote", url: probe.mediaUrl, mimeType: probe.mimeType || "video/mp4" };
+        const { response } = await sendCapture("flow", videoSource, img, { captureMode: "manual", mediaKind: "video", trustMediaMetrics: false });
+        return response || { ok: true };
+      }
+      if (probe?.mediaKind === "image") {
+        const { response } = await sendCapture("flow", source, img, { captureMode: "manual" });
+        return response || { ok: true };
+      }
+      return { ok: false, error: "无法保存：未获取到原图，请稍后重试" };
     }
-    if (!isVisibleFlowMediaThumbnail(img)) return { ok: false, error: rejection };
-    const source = { kind: "local", url: flowMediaRedirectUrl(mediaId) };
-    const probeResponse = await chrome.runtime.sendMessage({ type: "mosa.probeFlowMedia", url: source.url });
-    const probe = probeResponse?.ok ? probeResponse.result : null;
-    if (probe?.mediaKind === "video" && probe.mediaUrl) {
-      const videoSource = { kind: "remote", url: probe.mediaUrl, mimeType: probe.mimeType || "video/mp4" };
-      const { response } = await sendCapture("flow", videoSource, img, { captureMode: "manual", mediaKind: "video", trustMediaMetrics: false });
-      return response || { ok: true };
-    }
-    if (probe?.mediaKind === "image") {
-      const { response } = await sendCapture("flow", source, img, { captureMode: "manual" });
-      return response || { ok: true };
-    }
-    return { ok: false, error: "无法保存：未获取到原图，请稍后重试" };
+    const token = flowImageAsbToken(img);
+    if (!token || !isLoadedFlowAsbImage(img)) return { ok: false, error: rejection };
+    const source = { kind: "local", url: flowAsbOriginalUrl(token) };
+    const { response } = await sendCapture("flow", source, flowAsbMediaFor(token, img), { captureMode: "manual", trustMediaMetrics: false });
+    return response || { ok: true };
   }
 
   function rememberAiStudioSentOutput(generationContextId, source, media, mediaKind, providerPrompt, referenceCountAtSend) {

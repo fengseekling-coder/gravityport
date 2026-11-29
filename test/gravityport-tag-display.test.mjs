@@ -32,12 +32,12 @@ before(async () => {
 });
 
 describe("SMART_SOURCE_GROUPS", () => {
-  it("carries the ten sidebar smart groups intact", () => {
+  it("carries the eleven sidebar smart groups intact", () => {
     assert.deepEqual(td.SMART_SOURCE_GROUPS, [
       ["web-chatgpt", "ChatGPT"], ["web-gemini", "Gemini"],
       ["web-flow", "Flow"], ["web-google-ai-studio", "Google AI Studio"],
       ["web-jimeng", "即梦"], ["web-midjourney", "Midjourney"],
-      ["web-lovart", "Lovart"],
+      ["web-lovart", "Lovart"], ["web-pinterest", "Pinterest"],
       ["codex-generated", "Codex"], ["grok-generated", "Grok"],
       ["cowart-generated", "Cowart"],
     ]);

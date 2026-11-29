@@ -2,6 +2,29 @@
 
 This file records user-visible changes. Internal deployment notes, local paths, and development handoffs are intentionally not tracked in the public repository.
 
+## 0.3.19 — 2026-11-29 / Preview
+
+### Desktop
+
+- Settings → Connect lists the browser extension first, then local AI tools, AI assistants (MCP) and Pinterest. Background capture is a row in the extension card, the AI assistant configuration is folded behind View contents, and the cards share one layout.
+- The sidebar brand bar and Settings entry, and the asset details heading, stay in place while the list and the details scroll.
+- Entering a stack no longer flashes black member thumbnails, and returning from a stack or another view shows the previous position immediately, without an empty frame.
+- Generation records written in the same millisecond are listed in the order they were recorded.
+- Jimeng delete sync is removed: the deletion report route answers 410, its settings are gone, and deleting a work on the Jimeng site no longer moves anything to the trash.
+- The browser extension ships only with the App: the extension card no longer points to a website download, and its install steps link to the illustrated guide on the website. A development build that rewrites the extension without a new version number also reloads it in the browser.
+- Release tooling: a Developer ID signing step is retried once when Apple's timestamp service is unavailable; no behavior change.
+
+### Web Capture
+
+- Extension 0.15.53: Pinterest (`pinterest.com` and its country domains) — Save image to GravityPort in the right-click menu saves the Pin image's original from `i.pinimg.com` with the Pin page as its source.
+- Google Flow on `flow.google.com`: grid images are captured automatically and saved from the right-click menu as the original (`/asb/<id>=s0`); a right-click on the enlarged image or on the edit view's thumbnails saves the original as well. The media-id redirect lookup the extension used no longer answers on this site.
+- Jimeng delete sync is removed from the extension, and the legacy deletion queue is cleared on update.
+- The extension reports which install it was loaded from, so GravityPort can reload it after a same-version rewrite.
+
+### MCP launcher
+
+- `gravityport-mcp` 0.3.19: version bump only.
+
 ## 0.3.18 — 2026-11-26 / Preview
 
 ### Desktop

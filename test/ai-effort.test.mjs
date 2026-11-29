@@ -9,6 +9,7 @@ import test from "node:test";
 
 import {
   AI_EFFORT_LEVELS,
+  AI_EFFORT_ORDER,
   AI_LEARNING_DEFAULT_EFFORT,
   AI_MODELS,
   aiEffortFor,
@@ -23,7 +24,6 @@ import {
   SUMMARY_NOTE_TOKENS,
   SUMMARY_OUTPUT_TOKENS,
   SUMMARY_OUTPUT_TOKENS_BY_EFFORT,
-  effortCostMultiple,
   estimateLearningCost,
   imageTokens,
 } from "../lib/ai/learning-cost.mjs";
@@ -85,17 +85,38 @@ function sseTextResponse(text, model = "claude-sonnet-5-5", usage = { input_toke
 
 test("1. 目录：Claude 表内五档、表外三档、别家/Ollama 空、Claude 自定义同 Claude；aiEffortFor 兜底", () => {
   assert.deepEqual(AI_EFFORT_LEVELS, ["low", "medium", "high", "xhigh", "max"]);
-  assert.deepEqual(AI_LEARNING_DEFAULT_EFFORT, { analysis: "low", summary: "medium" });
+  // 11-29 用户定：所有模型、学习的两步，默认档位都是中档。
+  assert.deepEqual(AI_LEARNING_DEFAULT_EFFORT, { analysis: "medium", summary: "medium" });
 
+  // 11-29：学习也支持 OpenAI、Gemini，它们的文字模型按官方文档登记档位（没写清的不登记，
+  // 调用时不传）。登记了就要有出处和核对日期、档位按从少到多排、都含默认的中档；出图模型不登记。
+  assert.deepEqual(AI_EFFORT_ORDER, ["none", "minimal", "low", "medium", "high", "xhigh", "max"]);
+  const effortSources = {
+    claude: "https://platform.claude.com/docs/en/build-with-claude/effort",
+    openai: "https://developers.openai.com/api/docs/guides/reasoning",
+    gemini: "https://aistudio.google.com/docs/thinking",
+  };
   for (const model of AI_MODELS) {
     if (model.service === "claude") {
       assert.deepEqual(model.efforts, ["low", "medium", "high", "xhigh", "max"]);
-      assert.equal(model.effortSource, "https://platform.claude.com/docs/en/build-with-claude/effort");
-      assert.match(model.effortCheckedAt, /^\d{4}-\d{2}-\d{2}$/, `${model.id} needs the date its effort levels were checked`);
-    } else {
-      assert.equal("efforts" in model, false, `non-claude model ${model.id} must not declare efforts`);
     }
+    if (!("efforts" in model)) continue;
+    assert.equal(model.pricing.kind, "tokens", `${model.id}: only text models declare efforts`);
+    assert.equal(model.effortSource, effortSources[model.service], model.id);
+    assert.match(model.effortCheckedAt, /^\d{4}-\d{2}-\d{2}$/, `${model.id} needs the date its effort levels were checked`);
+    assert.ok(model.efforts.every((level) => AI_EFFORT_ORDER.includes(level)), model.id);
+    assert.deepEqual([...model.efforts].sort((a, b) => AI_EFFORT_ORDER.indexOf(a) - AI_EFFORT_ORDER.indexOf(b)), model.efforts, `${model.id}: ascending`);
+    assert.ok(model.efforts.includes("medium"), `${model.id}: the default effort (medium) must be selectable`);
   }
+  const effortsOf = (id) => AI_MODELS.find((model) => model.id === id).efforts;
+  assert.deepEqual(effortsOf("gpt-6-luna"), ["none", "low", "medium", "high", "xhigh", "max"]);
+  assert.deepEqual(effortsOf("gpt-6.2-sol"), ["low", "medium", "high"], "the model page lists no values: the safe three until verified");
+  assert.deepEqual(effortsOf("gpt-6.1-sol"), ["low", "medium", "high", "xhigh", "max"]);
+  assert.deepEqual(effortsOf("gemini-4-hydrogen"), ["low", "medium", "high", "xhigh"]);
+  assert.deepEqual(effortsOf("gemini-4-carbon"), ["low", "medium", "high"]);
+  assert.deepEqual(effortsOf("gemini-3.1-flash-lite"), ["minimal", "low", "medium", "high"]);
+  assert.equal(effortsOf("gpt-5-nano"), undefined, "deprecated, levels not documented: no effort is sent");
+  assert.equal(effortsOf("gemini-2.5-flash-lite"), undefined, "uses thinkingBudget and does not think by default");
 
   const claude = aiPresetServiceById("claude");
   const openai = aiPresetServiceById("openai");
@@ -121,17 +142,17 @@ test("1. 目录：Claude 表内五档、表外三档、别家/Ollama 空、Claud
   assert.deepEqual(aiEffortLevelsFor(null, "claude-haiku-5-5"), []);
 
   // aiEffortFor：空 → 默认；非法值 → 默认；不在该模型列表里（表外模型存 max）→ 默认；合法保留。
-  assert.equal(aiEffortFor({ model: "claude-haiku-5-5", effort: "" }, "analysis", claude), "low");
+  assert.equal(aiEffortFor({ model: "claude-haiku-5-5", effort: "" }, "analysis", claude), "medium");
   assert.equal(aiEffortFor({ summaryModel: "claude-sonnet-5-5", summaryEffort: "" }, "summary", claude), "medium");
-  assert.equal(aiEffortFor({ model: "claude-haiku-5-5", effort: "turbo" }, "analysis", claude), "low");
+  assert.equal(aiEffortFor({ model: "claude-haiku-5-5", effort: "turbo" }, "analysis", claude), "medium");
   assert.equal(aiEffortFor({ summaryModel: "claude-sonnet-5-5", summaryEffort: "turbo" }, "summary", claude), "medium");
-  assert.equal(aiEffortFor({ model: "claude-discovered-2026", effort: "max" }, "analysis", customClaude), "low");
+  assert.equal(aiEffortFor({ model: "claude-discovered-2026", effort: "max" }, "analysis", customClaude), "medium");
   assert.equal(aiEffortFor({ summaryModel: "claude-discovered-2026", summaryEffort: "max" }, "summary", customClaude), "medium");
   assert.equal(aiEffortFor({ model: "claude-discovered-2026", effort: "high" }, "analysis", customClaude), "high");
   assert.equal(aiEffortFor({ model: "gpt-5-nano", effort: "high" }, "analysis", openai), "");
 });
 
-test("480：Fable 5.2 只进汇总手册和对话大脑——存逐张分析被丢、存汇总和对话大脑照收", async (t) => {
+test("480 / 11-28：Fable 5.2 三个文字用途都能存（模型由用户自己选）", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "mosa-ai-fable-slots-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const store = createAiSettingsStore({ dir });
@@ -141,8 +162,8 @@ test("480：Fable 5.2 只进汇总手册和对话大脑——存逐张分析被�
       brain: { serviceId: "claude", model: "claude-haiku-5-5" },
     },
   });
-  const rejected = await store.applyUpdate({ slots: { analysis: { model: "claude-fable-5-2" } } });
-  assert.equal(rejected.settings.slots.analysis.model, "claude-haiku-5-5", "per-image analysis must not take Fable 5.2");
+  const analysis = await store.applyUpdate({ slots: { analysis: { model: "claude-fable-5-2" } } });
+  assert.equal(analysis.settings.slots.analysis.model, "claude-fable-5-2", "per-image analysis may take Fable 5.2");
   const accepted = await store.applyUpdate({
     slots: {
       analysis: { summaryModel: "claude-fable-5-2", summaryEffort: "xhigh" },
@@ -300,17 +321,17 @@ test("3. 调用：五档 analyzeImage / summarizeGuide 逐格核对参数、重�
     };
   }
 
-  // 改动前基线（不传 effort）：逐字段对比。
+  // 不传 effort 的基线：逐字段对比（11-29 起逐张分析默认中档，上限和超时用中档那一行）。
   const baselineRec = makeRecordingClient();
   await analyzeImage(baselineRec.client, { model: "claude-haiku-5-5", image, metadata, systemPrompt: "SYS_A" });
   await summarizeGuide(baselineRec.client, { model: "claude-sonnet-5-5", userContent: "USER_S", systemPrompt: "SYS_S" });
 
   const analyzeDefaultCall = baselineRec.calls[0];
   assert.equal(analyzeDefaultCall.method, "messages.create");
-  assert.deepEqual(analyzeDefaultCall.opts, { timeout: 60_000, signal: undefined });
+  assert.deepEqual(analyzeDefaultCall.opts, { timeout: 120_000, signal: undefined });
   assert.deepEqual(Object.keys(analyzeDefaultCall.params), ["model", "max_tokens", "system", "messages", "output_config"]);
   assert.equal(analyzeDefaultCall.params.model, "claude-haiku-5-5");
-  assert.equal(analyzeDefaultCall.params.max_tokens, 4000);
+  assert.equal(analyzeDefaultCall.params.max_tokens, 8000);
   assert.equal(analyzeDefaultCall.params.system, "SYS_A");
   assert.deepEqual(analyzeDefaultCall.params.messages, [{
     role: "user",
@@ -320,7 +341,7 @@ test("3. 调用：五档 analyzeImage / summarizeGuide 逐格核对参数、重�
     ],
   }]);
   assert.equal(analyzeDefaultCall.params.output_config.format.type, "json_schema");
-  assert.equal(analyzeDefaultCall.params.output_config.effort, "low");
+  assert.equal(analyzeDefaultCall.params.output_config.effort, "medium");
 
   const summaryDefaultCall = baselineRec.calls[1];
   assert.equal(summaryDefaultCall.method, "beta.messages.stream");
@@ -339,8 +360,8 @@ test("3. 调用：五档 analyzeImage / summarizeGuide 逐格核对参数、重�
   const invalidRec = makeRecordingClient();
   await analyzeImage(invalidRec.client, { model: "claude-haiku-5-5", image, metadata, systemPrompt: "SYS_A", effort: "bogus" });
   await summarizeGuide(invalidRec.client, { model: "claude-sonnet-5-5", userContent: "USER_S", systemPrompt: "SYS_S", effort: "bogus" });
-  assert.equal(invalidRec.calls[0].params.output_config.effort, "low");
-  assert.equal(invalidRec.calls[0].params.max_tokens, 4000);
+  assert.equal(invalidRec.calls[0].params.output_config.effort, "medium");
+  assert.equal(invalidRec.calls[0].params.max_tokens, 8000);
   assert.equal(invalidRec.calls[1].params.output_config.effort, "medium");
   assert.equal(invalidRec.calls[1].params.max_tokens, 32000);
 
@@ -422,14 +443,15 @@ test("3. 调用：五档 analyzeImage / summarizeGuide 逐格核对参数、重�
 
 // ── 4. 报价 ──
 
-test("4. 报价：默认参数与改动前逐位相等；high / max 按表放大；effortCostMultiple 关键点准确", () => {
-  assert.equal(ANALYSIS_OUTPUT_TOKENS, 800);
+test("4. 报价：不带档位按默认的中档算；high / max 按表放大", () => {
+  assert.equal(ANALYSIS_OUTPUT_TOKENS, 1600);
   assert.equal(SUMMARY_OUTPUT_TOKENS, 6000);
-  assert.deepEqual(ANALYSIS_OUTPUT_TOKENS_BY_EFFORT, { low: 800, medium: 1600, high: 3200, xhigh: 4800, max: 6400 });
-  assert.deepEqual(SUMMARY_OUTPUT_TOKENS_BY_EFFORT, { low: 5000, medium: 6000, high: 9000, xhigh: 12000, max: 15000 });
+  // none 是 OpenAI 的「不推理」、minimal 是 Gemini 的最低档（11-29）。
+  assert.deepEqual(ANALYSIS_OUTPUT_TOKENS_BY_EFFORT, { none: 600, minimal: 700, low: 800, medium: 1600, high: 3200, xhigh: 4800, max: 6400 });
+  assert.deepEqual(SUMMARY_OUTPUT_TOKENS_BY_EFFORT, { none: 5000, minimal: 5000, low: 5000, medium: 6000, high: 9000, xhigh: 12000, max: 15000 });
 
   const newImages = [{ width: 1920, height: 1080 }, { width: 800, height: 800 }, { width: null, height: null }];
-  // 改动前基线逐位相等。
+  // 不带档位：两步都按中档的输出量（逐张分析 1600、汇总 6000）。
   const defaultQuote = estimateLearningCost({
     analysisModel: "claude-haiku-5-5",
     summaryModel: "claude-sonnet-5-5",
@@ -437,15 +459,29 @@ test("4. 报价：默认参数与改动前逐位相等；high / max 按表放大
     existingNoteCount: 10,
     summarize: true,
   });
-  assert.equal(defaultQuote.analysisUsd, 0.0017955);
-  assert.equal(defaultQuote.summaryUsd, 0.07224);
-  assert.equal(defaultQuote.summaryCalls, 1);
-  assert.equal(defaultQuote.estimateUsd, 0.0740355);
-  assert.equal(defaultQuote.capUsd, 0.17);
-
-  // high / max 手算对照（输入与默认完全一致，输出换用表值）。
+  // 手算对照：三张图的输入合计 5955 token（Haiku $0.10 / 百万），输出每张 1600（$0.50 / 百万）。
   const imgInputSum = newImages.reduce((sum, img) => sum + imageTokens(img.width, img.height) + ANALYSIS_FIXED_INPUT_TOKENS, 0);
   const sumInput = (10 + newImages.length) * SUMMARY_NOTE_TOKENS + SUMMARY_FIXED_INPUT_TOKENS;
+  assert.equal(imgInputSum, 5955);
+  const expectedDefaultAnalysis = (imgInputSum * 0.1 + 3 * 1600 * 0.5) / 1_000_000;
+  assert.ok(Math.abs(defaultQuote.analysisUsd - expectedDefaultAnalysis) < 1e-12);
+  assert.ok(Math.abs(defaultQuote.analysisUsd - 0.0029955) < 1e-12);
+  assert.equal(defaultQuote.summaryUsd, 0.07224);
+  assert.equal(defaultQuote.summaryCalls, 1);
+  assert.ok(Math.abs(defaultQuote.estimateUsd - 0.0752355) < 1e-12);
+  assert.equal(defaultQuote.capUsd, 0.17);
+  // 明写中档和不带档位是同一个报价。
+  assert.deepEqual(estimateLearningCost({
+    analysisModel: "claude-haiku-5-5",
+    summaryModel: "claude-sonnet-5-5",
+    analysisEffort: "medium",
+    summaryEffort: "medium",
+    newImages,
+    existingNoteCount: 10,
+    summarize: true,
+  }), defaultQuote);
+
+  // high / max 手算对照（输入与默认完全一致，输出换用表值）。
 
   const highQuote = estimateLearningCost({
     analysisModel: "claude-haiku-5-5",
@@ -476,17 +512,6 @@ test("4. 报价：默认参数与改动前逐位相等；high / max 按表放大
   const expectedMaxSummary = (sumInput * 2 + 15000 * 10) / 1_000_000;
   assert.ok(Math.abs(maxQuote.analysisUsd - expectedMaxAnalysis) < 1e-12);
   assert.ok(Math.abs(maxQuote.summaryUsd - expectedMaxSummary) < 1e-12);
-
-  assert.equal(effortCostMultiple("analysis", "low"), 1);
-  assert.equal(effortCostMultiple("analysis", "medium"), 2);
-  assert.equal(effortCostMultiple("analysis", "high"), 4);
-  assert.equal(effortCostMultiple("analysis", "xhigh"), 6);
-  assert.equal(effortCostMultiple("analysis", "max"), 8);
-  assert.equal(effortCostMultiple("summary", "low"), 1);
-  assert.equal(effortCostMultiple("summary", "medium"), 1);
-  assert.equal(effortCostMultiple("summary", "high"), 1.5);
-  assert.equal(effortCostMultiple("summary", "xhigh"), 2);
-  assert.equal(effortCostMultiple("summary", "max"), 2.5);
 });
 
 // ── 5. 学习 runner：报价带档位、途中改设置不影响本次、续跑重新报价用新设置 ──
@@ -782,13 +807,13 @@ test("6. IPC ai-get-state：learningEfforts 在 Claude 预设、汇总存 low、
     }), { status: 200, headers: { "content-type": "application/json" } }),
   });
 
-  // Claude 预设 + Haiku 5.5：analysis 五档、value low、multiples.high === 4。
+  // Claude 预设 + Haiku 5.5：analysis 五档、没选过就是默认的中档；状态里不带花费倍数（11-29 界面不再写倍数）。
   await ipc.handlers.get("ai-save-key")(trustedEvent, "claude", FAKE_KEY);
   let state = await ipc.handlers.get("ai-get-state")(trustedEvent);
   assert.deepEqual(state.learningEfforts.analysis.levels, ["low", "medium", "high", "xhigh", "max"]);
-  assert.equal(state.learningEfforts.analysis.value, "low");
-  assert.equal(state.learningEfforts.analysis.defaultEffort, "low");
-  assert.equal(state.learningEfforts.analysis.multiples.high, 4);
+  assert.equal(state.learningEfforts.analysis.value, "medium");
+  assert.equal(state.learningEfforts.analysis.defaultEffort, "medium");
+  assert.equal("multiples" in state.learningEfforts.analysis, false);
 
   // 汇总存 low → summary value === "low"。
   const upd1 = await ipc.handlers.get("ai-update-settings")(trustedEvent, {
@@ -809,7 +834,7 @@ test("6. IPC ai-get-state：learningEfforts 在 Claude 预设、汇总存 low、
     slots: { analysis: { serviceId: claudeCustomId, model: "claude-ext-preview", summaryModel: "claude-ext-preview" } },
   });
   assert.deepEqual(updExt.state.learningEfforts.analysis.levels, ["low", "medium", "high"]);
-  assert.equal(updExt.state.learningEfforts.analysis.value, "low");
+  assert.equal(updExt.state.learningEfforts.analysis.value, "medium");
   assert.deepEqual(updExt.state.learningEfforts.summary.levels, ["low", "medium", "high"]);
   assert.equal(updExt.state.learningEfforts.summary.value, "medium");
 
@@ -876,8 +901,8 @@ test("7. 界面纯函数：effortChoiceFor 返回正确 patch，effortLabelKey �
     priceLines: { analysis: [], brain: [], image: [] },
     monthTotals: { analysis: 0, brain: 0, image: 0 },
     learningEfforts: {
-      analysis: { levels: ["low", "medium", "high"], value: "low", defaultEffort: "low", multiples: { low: 1, medium: 2, high: 4 } },
-      summary: { levels: ["low", "medium", "high", "xhigh", "max"], value: "medium", defaultEffort: "medium", multiples: { low: 1, medium: 1, high: 1.5, xhigh: 2, max: 2.5 } },
+      analysis: { levels: ["low", "medium", "high"], value: "medium", defaultEffort: "medium" },
+      summary: { levels: ["low", "medium", "high", "xhigh", "max"], value: "medium", defaultEffort: "medium" },
     },
   };
 

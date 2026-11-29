@@ -15,6 +15,7 @@ const uiRoot = join(repositoryRoot, "web", "gravityport");
 
 let buildContextMenu;
 let buildGroupMenu;
+let buildPinterestPinMenu;
 
 before(async () => {
   const compileRoot = await mkdtemp(join(tmpdir(), "mosa-gp-cm-"));
@@ -26,7 +27,7 @@ before(async () => {
     "--moduleResolution", "bundler",
     "--skipLibCheck",
   ], { stdio: "pipe" });
-  ({ buildContextMenu, buildGroupMenu } = await import(join(compileRoot, "context-menus.js")));
+  ({ buildContextMenu, buildGroupMenu, buildPinterestPinMenu } = await import(join(compileRoot, "context-menus.js")));
   after(async () => {
     await rm(compileRoot, { recursive: true, force: true });
   });
@@ -480,5 +481,41 @@ describe("context-menus / raw group-name entries", () => {
     })), "stack-add-to-group").submenu;
     assert.equal(findItem(submenu, "stack-add-to-group:收藏").raw, true);
     assert.equal(findItem(submenu, "stack-add-to-group:收藏").label, "收藏");
+  });
+});
+
+describe("context-menus / Pinterest Pin", () => {
+  const ids = (entries) => entries.map(entryId).join(" ");
+
+  it("a Pin card opens, links and copies the Pin link; the source page only when the Pin has one", () => {
+    assert.equal(ids(buildPinterestPinMenu({ inViewer: false, hasLink: true })),
+      "pinterest-open-viewer pinterest-open-pin pinterest-open-link | pinterest-copy-pin-link");
+    assert.equal(ids(buildPinterestPinMenu({ inViewer: false, hasLink: false })),
+      "pinterest-open-viewer pinterest-open-pin | pinterest-copy-pin-link");
+  });
+
+  it("inside the viewer there is no 在查看器中打开", () => {
+    assert.equal(ids(buildPinterestPinMenu({ inViewer: true, hasLink: true })),
+      "pinterest-open-pin pinterest-open-link | pinterest-copy-pin-link");
+  });
+
+  it("复制图片 leads the copy section when the Pin is an image and the desktop bridge can copy it", () => {
+    assert.equal(ids(buildPinterestPinMenu({ inViewer: false, hasLink: false, canCopyImage: true })),
+      "pinterest-open-viewer pinterest-open-pin | pinterest-copy-image pinterest-copy-pin-link");
+    assert.equal(ids(buildPinterestPinMenu({ inViewer: true, hasLink: true, canCopyImage: true })),
+      "pinterest-open-pin pinterest-open-link | pinterest-copy-image pinterest-copy-pin-link");
+  });
+
+  it("never offers to store Pinterest content (API terms: hand it to the account owner, store nothing)", () => {
+    for (const inViewer of [false, true]) {
+      for (const hasLink of [false, true]) {
+        for (const canCopyImage of [false, true]) {
+          const entries = buildPinterestPinMenu({ inViewer, hasLink, canCopyImage });
+          const labels = entries.filter((entry) => entry.kind === "item").map((entry) => entry.label).join(" ");
+          assert.doesNotMatch(labels, /复制文件|保存|下载|导出|分组|收藏|学习库|堆叠/);
+          assert.ok(entries.every((entry) => entry.kind !== "item" || !entry.danger));
+        }
+      }
+    }
   });
 });
