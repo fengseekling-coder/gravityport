@@ -1,34 +1,50 @@
 {
   "schema": 2,
   "unreleased": {
-    "zh": {
-      "fixed": [
-        "固定侧栏与素材详情的标题行及侧栏底部的设置入口，内容较长时仅中间区域滚动。",
-        "修复 Google Flow 新版页面上图片无法自动收录、右键保存失败的问题，两种方式保存的均为原图。",
-        "修复同一时刻记录的多条生成记录在列表中顺序颠倒的问题。",
-        "修复进出堆叠时缩略图闪黑、返回素材库时短暂卡顿的问题，返回后立即显示原来的位置。"
-      ],
-      "other": [
-        "移除即梦删除同步，在即梦网站删除作品不再影响 GravityPort 中的素材。",
-        "浏览器扩展改为只随 GravityPort 提供并跟随 App 自动更新，官网不再单独提供扩展安装包；设置中的安装步骤附有官网图文教程链接。",
-        "新增在 Pinterest 网页上用浏览器扩展右键保存图片，保存原图并记录所在 Pin 的页面。"
-      ]
-    },
-    "en": {
-      "fixed": [
-        "Kept the sidebar and asset details headers, and the settings entry at the bottom of the sidebar, in place so that only the content between them scrolls.",
-        "Fixed automatic capture and right-click saving of images on the new Google Flow page; both save the original image.",
-        "Fixed generation records made at the same moment being listed out of order.",
-        "Fixed black thumbnail flashes when entering or leaving a stack and a brief stall when returning to the library; the previous position now appears immediately."
-      ],
-      "other": [
-        "Removed Jimeng delete sync; deleting a work on the Jimeng site no longer affects assets in GravityPort.",
-        "Made the browser extension ship only with GravityPort and update with the App; the website no longer offers a separate extension package, and the install steps in Settings link to an illustrated guide on the website.",
-        "Added saving images from Pinterest's website with the browser extension's right-click menu; the original image is saved with the Pin page it came from."
-      ]
-    }
+    "zh": {},
+    "en": {}
   },
   "releases": [
+    {
+      "version": "0.3.19",
+      "date": "2026-11-29",
+      "zh": {
+        "new": [
+          "新增 Pinterest 网页右键保存：通过浏览器扩展的右键菜单保存原图，并记录来源 Pin 页面。"
+        ],
+        "improved": [
+          "重新整理设置中的「连接」页：浏览器扩展排在最前，后台收录开关并入扩展卡片，AI 助手的配置内容默认收起。"
+        ],
+        "fixed": [
+          "侧栏与素材详情的标题行及侧栏底部的设置入口保持固定，内容较长时仅中间区域滚动。",
+          "Google Flow 新版页面上的图片可正常自动收录，也可通过右键菜单保存，保存的均为原图。",
+          "同一时刻记录的多条生成记录按记录先后排列。",
+          "进出堆叠时缩略图不再闪黑，返回素材库时立即回到原来的位置。"
+        ],
+        "other": [
+          "移除即梦删除同步，在即梦网站删除作品不再影响 GravityPort 中的素材。",
+          "浏览器扩展改为只随 GravityPort 提供并随 App 自动更新，官网不再单独提供扩展安装包；设置中的安装步骤附官网图文教程链接。"
+        ]
+      },
+      "en": {
+        "new": [
+          "Added saving images from Pinterest's website through the browser extension's right-click menu; the original image is saved with the Pin page it came from."
+        ],
+        "improved": [
+          "Reorganized the Connect page in Settings: the browser extension comes first, the background capture switch moved into the extension card, and AI assistant configuration is folded by default."
+        ],
+        "fixed": [
+          "Kept the sidebar and asset details headers, and the settings entry at the bottom of the sidebar, in place so that only the content between them scrolls.",
+          "Fixed automatic capture and right-click saving of images on the new Google Flow page; both save the original image.",
+          "Fixed generation records made at the same moment being listed out of order.",
+          "Fixed black thumbnail flashes when entering or leaving a stack; returning to the library now shows the previous position immediately."
+        ],
+        "other": [
+          "Removed Jimeng delete sync; deleting a work on the Jimeng site no longer affects assets in GravityPort.",
+          "Made the browser extension ship only with GravityPort and update with the App; the website no longer offers a separate extension package, and the install steps in Settings link to an illustrated guide on the website."
+        ]
+      }
+    },
     {
       "version": "0.3.18",
       "date": "2026-11-26",
