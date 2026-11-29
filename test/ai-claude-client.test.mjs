@@ -83,7 +83,7 @@ async function summarizeWith(responseHandler, { model = "claude-sonnet-5-5" } = 
 // 行 apiKeyAuth = Bearer；全包没有任何发送 x-api-key 的路径，d.ts 304 行也只把
 // X-Api-Key 当手设 defaultHeaders 提及）。Anthropic API 官方两种鉴权头都收。
 // 这里按 SDK 的真实行为断言，出入写在回报「需要 Claude 定的事」。
-test("请求形状：网址 = baseURL + /v1/messages；Bearer 假密钥；没有 x-api-key 头；redirect/credentials 钉死；body 是 json_schema + effort low；图块在文字块前；没有 temperature/top_p/top_k/thinking", async () => {
+test("请求形状：网址 = baseURL + /v1/messages；Bearer 假密钥；没有 x-api-key 头；redirect/credentials 钉死；body 是 json_schema + 默认的 effort medium；图块在文字块前；没有 temperature/top_p/top_k/thinking", async () => {
   const { calls, outcome } = await analyzeWith(() => jsonResponse(200, {
     id: "msg_1", type: "message", role: "assistant", model: "claude-haiku-5-5",
     content: [{ type: "text", text: JSON.stringify(GOOD_NOTE) }],
@@ -98,9 +98,10 @@ test("请求形状：网址 = baseURL + /v1/messages；Bearer 假密钥；没有
   assert.equal(call.init.redirect, "error");
   assert.equal(call.init.credentials, "omit");
   assert.equal(call.body.model, "claude-haiku-5-5");
-  assert.equal(call.body.max_tokens, 4000);
+  // 11-29 用户定：默认档位是中档，逐张分析不带 effort 时走中档的上限（8000）。
+  assert.equal(call.body.max_tokens, 8000);
   assert.equal(call.body.output_config.format.type, "json_schema");
-  assert.equal(call.body.output_config.effort, "low");
+  assert.equal(call.body.output_config.effort, "medium");
   const [imageBlock, textBlock] = call.body.messages[0].content;
   assert.equal(imageBlock.type, "image");
   assert.equal(imageBlock.source.media_type, "image/webp");
@@ -155,7 +156,7 @@ test("回答前面带 thinking 块照样解析（只认 type=text 的块）", as
   assert.deepEqual(outcome.note, GOOD_NOTE);
 });
 
-test("stop_reason refusal → refusal；max_tokens（解析失败）→ 用 max_tokens 8000 重试一次成功；两次都坏 → bad-output", async () => {
+test("stop_reason refusal → refusal；max_tokens（解析失败）→ 用 max_tokens 16000 重试一次成功；两次都坏 → bad-output", async () => {
   const refused = await analyzeWith(() => jsonResponse(200, {
     id: "msg_4", type: "message", role: "assistant", model: "claude-haiku-5-5",
     content: [{ type: "text", text: "I cannot help with that." }],
@@ -177,8 +178,8 @@ test("stop_reason refusal → refusal；max_tokens（解析失败）→ 用 max_
     }));
   assert.equal(retried.outcome.ok, true);
   assert.deepEqual(retried.outcome.note, GOOD_NOTE);
-  assert.equal(retried.calls[0].body.max_tokens, 4000);
-  assert.equal(retried.calls[1].body.max_tokens, 8000, "retry lifts max_tokens to 8000");
+  assert.equal(retried.calls[0].body.max_tokens, 8000);
+  assert.equal(retried.calls[1].body.max_tokens, 16000, "retry lifts max_tokens to 16000 (the medium row)");
   assert.equal(retried.calls.length, 2);
 
   const bothBad = await analyzeWith(() => jsonResponse(200, {
@@ -400,7 +401,7 @@ test("花费：refusal 那条回答照样计价；max_tokens 截断后重试成�
     ? jsonResponse(200, {
       id: "msg_t", type: "message", role: "assistant", model: "claude-haiku-5-5",
       content: [{ type: "text", text: "{\"subject\": \"cut" }],
-      stop_reason: "max_tokens", usage: { input_tokens: 2276, output_tokens: 4000 },
+      stop_reason: "max_tokens", usage: { input_tokens: 2276, output_tokens: 8000 },
     })
     : jsonResponse(200, {
       id: "msg_ok", type: "message", role: "assistant", model: "claude-haiku-5-5",
@@ -408,11 +409,11 @@ test("花费：refusal 那条回答照样计价；max_tokens 截断后重试成�
       stop_reason: "end_turn", usage: { input_tokens: 2276, output_tokens: 900 },
     })));
   assert.equal(truncatedThenOk.calls.length, 2);
-  assert.equal(truncatedThenOk.calls[1].body.max_tokens, 8000);
+  assert.equal(truncatedThenOk.calls[1].body.max_tokens, 16000);
   assert.equal(truncatedThenOk.outcome.ok, true);
-  const expected = (2276 * 0.1 + 4000 * 0.5) / 1e6 + (2276 * 0.1 + 900 * 0.5) / 1e6;
+  const expected = (2276 * 0.1 + 8000 * 0.5) / 1e6 + (2276 * 0.1 + 900 * 0.5) / 1e6;
   assert.ok(Math.abs(truncatedThenOk.outcome.costUsd - expected) < 1e-12, `both attempts billed, got ${truncatedThenOk.outcome.costUsd}`);
-  assert.equal(truncatedThenOk.outcome.usage.output_tokens, 4900);
+  assert.equal(truncatedThenOk.outcome.usage.output_tokens, 8900);
 
   const summaryRefused = await summarizeWith(() => sseMessageResponse({
     text: "I cannot.", stopReason: "refusal", model: "claude-sonnet-5-5", usage: { input_tokens: 5000, output_tokens: 300 },
