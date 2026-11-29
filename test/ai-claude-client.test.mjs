@@ -212,9 +212,11 @@ test("usage 进 tokenCostUsd：Haiku (2276 in / 800 out) = $0.0006276", async ()
   }));
   assert.ok(Math.abs(outcome.costUsd - 0.0006276) < 1e-12);
   assert.equal(outcome.costKnown, true);
-  // 11-28：模型不在单价表里按最贵一档估算（认不出家族按全表最贵的 Fable $8/$40）：
-  // (10 × 8 + 10 × 40) / 1e6 = 0.00048。
-  assert.ok(Math.abs(usageToCost("mystery-model", { input_tokens: 10, output_tokens: 10 }) - 0.00048) < 1e-15);
+  // 11-28：模型不在单价表里按最贵一档估算。Claude 家族按 Fable $8/$40：
+  // (10 × 8 + 10 × 40) / 1e6 = 0.00048；认不出家族按全表最贵的 GPT-6 Astra $10/$50（11-29）：
+  // (10 × 10 + 10 × 50) / 1e6 = 0.0006。
+  assert.ok(Math.abs(usageToCost("claude-mystery-9", { input_tokens: 10, output_tokens: 10 }) - 0.00048) < 1e-15);
+  assert.ok(Math.abs(usageToCost("mystery-model", { input_tokens: 10, output_tokens: 10 }) - 0.0006) < 1e-15);
 });
 
 test("错误分类：401/403/429（retry-after 0）/500/529/400/连不上；分类结果和 console 里都没有响应体里的假密钥", async () => {

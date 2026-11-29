@@ -25,7 +25,7 @@ import { ensureElectronExecutablePath } from "../desktop-runtime-paths.mjs";
 import { clickAndWait, clickCenter, connectCdp, waitFor as waitForCdp, waitForRendererReady } from "./_cdp.mjs";
 
 export const name = "settings-ai";
-export const description = "real desktop shell + real ai-* IPC: nav has no AI without the switch, localStorage switch reveals two-card AI page, add custom service (127.0.0.1 fake) -> save key (尾号 5678, input cleared, auto-test 连接正常 · 可用 2 个模型) -> replace/cancel -> uses card shows auto-selected models & learning-unsupported note -> remove service cascades the key -> 401 server round auto-tests 密钥不对或没有权限（401） and shows image test-failed note -> remove service -> ai-credentials.json bytes never contain the fake key";
+export const description = "real desktop shell + real ai-* IPC: nav has no AI without the switch, localStorage switch reveals two-card AI page, add custom service (127.0.0.1 fake) -> save key (尾号 5678, input cleared, auto-test 连接正常 · 可用 2 个模型) -> replace/cancel -> uses card shows auto-selected models, no learning note, effort selects on the learning rows only -> remove service cascades the key -> 401 server round auto-tests 密钥不对或没有权限（401） and shows image test-failed note -> remove service -> ai-credentials.json bytes never contain the fake key";
 
 const FAKE_KEY = `sk-test-${"0".repeat(30)}5678`;
 const FAKE_KEY_BODY = FAKE_KEY.slice("sk-test-".length);
@@ -197,7 +197,9 @@ export async function run(ctx) {
     await clickCenter(cdp, `Array.from(document.querySelectorAll('.ai-service-row[data-service-id="${addedServiceId}"] .settings-action-btn')).find((el) => el.textContent.trim() === '取消')`);
     await waitForUi(cdp, `!document.querySelector('.ai-service-row[data-service-id="${addedServiceId}"] .ai-key-input')`, "取消 returns service row to normal");
 
-    // 用途卡：逐张分析、对话大脑、出图三行都显示 Flow 假服务的模型，且逐张分析行提示学习不支持。
+    // 用途卡：逐张分析、对话大脑、出图三行都显示 Flow 假服务的模型。11-29 起 OpenAI 格式的服务也能学习：
+    // 逐张分析默认选单价表里的 GPT-6 Luna，行下不再有「不支持学习」之类的提示（表外模型的单价提示由
+    // learning-guide 流程覆盖）。
     const useDisplays = await cdp.evaluate(`({
       analysis: document.querySelector('.ai-use-row[data-role="analysis"] .ai-use-model .toolbar-select > span')?.textContent?.trim() || '',
       summary: document.querySelector('.ai-use-row[data-role="summary"] .ai-use-model .toolbar-select > span')?.textContent?.trim() || '',
@@ -210,18 +212,20 @@ export async function run(ctx) {
         throw new Error(`use row ${role} did not show Flow 假服务 model: ${JSON.stringify(useDisplays)}`);
       }
     }
-    if (!useDisplays.analysisNote.includes("学习暂时只支持 Claude")) {
-      throw new Error(`analysis row missing learning-unsupported note: ${JSON.stringify(useDisplays)}`);
+    if (useDisplays.analysisNote !== "") {
+      throw new Error(`analysis row on an OpenAI-format service with a priced model should have no note: ${JSON.stringify(useDisplays)}`);
     }
-    // 任务 476：OpenAI 格式服务下，学习两行以及对话大脑、出图均不得出现推理强度下拉。
-    const openaiEffortCounts = await cdp.evaluate(`({
+    // 11-29：OpenAI 格式服务也按单价表登记的档位给推理强度（GPT-6 Luna 有档位、默认中档）；
+    // 学习两行各有一个推理强度下拉，对话大脑、出图任何时候都没有。
+    const openaiEffort = await cdp.evaluate(`({
       analysis: document.querySelectorAll('.ai-use-row[data-role="analysis"] .ai-effort-group').length,
       summary: document.querySelectorAll('.ai-use-row[data-role="summary"] .ai-effort-group').length,
       brain: document.querySelectorAll('.ai-use-row[data-role="brain"] .ai-effort-group').length,
       image: document.querySelectorAll('.ai-use-row[data-role="image"] .ai-effort-group').length,
+      analysisText: document.querySelector('.ai-use-row[data-role="analysis"] .ai-effort-group .toolbar-select > span')?.textContent?.trim() || '',
     })`);
-    if (openaiEffortCounts.analysis !== 0 || openaiEffortCounts.summary !== 0 || openaiEffortCounts.brain !== 0 || openaiEffortCounts.image !== 0) {
-      throw new Error(`OpenAI custom service should have zero effort selects: ${JSON.stringify(openaiEffortCounts)}`);
+    if (openaiEffort.analysis !== 1 || openaiEffort.summary !== 1 || openaiEffort.brain !== 0 || openaiEffort.image !== 0 || openaiEffort.analysisText !== "推理强度 中") {
+      throw new Error(`OpenAI custom service with GPT-6 Luna should show one effort select (中) on each learning row only: ${JSON.stringify(openaiEffort)}`);
     }
 
     // --- Round 4: 展开 → 删除此服务 (key cascades, uses fall back to 未选择) ---

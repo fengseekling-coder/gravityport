@@ -204,10 +204,16 @@ test("blocked：no-service（没选分析服务）", async (t) => {
   assert.equal(quote.blocked, "no-service");
 });
 
-for (const serviceId of ["openai", "ollama"]) {
-  test(`blocked：unsupported-service（${serviceId}）`, async (t) => {
-    const quote = await quoteBlocked(t, { libraryName: `不支持-${serviceId}`, setup: { autoSelect: serviceId, key: null } });
-    assert.equal(quote.blocked, "unsupported-service", serviceId);
+test("blocked：unsupported-service（只剩本机 Ollama）", async (t) => {
+  const quote = await quoteBlocked(t, { libraryName: "不支持-ollama", setup: { autoSelect: "ollama", key: null } });
+  assert.equal(quote.blocked, "unsupported-service");
+});
+
+// 11-29：学习也支持 OpenAI、Gemini —— 选了它们不再被拦成「不支持」，没存密钥就是 no-key。
+for (const serviceId of ["openai", "gemini"]) {
+  test(`blocked：no-key（选了 ${serviceId} 没存密钥，不再是 unsupported-service）`, async (t) => {
+    const quote = await quoteBlocked(t, { libraryName: `没密钥-${serviceId}`, setup: { autoSelect: serviceId, key: null } });
+    assert.equal(quote.blocked, "no-key", serviceId);
   });
 }
 

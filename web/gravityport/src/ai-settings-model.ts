@@ -90,10 +90,10 @@ export function defaultModelFor(state: AiState, service: AiServiceState, role: M
   return model ? model.id : ""
 }
 
-// 学习暂时只支持 Claude（含 Claude 格式的自定义服务）；同 learning-runner.mjs:105。
+// 学习支持 Claude、OpenAI、Gemini 和两种格式的自定义服务（11-29）；只有本机 Ollama 还没有
+// 实现。同主进程学习调用分发的 learningProviderFor。
 export function learningSupported(service: AiServiceState): boolean {
-  if (isOllamaService(service)) return false
-  return serviceFamily(service) === "claude"
+  return !isOllamaService(service)
 }
 
 function orderedServices(state: AiState): AiServiceState[] {
@@ -386,6 +386,9 @@ export type SlotChoice = {
 }
 
 const EFFORT_LABEL_KEYS: Record<string, string> = {
+  // none 是 OpenAI 的「不推理」，minimal 是 Gemini 3.x Flash-Lite 的最低一档。
+  none: "不推理",
+  minimal: "最低",
   low: "低",
   medium: "中",
   high: "高",

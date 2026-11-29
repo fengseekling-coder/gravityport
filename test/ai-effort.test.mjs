@@ -9,6 +9,7 @@ import test from "node:test";
 
 import {
   AI_EFFORT_LEVELS,
+  AI_EFFORT_ORDER,
   AI_LEARNING_DEFAULT_EFFORT,
   AI_MODELS,
   aiEffortFor,
@@ -87,15 +88,35 @@ test("1. 目录：Claude 表内五档、表外三档、别家/Ollama 空、Claud
   // 11-29 用户定：所有模型、学习的两步，默认档位都是中档。
   assert.deepEqual(AI_LEARNING_DEFAULT_EFFORT, { analysis: "medium", summary: "medium" });
 
+  // 11-29：学习也支持 OpenAI、Gemini，它们的文字模型按官方文档登记档位（没写清的不登记，
+  // 调用时不传）。登记了就要有出处和核对日期、档位按从少到多排、都含默认的中档；出图模型不登记。
+  assert.deepEqual(AI_EFFORT_ORDER, ["none", "minimal", "low", "medium", "high", "xhigh", "max"]);
+  const effortSources = {
+    claude: "https://platform.claude.com/docs/en/build-with-claude/effort",
+    openai: "https://developers.openai.com/api/docs/guides/reasoning",
+    gemini: "https://aistudio.google.com/docs/thinking",
+  };
   for (const model of AI_MODELS) {
     if (model.service === "claude") {
       assert.deepEqual(model.efforts, ["low", "medium", "high", "xhigh", "max"]);
-      assert.equal(model.effortSource, "https://platform.claude.com/docs/en/build-with-claude/effort");
-      assert.match(model.effortCheckedAt, /^\d{4}-\d{2}-\d{2}$/, `${model.id} needs the date its effort levels were checked`);
-    } else {
-      assert.equal("efforts" in model, false, `non-claude model ${model.id} must not declare efforts`);
     }
+    if (!("efforts" in model)) continue;
+    assert.equal(model.pricing.kind, "tokens", `${model.id}: only text models declare efforts`);
+    assert.equal(model.effortSource, effortSources[model.service], model.id);
+    assert.match(model.effortCheckedAt, /^\d{4}-\d{2}-\d{2}$/, `${model.id} needs the date its effort levels were checked`);
+    assert.ok(model.efforts.every((level) => AI_EFFORT_ORDER.includes(level)), model.id);
+    assert.deepEqual([...model.efforts].sort((a, b) => AI_EFFORT_ORDER.indexOf(a) - AI_EFFORT_ORDER.indexOf(b)), model.efforts, `${model.id}: ascending`);
+    assert.ok(model.efforts.includes("medium"), `${model.id}: the default effort (medium) must be selectable`);
   }
+  const effortsOf = (id) => AI_MODELS.find((model) => model.id === id).efforts;
+  assert.deepEqual(effortsOf("gpt-6-luna"), ["none", "low", "medium", "high", "xhigh", "max"]);
+  assert.deepEqual(effortsOf("gpt-6.2-sol"), ["low", "medium", "high"], "the model page lists no values: the safe three until verified");
+  assert.deepEqual(effortsOf("gpt-6.1-sol"), ["low", "medium", "high", "xhigh", "max"]);
+  assert.deepEqual(effortsOf("gemini-4-hydrogen"), ["low", "medium", "high", "xhigh"]);
+  assert.deepEqual(effortsOf("gemini-4-carbon"), ["low", "medium", "high"]);
+  assert.deepEqual(effortsOf("gemini-3.1-flash-lite"), ["minimal", "low", "medium", "high"]);
+  assert.equal(effortsOf("gpt-5-nano"), undefined, "deprecated, levels not documented: no effort is sent");
+  assert.equal(effortsOf("gemini-2.5-flash-lite"), undefined, "uses thinkingBudget and does not think by default");
 
   const claude = aiPresetServiceById("claude");
   const openai = aiPresetServiceById("openai");
@@ -425,8 +446,9 @@ test("3. 调用：五档 analyzeImage / summarizeGuide 逐格核对参数、重�
 test("4. 报价：不带档位按默认的中档算；high / max 按表放大", () => {
   assert.equal(ANALYSIS_OUTPUT_TOKENS, 1600);
   assert.equal(SUMMARY_OUTPUT_TOKENS, 6000);
-  assert.deepEqual(ANALYSIS_OUTPUT_TOKENS_BY_EFFORT, { low: 800, medium: 1600, high: 3200, xhigh: 4800, max: 6400 });
-  assert.deepEqual(SUMMARY_OUTPUT_TOKENS_BY_EFFORT, { low: 5000, medium: 6000, high: 9000, xhigh: 12000, max: 15000 });
+  // none 是 OpenAI 的「不推理」、minimal 是 Gemini 的最低档（11-29）。
+  assert.deepEqual(ANALYSIS_OUTPUT_TOKENS_BY_EFFORT, { none: 600, minimal: 700, low: 800, medium: 1600, high: 3200, xhigh: 4800, max: 6400 });
+  assert.deepEqual(SUMMARY_OUTPUT_TOKENS_BY_EFFORT, { none: 5000, minimal: 5000, low: 5000, medium: 6000, high: 9000, xhigh: 12000, max: 15000 });
 
   const newImages = [{ width: 1920, height: 1080 }, { width: 800, height: 800 }, { width: null, height: null }];
   // 不带档位：两步都按中档的输出量（逐张分析 1600、汇总 6000）。

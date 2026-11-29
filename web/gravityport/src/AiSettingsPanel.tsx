@@ -636,7 +636,7 @@ export function AiSettingsPanel({ language }: { language: Language }) {
         text = fillTemplate(tr("{service} 最近一次测试没通过，先在上面检查密钥。"), note.params)
         break
       case "learning-unsupported":
-        text = tr("学习暂时只支持 Claude（含 Claude 格式的自定义服务），选这一家无法开始学习。")
+        text = tr("学习暂时不支持本机 Ollama，选这一家无法开始学习。")
         break
       case "learning-unknown-price":
         text = fillTemplate(tr("{model} 不在单价表里，学习按这家最贵一档的单价估算花费上限。"), note.params)

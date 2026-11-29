@@ -42,14 +42,14 @@ test("tokenCostUsd：单价从 model-catalog 取；缓存写 ×1.25、读 ×0.1�
   assert.equal(tokenCostUsd("gpt-image-2", { inputTokens: 10, outputTokens: 10 }), null);
   assert.equal(tokenCostUsd("gemini-nano-banana-2.1", { inputTokens: 10, outputTokens: 10 }), null);
   // 11-28：不在表里的按这家最贵一档估算（宁可多算）。10 万入 + 10 万出（都在长上下文档以下）：
-  //   Claude → Fable (0.1 × 8 + 0.1 × 40) = 4.8；OpenAI → GPT-6.2 Astra 4.8；
-  //   Gemini → Gemini 4 Argon / Carbon (0.1 × 4 + 0.1 × 20) = 2.4；认不出家族 → 全表最贵 4.8。
+  //   Claude → Fable (0.1 × 8 + 0.1 × 40) = 4.8；OpenAI → GPT-6 Astra (0.1 × 10 + 0.1 × 50) = 6（11-29 补进表）；
+  //   Gemini → Gemini 4 Argon / Carbon (0.1 × 4 + 0.1 × 20) = 2.4；认不出家族 → 全表最贵，也是 GPT-6 Astra 6。
   const sample = { inputTokens: 100_000, outputTokens: 100_000 };
   const near = (actual, expected) => Math.abs(actual - expected) < 1e-12;
   assert.ok(near(tokenCostUsd("claude-sonnet-7", sample), 4.8));
-  assert.ok(near(tokenCostUsd("gpt-7-nova", sample), 4.8));
+  assert.ok(near(tokenCostUsd("gpt-7-nova", sample), 6));
   assert.ok(near(tokenCostUsd("gemini-5-pro", sample), 2.4));
-  assert.ok(near(tokenCostUsd("mystery-model", sample), 4.8));
+  assert.ok(near(tokenCostUsd("mystery-model", sample), 6));
   assert.equal(tokenCostUsd("", sample), null, "no model, no price");
 });
 

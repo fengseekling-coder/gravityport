@@ -19,8 +19,16 @@
 //    3s -> resume -> confirm dialog mentions 剩下的 2 张 -> completes.
 // 7. Switch fake server to 401 -> add 1 image -> start -> auth pause + 打开 AI
 //    设置 opens AI tab -> close -> 放弃这次学习 -> returns to 学新加的 1 张.
+// 7b. Effort high/low on the Claude service -> confirm dialog and fake requests
+//    carry both levels.
+// 7c. A second 127.0.0.1 fake service in OpenAI format (Chat Completions) added via
+//    Settings -> AI -> 其它服务… with its own fake key; analysis + summary switched to
+//    its off-price-table model: unknown-price note, no effort selects, confirm dialog
+//    shows service + bare model name (no tier brackets), learn 2 new images -> log
+//    rows +1; fake server saw json_schema strict, data-URL images, no
+//    reasoning_effort, Bearer <its key>, >=1 summary request.
 // 8. Raw-byte scan of every file in libraryDir and userDataDir (except
-//    ai-credentials.json): fake key must appear nowhere.
+//    ai-credentials.json): neither fake key may appear anywhere.
 import { createServer } from "node:http";
 import { mkdir, readdir, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
@@ -29,11 +37,15 @@ import { ensureElectronExecutablePath } from "../desktop-runtime-paths.mjs";
 import { clickCenter, connectCdp, pointOf, waitFor as waitForCdp, waitForRendererReady } from "./_cdp.mjs";
 
 export const name = "learning-guide";
-export const description = "real desktop shell + fake 127.0.0.1 Claude: AI setup -> first learn (confirm 960px + progress + guide/log) -> entry & run gallery filters -> inline edit auto-lock -> rebuild keeps locked -> revert -> add 6 + pause stops at 4 + resume remaining 2 -> 401 auth pause + open AI settings + discard -> zero secret leak";
+export const description = "real desktop shell + fake 127.0.0.1 Claude: AI setup -> first learn (confirm 960px + progress + guide/log) -> entry & run gallery filters -> inline edit auto-lock -> rebuild keeps locked -> revert -> add 6 + pause stops at 4 + resume remaining 2 -> 401 auth pause + open AI settings + discard -> effort high/low requests -> OpenAI-format custom service learns once (unknown-price note, no effort, json_schema/data-URL/no reasoning_effort) -> zero secret leak";
 
 const FAKE_KEY = `sk-test-${"0".repeat(30)}5678`;
 const FAKE_KEY_BODY = FAKE_KEY.slice("sk-test-".length);
 const FAKE_SERVICE_NAME = "Fake Claude 464";
+const FAKE_OPENAI_KEY = `sk-test-${"1".repeat(30)}9012`;
+const FAKE_OPENAI_KEY_BODY = FAKE_OPENAI_KEY.slice("sk-test-".length);
+const FAKE_OPENAI_SERVICE_NAME = "Fake OpenAI 1129";
+const FAKE_OPENAI_MODEL = "flow-gpt-a";
 const LIBRARY_NAME = "学习手册测试库";
 
 export async function run(ctx) {
@@ -42,6 +54,7 @@ export async function run(ctx) {
   await mkdir(guiRoot, { recursive: true });
 
   const fakeClaude = await startFakeClaudeServer();
+  const fakeOpenAi = await startFakeOpenAiServer();
   const port = await freePort();
   const cdpPort = await freePort();
   const pidFile = join(guiRoot, "pid.txt");
@@ -683,13 +696,175 @@ export async function run(ctx) {
       throw new Error(`expected summarize requests with effort=low, got ${JSON.stringify(effortRunRequests)}`);
     }
 
+    // ── Step 7c (11-29): OpenAI-format custom service learns once via Chat Completions ──
+    const openAiLogRowsBefore = await cdp.evaluate(`document.querySelectorAll('.learn-log-row').length`);
+    await clickCenter(cdp, `document.querySelector('.user-button')`);
+    await waitForUi(cdp, `Boolean(document.querySelector('.settings-modal'))`, "settings modal open for OpenAI service");
+    await clickCenter(
+      cdp,
+      `Array.from(document.querySelectorAll('.settings-nav button')).find((b) => b.textContent.trim() === 'AI')`,
+    );
+    await waitForUi(
+      cdp,
+      `Boolean(document.querySelector('.settings-modal .ai-uses')) && (Boolean(document.querySelector('.ai-add-select .toolbar-select')) || Array.from(document.querySelectorAll('.ai-quick-add .settings-action-btn')).some((el) => el.textContent.includes('其它服务')))`,
+      "AI settings with add-service trigger for OpenAI",
+    );
+    const hasHeaderAdd2 = await cdp.evaluate(`Boolean(document.querySelector('.ai-add-select .toolbar-select'))`);
+    if (hasHeaderAdd2) {
+      await clickCenter(cdp, `document.querySelector('.ai-add-select .toolbar-select')`);
+      await waitForUi(
+        cdp,
+        `Array.from(document.querySelectorAll('.toolbar-select-menu .toolbar-select-option')).some((el) => el.textContent.includes('其它服务'))`,
+        "other-service menu option (openai)",
+      );
+      await clickCenter(
+        cdp,
+        `Array.from(document.querySelectorAll('.toolbar-select-menu .toolbar-select-option')).find((el) => el.textContent.includes('其它服务'))`,
+      );
+    } else {
+      await clickCenter(
+        cdp,
+        `Array.from(document.querySelectorAll('.ai-quick-add .settings-action-btn')).find((el) => el.textContent.includes('其它服务'))`,
+      );
+    }
+    await waitForUi(cdp, `Boolean(document.querySelector('.ai-add-form'))`, "add OpenAI service form open");
+    await clickCenter(cdp, `document.querySelector('.ai-add-form input.ai-text-input')`);
+    await cdp.send("Input.insertText", { text: FAKE_OPENAI_SERVICE_NAME });
+    await clickCenter(
+      cdp,
+      `Array.from(document.querySelectorAll('.ai-add-form .segmented button')).find((b) => b.textContent.includes('OpenAI 格式'))`,
+    );
+    await clickCenter(cdp, `document.querySelector('.ai-add-form input[type="url"]')`);
+    await cdp.send("Input.insertText", { text: `${fakeOpenAi.url}/v1` });
+    await clickCenter(
+      cdp,
+      `Array.from(document.querySelectorAll('.ai-add-actions .settings-action-btn')).find((b) => b.textContent.trim() === '添加')`,
+    );
+    await waitForUi(cdp, `!document.querySelector('.ai-add-form')`, "add OpenAI service form closed");
+    await waitForUi(
+      cdp,
+      `Boolean(document.querySelector('.ai-service-row.editing[data-service-id] .ai-key-input'))`,
+      "OpenAI service row in edit mode",
+    );
+    const openAiServiceId = await cdp.evaluate(
+      `document.querySelector('.ai-service-row.editing[data-service-id]')?.getAttribute('data-service-id') || ''`,
+    );
+    if (!openAiServiceId) throw new Error("OpenAI service row missing data-service-id");
+    await clickCenter(cdp, `document.querySelector('.ai-service-row.editing .ai-key-input')`);
+    await cdp.send("Input.insertText", { text: FAKE_OPENAI_KEY });
+    await clickCenter(
+      cdp,
+      `Array.from(document.querySelectorAll('.ai-service-row.editing .settings-action-btn')).find((b) => b.textContent.trim() === '保存')`,
+    );
+    await waitForUi(
+      cdp,
+      `document.querySelector('.ai-service-row[data-service-id="${openAiServiceId}"] .ai-status-line')?.textContent?.includes('连接正常') && !document.querySelector('.ai-service-row[data-service-id="${openAiServiceId}"] .ai-key-input')`,
+      "OpenAI service key saved and auto-test ok",
+    );
+
+    // 逐张分析换到这家的表外模型（连带把汇总换成这一家），汇总再确认是同一个模型。
+    const pickModel = async (role, label) => {
+      await clickCenter(cdp, `document.querySelector('.ai-use-row[data-role="${role}"] .ai-use-model .toolbar-select')`);
+      await waitForUi(
+        cdp,
+        `Array.from(document.querySelectorAll('.toolbar-select-menu .toolbar-select-option')).some((el) => el.querySelector('.option-label')?.textContent.trim() === '${label}')`,
+        `${role} menu lists ${label}`,
+      );
+      await clickCenter(
+        cdp,
+        `Array.from(document.querySelectorAll('.toolbar-select-menu .toolbar-select-option')).find((el) => el.querySelector('.option-label')?.textContent.trim() === '${label}')`,
+      );
+      await waitForUi(
+        cdp,
+        `(document.querySelector('.ai-use-row[data-role="${role}"] .ai-use-model .toolbar-select > span')?.textContent || '').includes('${label}')`,
+        `${role} switched to ${label}`,
+      );
+    };
+    await pickModel("analysis", FAKE_OPENAI_MODEL);
+    const summaryShowsModel = await cdp.evaluate(
+      `(document.querySelector('.ai-use-row[data-role="summary"] .ai-use-model .toolbar-select > span')?.textContent || '').includes('${FAKE_OPENAI_MODEL}')`,
+    );
+    if (!summaryShowsModel) await pickModel("summary", FAKE_OPENAI_MODEL);
+    const openAiRows = await cdp.evaluate(`({
+      analysisNote: document.querySelector('.ai-use-row[data-role="analysis"] .ai-note')?.textContent?.trim() || '',
+      analysisEffort: document.querySelectorAll('.ai-use-row[data-role="analysis"] .ai-effort-group').length,
+      summaryEffort: document.querySelectorAll('.ai-use-row[data-role="summary"] .ai-effort-group').length,
+      summaryText: document.querySelector('.ai-use-row[data-role="summary"] .ai-use-model .toolbar-select > span')?.textContent || '',
+    })`);
+    if (!openAiRows.analysisNote.includes("不在单价表里") || !openAiRows.analysisNote.includes("最贵一档") || openAiRows.analysisNote.includes("不支持")) {
+      throw new Error(`OpenAI analysis row should show the unknown-price note only: ${JSON.stringify(openAiRows)}`);
+    }
+    if (openAiRows.analysisEffort !== 0 || openAiRows.summaryEffort !== 0 || !openAiRows.summaryText.includes(FAKE_OPENAI_MODEL)) {
+      throw new Error(`OpenAI learning rows should have no effort select and summary on ${FAKE_OPENAI_MODEL}: ${JSON.stringify(openAiRows)}`);
+    }
+    await clickCenter(cdp, `document.querySelector('.settings-modal .modal-close')`);
+    await waitForUi(cdp, `!document.querySelector('.settings-modal')`, "settings closed after OpenAI switch");
+
+    // 学习库里再加 2 张图，用这家学一次。
+    const openAiIds = [];
+    for (let i = 0; i < 2; i += 1) {
+      openAiIds.push(await stageAndCreateAsset(ctx, origin, `lg-openai-${i + 1}.png`, [150 + i * 30, 110, 60], `openai poster ${i + 1}`));
+    }
+    await ctx.api(origin, "POST", `/api/learning-libraries/${encodeURIComponent(libraryId)}/members`, {
+      projectId: "default",
+      assetIds: openAiIds,
+    });
+    await waitForPendingCount(ctx, origin, libraryId, 2);
+    await ensureGuideTabActive(cdp);
+    await waitForUi(
+      cdp,
+      `Boolean(document.querySelector('.learn-footer-btn')?.textContent?.includes('学新加的 2 张'))`,
+      "footer shows 学新加的 2 张",
+      20000,
+    );
+    await clickCenter(cdp, `document.querySelector('.learn-footer-btn')`);
+    await waitForUi(cdp, `Boolean(document.querySelector('dialog.ui-dialog[open]'))`, "OpenAI learn confirm opens");
+    const openAiConfirm = await cdp.evaluate(`document.querySelector('dialog.ui-dialog[open]').textContent`);
+    if (!openAiConfirm.includes(FAKE_OPENAI_SERVICE_NAME) || !openAiConfirm.includes(FAKE_OPENAI_MODEL)) {
+      throw new Error(`OpenAI confirm dialog missing service or model name: ${openAiConfirm}`);
+    }
+    if (openAiConfirm.includes(`${FAKE_OPENAI_MODEL}（`) || openAiConfirm.includes(`${FAKE_OPENAI_MODEL}(`)) {
+      throw new Error(`OpenAI confirm dialog should not append an effort bracket to the model name: ${openAiConfirm}`);
+    }
+    const reqBeforeOpenAi = fakeOpenAi.state.requests.length;
+    await clickCenter(
+      cdp,
+      `Array.from(document.querySelectorAll('dialog.ui-dialog[open] .ui-dialog-actions button')).find((b) => b.textContent.trim() === '开始学习')`,
+    );
+    await waitForUi(
+      cdp,
+      `Boolean(document.querySelector('.learn-footer-btn')?.textContent?.includes('重新整理手册')) && !document.querySelector('.learn-library-title')?.textContent?.includes('未学习') && document.querySelectorAll('.learn-log-row').length === ${Number(openAiLogRowsBefore) + 1}`,
+      "OpenAI learn completes with one more log row",
+      30000,
+    );
+    const openAiRequests = fakeOpenAi.state.requests.slice(reqBeforeOpenAi);
+    const openAiAnalyze = openAiRequests.filter((r) => r.kind === "analyze");
+    const openAiSummary = openAiRequests.filter((r) => r.kind === "summarize");
+    if (openAiAnalyze.length !== 2) {
+      throw new Error(`expected 2 OpenAI analyze requests, got ${JSON.stringify(openAiRequests)}`);
+    }
+    if (openAiSummary.length < 1) {
+      throw new Error(`expected at least 1 OpenAI summarize request, got ${JSON.stringify(openAiRequests)}`);
+    }
+    for (const r of openAiAnalyze) {
+      if (r.model !== FAKE_OPENAI_MODEL) throw new Error(`analyze request used model ${r.model}`);
+      if (r.responseFormatType !== "json_schema" || r.strict !== true) {
+        throw new Error(`analyze request should use strict json_schema: ${JSON.stringify(r)}`);
+      }
+      if (!r.imageUrlIsDataUrl) throw new Error(`analyze request image is not a data:image base64 URL: ${JSON.stringify(r)}`);
+    }
+    for (const r of openAiRequests) {
+      if (r.reasoningEffort !== "") throw new Error(`off-table model must not send reasoning_effort: ${JSON.stringify(r)}`);
+      if (r.authorization !== `Bearer ${FAKE_OPENAI_KEY}`) throw new Error(`unexpected Authorization on OpenAI request: ${JSON.stringify(r)}`);
+    }
+
     // ── Step 8: Raw byte scan for fake key across libraryDir and userDataDir (except ai-credentials.json) ──
     const leaked = [
-      ...(await scanDirectoryForSecret(ctx.libraryDir, [FAKE_KEY, FAKE_KEY_BODY], new Set())),
-      ...(await scanDirectoryForSecret(ctx.userDataDir, [FAKE_KEY, FAKE_KEY_BODY], new Set(["ai-credentials.json"]))),
+      ...(await scanDirectoryForSecret(ctx.libraryDir, [FAKE_KEY, FAKE_KEY_BODY, FAKE_OPENAI_KEY, FAKE_OPENAI_KEY_BODY], new Set())),
+      ...(await scanDirectoryForSecret(ctx.userDataDir, [FAKE_KEY, FAKE_KEY_BODY, FAKE_OPENAI_KEY, FAKE_OPENAI_KEY_BODY], new Set(["ai-credentials.json"]))),
     ];
     if (leaked.length > 0) {
-      throw new Error(`fake key leaked into files: ${JSON.stringify(leaked)}`);
+      throw new Error(`fake keys leaked into files: ${JSON.stringify(leaked)}`);
     }
 
     return {
@@ -697,6 +872,8 @@ export async function run(ctx) {
       analyzeCountAtPause,
       analyzeCountAfter3s,
       totalSummaryCalls: fakeClaude.state.summaryCount,
+      openAiAnalyzeRequests: openAiAnalyze.length,
+      openAiSummaryRequests: openAiSummary.length,
       leakedFiles: 0,
     };
   } finally {
@@ -707,6 +884,7 @@ export async function run(ctx) {
     } catch {}
     if (waiter.exitCode === null) waiter.kill("SIGTERM");
     await fakeClaude.close();
+    await fakeOpenAi.close();
     await rm(guiRoot, { recursive: true, force: true }).catch(() => {});
   }
 }
@@ -953,6 +1131,127 @@ function startFakeClaudeServer() {
 
     res.writeHead(404, { "content-type": "application/json" });
     res.end(JSON.stringify({ error: "not found" }));
+  });
+
+  return new Promise((resolveServer) => {
+    server.listen(0, "127.0.0.1", () => {
+      const { port } = server.address();
+      resolveServer({
+        port,
+        url: `http://127.0.0.1:${port}`,
+        state,
+        close: () => new Promise((resolveClose) => server.close(() => resolveClose())),
+      });
+    });
+  });
+}
+
+// 假 OpenAI 服务（Chat Completions，只监听本机）：地址按「到 /v1 这层」的自定义服务拼
+// /v1/models 和 /v1/chat/completions；返回的笔记和手册同假 Claude，能过学习结构校验。
+function startFakeOpenAiServer() {
+  const state = { summaryCount: 0, analyzeCount: 0, requests: [] };
+  const note = {
+    subject: "暖橙系静物海报",
+    style_keywords: ["暖橙", "柔光", "胶片感"],
+    palette: [
+      { hex: "#C8742B", role: "main", name: "焦糖橙" },
+      { hex: "#FFF1DC", role: "accent", name: "奶油白" },
+    ],
+    composition: "横版静物居中，四周留白",
+    camera: "近景微俯",
+    lighting: "暖色侧光配柔和阴影",
+    material: "哑光陶瓷与粗麻布",
+    character: "无人物，单件主体",
+    mood_keywords: ["温和", "安静"],
+    prompt_techniques: ["warm side lighting", "soft shadow"],
+    has_text: false,
+  };
+
+  const server = createServer(async (req, res) => {
+    const parsedUrl = new URL(req.url || "/", "http://127.0.0.1");
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const rawBody = Buffer.concat(chunks).toString("utf8");
+    let body = null;
+    try { body = rawBody ? JSON.parse(rawBody) : null; } catch { body = null; }
+
+    if (req.method === "GET" && parsedUrl.pathname === "/v1/models") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ data: [{ id: FAKE_OPENAI_MODEL }] }));
+      return;
+    }
+
+    if (req.method === "POST" && parsedUrl.pathname === "/v1/chat/completions") {
+      const userContent = body?.messages?.[1]?.content;
+      const imagePart = Array.isArray(userContent) ? userContent.find((part) => part?.type === "image_url") : null;
+      const kind = imagePart ? "analyze" : "summarize";
+      state.requests.push({
+        kind,
+        model: body?.model || "",
+        authorization: String(req.headers.authorization || ""),
+        responseFormatType: body?.response_format?.type || "",
+        strict: body?.response_format?.json_schema?.strict,
+        reasoningEffort: typeof body?.reasoning_effort === "string" ? body.reasoning_effort : "",
+        stream: body?.stream === true,
+        imageUrlIsDataUrl: /^data:image\/[a-z0-9.+-]+;base64,/i.test(String(imagePart?.image_url?.url || "")),
+      });
+
+      let text;
+      let usage;
+      if (kind === "analyze") {
+        state.analyzeCount += 1;
+        text = JSON.stringify(note);
+        usage = { prompt_tokens: 1800, completion_tokens: 450 };
+      } else {
+        state.summaryCount += 1;
+        const userText = typeof userContent === "string"
+          ? userContent
+          : Array.isArray(userContent) ? userContent.map((part) => part?.text || "").join("\n") : "";
+        const refs = [...new Set([...userText.matchAll(/#(\d+)\b/g)].map((m) => Number(m[1])).filter((n) => n >= 1))];
+        const allRefs = refs.length ? refs : [1];
+        const subsetRefs = allRefs.length >= 2 ? allRefs.slice(0, 2) : allRefs;
+        text = JSON.stringify({
+          entries: [
+            { section: "positioning", text: "冷蓝与暖橙并存的柔光视觉风格（OpenAI 版）", swatches: [], sources: allRefs },
+            {
+              section: "palette",
+              text: "深蓝打底，辅以焦糖橙点缀。",
+              swatches: [
+                { hex: "#1B3A5C", name: "深海蓝" },
+                { hex: "#C8742B", name: "焦糖橙" },
+              ],
+              sources: subsetRefs,
+            },
+            { section: "composition", text: "主体居中，四周保留呼吸空间。", swatches: [], sources: allRefs },
+            { section: "lighting", text: "柔和侧光，阴影干净。", swatches: [], sources: allRefs },
+          ],
+        });
+        usage = { prompt_tokens: 2400, completion_tokens: 900 };
+      }
+
+      if (body?.stream === true) {
+        const events = [
+          { choices: [{ index: 0, delta: { role: "assistant", content: text }, finish_reason: null }] },
+          { choices: [{ index: 0, delta: {}, finish_reason: "stop" }] },
+          { choices: [], usage },
+        ];
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.end(`${events.map((ev) => `data: ${JSON.stringify(ev)}\n\n`).join("")}data: [DONE]\n\n`);
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({
+        id: `chatcmpl_${state.requests.length}`,
+        object: "chat.completion",
+        model: body?.model || FAKE_OPENAI_MODEL,
+        choices: [{ index: 0, message: { role: "assistant", content: text, refusal: null }, finish_reason: "stop" }],
+        usage,
+      }));
+      return;
+    }
+
+    res.writeHead(404, { "content-type": "application/json" });
+    res.end(JSON.stringify({ error: { message: "not found" } }));
   });
 
   return new Promise((resolveServer) => {
