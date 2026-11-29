@@ -26,18 +26,19 @@
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-  font-size: 16px;
+  /* 11-28：和堆叠、Pinterest 画板等顶栏标题一样 12px 字重 500（原来 16px 600 比同位置的标题大一号）。 */
+  font-size: 12px;
   line-height: var(--space-6);
-  font-weight: 600;
+  font-weight: 500;
   text-align: left;
 }
 .app .learn-library-title .learn-library-name-input {
   width: 220px;
   height: var(--space-6);
   padding: 0 var(--space-2);
-  font-size: 16px;
+  font-size: 12px;
   line-height: var(--space-6);
-  font-weight: 600;
+  font-weight: 500;
   border: 1px solid var(--field-focus);
   border-radius: var(--radius-control);
   background: var(--ui-inset);
