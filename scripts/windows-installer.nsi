@@ -42,6 +42,7 @@ CRCCheck on
 !define UNINSTALLER_NAME "Uninstall ${PRODUCT}.exe"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCT}"
 !define WEBSITE "https://gravityport.azhuilab.com/"
+!define UNINSTALL_RECEIPT "$INSTDIR\uninstall-usage.txt"
 
 !ifdef SIGN_SCRIPT
   ; makensis prefixes the command on Windows so cmd.exe keeps the quotes.
@@ -73,8 +74,8 @@ LangString AppRunning ${LANG_ENGLISH} "${PRODUCT} is running, so the installatio
 LangString AppRunning ${LANG_SIMPCHINESE} "${PRODUCT} 正在运行，无法继续安装。退出 ${PRODUCT} 以及正在使用它的 AI 助手（如 Claude）后，点击「重试」。"
 LangString NeedsWindows10 ${LANG_ENGLISH} "${PRODUCT} requires 64-bit Windows 10 or 11."
 LangString NeedsWindows10 ${LANG_SIMPCHINESE} "${PRODUCT} 需要 64 位 Windows 10 或 11。"
-LangString KeepsLibrary ${LANG_ENGLISH} "${PRODUCT} will be removed from this computer. The library and settings will be kept."
-LangString KeepsLibrary ${LANG_SIMPCHINESE} "将从此电脑中移除 ${PRODUCT}。素材库和设置将保留。"
+LangString KeepsLibrary ${LANG_ENGLISH} "${PRODUCT} will be removed. Your library and settings will be kept. When usage metrics are enabled, the uninstaller reports successful removal using a hash of the installation ID."
+LangString KeepsLibrary ${LANG_SIMPCHINESE} "将移除 ${PRODUCT} 并保留素材库和设置。启用使用统计时，卸载成功后将发送一次安装编号摘要。"
 
 VIProductVersion "${VI_VERSION}"
 VIFileVersion "${VI_VERSION}"
@@ -87,6 +88,7 @@ VIAddVersionKey /LANG=${LANG_ENGLISH} "LegalCopyright" "Copyright 2026 fengseekl
 ; 1 once the installed app has been moved to app.old, so a failed install
 ; can put it back.
 Var MovedAside
+Var RemovedApp
 
 Function .onInit
   SetShellVarContext current
@@ -144,6 +146,13 @@ Section "Install"
   File /r "${APP_DIR}\*"
 
   WriteUninstaller "$INSTDIR\${UNINSTALLER_NAME}"
+  ; Only this installer's app may populate the receipt, after its local
+  ; telemetry gates. A fresh installer starts with an empty receipt.
+  ClearErrors
+  FileOpen $0 "${UNINSTALL_RECEIPT}" w
+  IfErrors noReceipt
+  FileClose $0
+  noReceipt:
   CreateShortcut "$SMPROGRAMS\${PRODUCT}.lnk" "$INSTDIR\app\${EXE_NAME}"
   CreateShortcut "$DESKTOP\${PRODUCT}.lnk" "$INSTDIR\app\${EXE_NAME}"
 
@@ -185,13 +194,52 @@ Function un.onInit
   SetShellVarContext current
 FunctionEnd
 
+Function un.ReportRemoval
+  ReadEnvStr $0 "MOSA_QA_RUN"
+  StrCmp $0 "1" done
+  ReadEnvStr $0 "MOSA_WINDOWS_INSTALLER_REHEARSAL"
+  StrCmp $0 "1" done
+  ClearErrors
+  ReadEnvStr $0 "GRAVITYPORT_DISABLE_TELEMETRY"
+  IfErrors 0 checkOptOut
+  ReadEnvStr $0 "MOSA_DISABLE_TELEMETRY"
+  checkOptOut:
+  StrCmp $0 "1" done
+
+  ClearErrors
+  FileOpen $0 "${UNINSTALL_RECEIPT}" r
+  IfErrors done
+  FileRead $0 $1 65
+  FileClose $0
+  StrLen $2 $1
+  StrCmp $2 64 0 done
+  System::Call 'shlwapi::StrSpnW(w r1, w "0123456789abcdef") i.r2'
+  StrCmp $2 64 0 done
+
+  ; Use only Windows' own curl, with a fixed destination, no redirect and
+  ; a bounded attempt. Offline machines still finish uninstalling.
+  StrCpy $2 "$WINDIR\Sysnative\curl.exe"
+  IfFileExists "$2" send
+  StrCpy $2 "$SYSDIR\curl.exe"
+  IfFileExists "$2" send done
+  send:
+  nsExec::Exec /TIMEOUT=4000 '"$2" --disable --silent --output NUL --connect-timeout 2 --max-time 3 --request POST --header "X-GravityPort-Install-Digest: $1" https://gravityport.azhuilab.com/releases/gravityport/windows-uninstall'
+  Pop $0
+  done:
+FunctionEnd
+
 Section "Uninstall"
   SetAutoClose true
+  StrCpy $RemovedApp 0
   ; Remove only an app folder this installer put there.
   IfFileExists "$INSTDIR\app\${EXE_NAME}" 0 appRemoved
   RMDir /r "$INSTDIR\app.removing"
   !insertmacro MoveAppFolderTo "app.removing"
+  ClearErrors
   RMDir /r "$INSTDIR\app.removing"
+  IfErrors appRemoved
+  IfFileExists "$INSTDIR\app.removing\*.*" appRemoved
+  StrCpy $RemovedApp 1
   appRemoved:
 
   RMDir /r "$INSTDIR\app.old"
@@ -206,6 +254,10 @@ Section "Uninstall"
   Delete "$SMPROGRAMS\${PRODUCT}.lnk"
   Delete "$DESKTOP\${PRODUCT}.lnk"
   DeleteRegKey HKCU "${UNINSTALL_KEY}"
+  ${If} $RemovedApp == 1
+    Call un.ReportRemoval
+  ${EndIf}
+  Delete "${UNINSTALL_RECEIPT}"
   Delete "$INSTDIR\${UNINSTALLER_NAME}"
   RMDir "$INSTDIR"
 SectionEnd
