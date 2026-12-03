@@ -1,16 +1,8 @@
 {
   "schema": 2,
   "unreleased": {
-    "zh": {
-      "other": [
-        "新增 Windows 卸载统计。使用新版安装包时，卸载程序成功移除软件后可发送一次匿名安装编号摘要，关闭使用统计即可停用。"
-      ]
-    },
-    "en": {
-      "other": [
-        "Added Windows uninstall reporting for new installers. After successful removal, the uninstaller can send a hash of the random installation ID. Turning off usage metrics also disables this report."
-      ]
-    }
+    "zh": {},
+    "en": {}
   },
   "releases": [
     {
