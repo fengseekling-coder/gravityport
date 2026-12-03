@@ -1,6 +1,6 @@
-import { createHash, randomUUID } from "node:crypto";
-import { closeSync, existsSync, ftruncateSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 
 export const ANONYMOUS_USAGE_PROFILE_FILE = "anonymous-usage.json";
 export const ANONYMOUS_USAGE_PROFILE_SCHEMA_VERSION = 2;
@@ -8,26 +8,6 @@ export const ANONYMOUS_USAGE_TELEMETRY_VERSION = 2;
 export const ANONYMOUS_USAGE_ANALYTICS_TIME_ZONE = "America/Los_Angeles";
 
 const INSTALLATION_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-
-// Only an installer that supports reporting creates this file, next to the
-// uninstaller and outside the app folder swapped by in-app updates.
-export function updateWindowsUninstallReceipt(executable, installationId) {
-  const appDir = dirname(executable);
-  if (basename(appDir).toLowerCase() !== "app") return;
-  try {
-    const fd = openSync(join(dirname(appDir), "uninstall-usage.txt"), "r+");
-    try {
-      ftruncateSync(fd, 0);
-      if (INSTALLATION_ID_PATTERN.test(installationId)) {
-        writeFileSync(fd, createHash("sha256").update(installationId.toLowerCase()).digest("hex"), "ascii");
-      }
-    } finally {
-      closeSync(fd);
-    }
-  } catch {
-    // Older installers, portable copies and read-only installs have no receipt.
-  }
-}
 
 function profilePath(userDataDir) {
   return join(userDataDir, ANONYMOUS_USAGE_PROFILE_FILE);

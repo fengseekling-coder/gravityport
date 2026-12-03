@@ -7,7 +7,6 @@ import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { createServer as createHttpServer } from "node:http";
 import { mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -17,9 +16,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 import { buildMcpClientConfig } from "../lib/mcp-client-config.mjs";
-import { findMakensis, windowsInstallerArtifactPath } from "../scripts/make-windows-installer.mjs";
-import { generateDesktopIcons } from "../desktop/icon-assets.mjs";
-import { updateWindowsUninstallReceipt } from "../desktop/anonymous-usage.mjs";
+import { windowsInstallerArtifactPath } from "../scripts/make-windows-installer.mjs";
 import { releaseProductNames, resolveReleaseProduct } from "../scripts/release-product.mjs";
 
 const execFileAsync = promisify(execFile);
@@ -43,9 +40,9 @@ const psLiteral = (value) => `'${String(value).replaceAll("'", "''")}'`;
 // Runs an installer or uninstaller and returns its exit code plus the
 // captured output. Review 270 中-2 / task 352: `stdio: "ignore"` left a
 // failure holding nothing but the exit code.
-function run(file, args, env = process.env) {
+function run(file, args) {
   return new Promise((resolveRun, rejectRun) => {
-    const child = spawn(file, args, { stdio: ["ignore", "pipe", "pipe"], windowsHide: true, env });
+    const child = spawn(file, args, { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
     let output = "";
     child.stdout.on("data", (chunk) => { output += String(chunk); });
     child.stderr.on("data", (chunk) => { output += String(chunk); });
@@ -378,58 +375,4 @@ scope("the installed app folder is what the in-app updater replaces", async () =
   const exe = join(process.env.LOCALAPPDATA, "Programs", product, "app", names.windowsExecutableName);
   assert.equal(windowsUpdateTransactionParentDir(exe), join(process.env.LOCALAPPDATA, "Programs", product));
   assert.ok((await stat(join(rootDir, "scripts", "windows-installer.nsi"))).isFile());
-});
-
-scope("the Windows uninstaller reports only successful enabled removals and finishes offline", async () => {
-  const reports = [];
-  const server = createHttpServer((request, response) => {
-    reports.push([request.method, request.url, request.headers["x-gravityport-install-digest"]]);
-    response.writeHead(204).end();
-  });
-  const sandbox = await mkdtemp(join(tmpdir(), "gravityport-uninstall-test-"));
-  const fixture = "GravityPortRemovalTest" + process.pid;
-  const installed = join(process.env.LOCALAPPDATA, "Programs", fixture);
-  assert.equal(existsSync(installed), false);
-  const uninstaller = join(installed, "Uninstall " + fixture + ".exe");
-  const env = { ...process.env, NO_PROXY: "127.0.0.1", GRAVITYPORT_DISABLE_TELEMETRY: "0" };
-  delete env.MOSA_QA_RUN;
-  delete env.MOSA_WINDOWS_INSTALLER_REHEARSAL;
-  try {
-    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-    const endpoint = "/releases/gravityport/windows-uninstall";
-    const production = "https://gravityport.azhuilab.com" + endpoint;
-    const script = await readFile(join(rootDir, "scripts", "windows-installer.nsi"), "utf8");
-    assert.equal(script.split(production).length, 2, "replace the only reporting destination with loopback");
-    const fixtureScript = join(sandbox, "fixture.nsi");
-    await writeFile(fixtureScript, script.replace(production, "http://127.0.0.1:" + server.address().port + endpoint));
-    const payload = join(sandbox, "payload");
-    await mkdir(payload);
-    await writeFile(join(payload, fixture + ".exe"), "fixture for a silent install");
-    const installer = join(sandbox, "setup.exe");
-    const { ico } = await generateDesktopIcons({ outputDir: join(sandbox, "icons") });
-    await execFileAsync(findMakensis(), ["/V2", "/DPRODUCT=" + fixture, "/DVERSION=1.0.0", "/DVI_VERSION=1.0.0.0",
-      "/DAPP_DIR=" + payload, "/DAPP_ICON=" + ico, "/DOUT_FILE=" + installer, fixtureScript], { windowsHide: true });
-    const id = "123e4567-e89b-42d3-a456-426614174000";
-    const digest = createHash("sha256").update(id).digest("hex");
-    async function removeWith(options) {
-      assert.equal((await run(installer, ["/S"])).code, 0);
-      updateWindowsUninstallReceipt(join(installed, "app", fixture + ".exe"), id);
-      assert.equal(await readFile(join(installed, "uninstall-usage.txt"), "utf8"), digest);
-      assert.equal((await run(uninstaller, ["/S"], options)).code, 0);
-      await waitUntil(() => !existsSync(installed), "fixture uninstalled");
-    }
-    await removeWith({ ...env, GRAVITYPORT_DISABLE_TELEMETRY: "1" });
-    assert.deepEqual(reports, []);
-    await removeWith(env);
-    assert.deepEqual(reports, [["POST", endpoint, digest]]);
-    await new Promise((resolve) => server.close(resolve));
-    await removeWith(env);
-  } finally {
-    if (server.listening) await new Promise((resolve) => server.close(resolve));
-    if (existsSync(uninstaller)) {
-      await run(uninstaller, ["/S"], { ...env, GRAVITYPORT_DISABLE_TELEMETRY: "1" });
-      await waitUntil(() => !existsSync(installed), "fixture cleanup");
-    }
-    await rm(sandbox, { recursive: true, force: true });
-  }
 });

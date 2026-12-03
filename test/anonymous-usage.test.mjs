@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -11,26 +10,10 @@ import {
   ANONYMOUS_USAGE_TELEMETRY_VERSION,
   ensureInstallationId,
   prepareAnonymousUsage,
-  updateWindowsUninstallReceipt,
 } from "../desktop/anonymous-usage.mjs";
 
 const FIXED_ID = "123e4567-e89b-42d3-a456-426614174000";
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-
-test("only a supporting Windows installer gets an ID digest, and opting out clears it", () => {
-  const root = mkdtempSync(join(tmpdir(), "gravityport-uninstall-"));
-  const file = join(root, "uninstall-usage.txt");
-  const exe = join(root, "app", "GravityPort.exe");
-  updateWindowsUninstallReceipt(exe, FIXED_ID);
-  assert.equal(existsSync(file), false);
-  writeFileSync(file, "");
-  updateWindowsUninstallReceipt(join(root, "portable", "GravityPort.exe"), FIXED_ID);
-  assert.equal(readFileSync(file, "utf8"), "");
-  updateWindowsUninstallReceipt(exe, FIXED_ID.toUpperCase());
-  assert.equal(readFileSync(file, "utf8"), createHash("sha256").update(FIXED_ID).digest("hex"));
-  updateWindowsUninstallReceipt(exe, "");
-  assert.equal(readFileSync(file, "utf8"), "");
-});
 
 test("anonymous usage creates one random install id and reports first launch once", () => {
   const userDataDir = mkdtempSync(join(tmpdir(), "mosa-usage-"));
