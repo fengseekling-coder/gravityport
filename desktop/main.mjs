@@ -40,7 +40,7 @@ import {
   formatBytesForDialog,
 } from "./update-preflight.mjs";
 import { backgroundUpdateGatesPass, createUpdateScheduler, updateReadyNotificationCopy } from "./update-scheduler.mjs";
-import { ensureInstallationId, prepareAnonymousUsage } from "./anonymous-usage.mjs";
+import { ensureInstallationId, prepareAnonymousUsage, updateWindowsUninstallReceipt } from "./anonymous-usage.mjs";
 import { acknowledgeRenameNotice, evaluateRenameNoticeState } from "./rename-notice.mjs";
 import { openExternalLinkByPolicy } from "./open-external-link.mjs";
 import { clipboardImageTarget } from "./clipboard-image-path.mjs";
@@ -834,8 +834,10 @@ function runAnonymousUsageReport() {
 function startAnonymousUsageLifecycle() {
   // Explicit local opt-out. The daily HEAD ping carries no identifiers beyond
   // a random install id, but the machine owner can still switch it off.
-  if (isTelemetryDisabled()) return;
   if (usageReportTimer || isolationContext.qaRun || !app.isPackaged || expectedServiceIdentity.distribution === "development") return;
+  const disabled = isTelemetryDisabled();
+  if (process.platform === "win32") updateWindowsUninstallReceipt(process.execPath, disabled ? "" : desktopInstallationId);
+  if (disabled) return;
   void runAnonymousUsageReport();
   usageReportTimer = setInterval(() => {
     void runAnonymousUsageReport();

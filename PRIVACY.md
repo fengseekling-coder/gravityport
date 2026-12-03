@@ -2,7 +2,7 @@
 
 Last updated: 2026-11-02
 
-GravityPort is a local-first creative asset library. It does not operate a GravityPort cloud library, advertising system, or remote user account. Packaged desktop builds send the bounded usage signal described below, keyed by a random installation ID, through a bodyless request to the same first-party release endpoint used for update metadata; usage reporting and update-manifest parsing are separate operations.
+GravityPort is a local-first creative asset library. It does not operate a GravityPort cloud library, advertising system, or remote user account. Packaged desktop builds report activity to the first-party release service using a random installation ID. Supported Windows uninstallers can also report a successful removal as described below.
 
 ## Data GravityPort Reads
 
@@ -71,6 +71,8 @@ Packaged GravityPort Desktop sends at most one successful usage report per calen
 - CPU architecture such as `arm64` or `x64`.
 
 GravityPort does not attach library contents, asset counts, Prompt text, filenames, local paths, browser history, provider conversation identifiers, email addresses, names, or account data to this request. A failed usage request is not counted as a successful usage report. Manual update checks do not create extra activity reports. Upgrading from the previous 24-hour protocol permits one report under the new protocol while preserving the existing installation UUID.
+
+With a Windows installer that supports removal reporting, a successful uninstall makes one HTTPS POST to `https://gravityport.azhuilab.com/releases/gravityport/windows-uninstall`. The only usage field is a SHA-256 hash of the existing random installation ID. The service retains the hash for known Windows installations and the first removal report's Pacific calendar date. Each installation counts once. The same telemetry opt-out applies. Offline removals finish normally without a later retry. Older uninstallers, deleting files manually and macOS removals have no removal report. Updating the app through its built-in updater leaves the existing uninstaller in place.
 
 The GravityPort website, installer downloads, update manifests, usage metrics, and feedback are provided by Cloudflare (Pages, Workers, R2, and D1). Requests pass through Cloudflare's network, so Cloudflare sees IP addresses as the network operator, and Cloudflare's own privacy policy applies. GravityPort does not store IP addresses, and the Workers log feature is disabled on the GravityPort Workers (their logs would record full request URLs, and usage-request URLs contain the installation ID).
 
@@ -192,7 +194,7 @@ Feedback is stored in a Cloudflare database and is visible only to the developer
 
 ## Network Boundary
 
-The GravityPort service binds to `127.0.0.1` and is not designed for public exposure. GravityPort does not add remote synchronization. The desktop shell's only GravityPort-operated analytics signal is the bounded usage metadata, keyed by a random installation ID, sent through the separate HTTPS request described above.
+The GravityPort service binds to `127.0.0.1` and is not designed for public exposure. GravityPort does not add remote synchronization. GravityPort-operated analytics use the bounded activity and Windows removal reports described above.
 
 The outbound connections described in the sections above are: the update and usage endpoints under `gravityport.azhuilab.com` (`mosa.azhuilab.com` in 0.3.2 and earlier); the Pinterest authorization relay under `gravityport.azhuilab.com` together with Pinterest's own authorization and API endpoints when you connect Pinterest — once connected, Pin images also load directly from Pinterest's `i.pinimg.com`; and the feedback collection service when you press **Send** on the feedback page. On Windows, for some system languages the embedded browser may additionally download spell-check dictionary files from Google; only dictionary files are downloaded, nothing you type is sent, and Chinese-language systems do not download one. None of them carries your library contents, and Pinterest browsing results are not sent anywhere by GravityPort. The Web Capture extension's requests to `chatgpt.com` for ChatGPT desktop app conversations are made by your browser with your own ChatGPT session; GravityPort itself does not contact OpenAI.
 
