@@ -1,8 +1,16 @@
 {
   "schema": 2,
   "unreleased": {
-    "zh": {},
-    "en": {}
+    "zh": {
+      "fixed": [
+        "修复写备注、标为已整理或替换图片后，按标签搜不到该素材的问题；已受影响的素材库在打开时自动恢复。"
+      ]
+    },
+    "en": {
+      "fixed": [
+        "Fixed assets not being found by tag after writing a note, marking as organized, or replacing the image; libraries already affected are repaired when opened."
+      ]
+    }
   },
   "releases": [
     {
