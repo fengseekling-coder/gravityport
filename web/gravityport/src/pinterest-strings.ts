@@ -43,7 +43,6 @@ export const PINTEREST_EN: Record<string, string> = {
   "浏览 Pinterest 账号里的画板和 Pin。内容直接从 Pinterest 加载。":
     "Browse boards and Pins from a Pinterest account. Content loads directly from Pinterest.",
   "需要重新连接": "Needs reconnection",
-  "今天已用 {used} / {limit} 次": "{used} of {limit} requests used today",
   "断开 Pinterest？": "Disconnect Pinterest?",
   "此电脑上保存的 Pinterest 授权将被移除，需要时可重新连接。":
     "The Pinterest authorization saved on this computer will be removed. It can be reconnected at any time.",
@@ -54,8 +53,7 @@ export const PINTEREST_EN: Record<string, string> = {
   // pinterestErrorMessage outcomes (keep in sync with pinterest-api.ts)
   "尚未连接 Pinterest": "Pinterest isn’t connected",
   "Pinterest 授权已失效。请重新连接。": "Pinterest authorization has expired. Reconnect to continue.",
-  "今日 Pinterest 浏览额度即将用完，明天恢复。":
-    "Today’s Pinterest browsing quota is almost used up. It resets tomorrow.",
+  "Pinterest 未允许读取此账号的内容。": "Pinterest did not allow access to this account’s content.",
   "Pinterest 请求过于频繁，请稍后重试。": "Too many Pinterest requests. Try again later.",
   "无法连接 Pinterest。本机服务所用的端口已被占用。":
     "Couldn’t connect to Pinterest. The port used by the local service is already in use.",

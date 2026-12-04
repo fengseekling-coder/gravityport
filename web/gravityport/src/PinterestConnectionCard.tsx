@@ -100,15 +100,6 @@ export function PinterestConnectionCardView({
           </div>
         </div>
         <p className="settings-card-desc">{t("浏览 Pinterest 账号里的画板和 Pin。内容直接从 Pinterest 加载。")}</p>
-        {connected && status?.quota ? (
-          <p className="settings-card-desc pinterest-connection-quota">
-            {pinterestFormat(
-              "今天已用 {used} / {limit} 次",
-              { used: status.quota.usedToday, limit: status.quota.limit },
-              language
-            )}
-          </p>
-        ) : null}
         {connectionError ? <p className="pinterest-error-text">{t(connectionError)}</p> : null}
         {disconnectError && !confirmOpen ? <p className="pinterest-error-text">{t(disconnectError)}</p> : null}
       </div>

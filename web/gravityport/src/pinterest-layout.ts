@@ -7,7 +7,7 @@
  * when the next page lands.
  */
 
-import type { PinterestPin } from "./pinterest-api.js";
+import type { PinterestBoard, PinterestPin } from "./pinterest-api.js";
 
 /** Height/width ratio used for column balance; 1:1 when dimensions are missing. */
 export function pinAspectRatio(pin: PinterestPin): number {
@@ -40,4 +40,13 @@ export function layoutPinColumns(pins: PinterestPin[], columnCount: number): Pin
   }
 
   return columns;
+}
+
+/**
+ * Boards worth listing: Pinterest's own empty boards (no Pins and no cover)
+ * are hidden. Filtering happens on what the pager has loaded, so paging by
+ * bookmark is never affected.
+ */
+export function visiblePinterestBoards(boards: readonly PinterestBoard[]): PinterestBoard[] {
+  return boards.filter((board) => board.pin_count !== 0 || Boolean(board.cover_url));
 }

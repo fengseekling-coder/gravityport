@@ -18,11 +18,6 @@ export type PinterestStatus = {
   connected: boolean;
   username?: string;
   needsReconnect?: boolean;
-  quota?: {
-    usedToday: number;
-    limit: number;
-    softLimit: number;
-  };
 };
 
 export type PinterestBoard = {
@@ -379,7 +374,7 @@ export function pinterestErrorMessage(error: unknown): string {
   const messages: Record<string, string> = {
     PINTEREST_NOT_CONNECTED: "尚未连接 Pinterest",
     PINTEREST_RECONNECT_REQUIRED: "Pinterest 授权已失效。请重新连接。",
-    PINTEREST_QUOTA_LOW: "今日 Pinterest 浏览额度即将用完，明天恢复。",
+    PINTEREST_ACCESS_DENIED: "Pinterest 未允许读取此账号的内容。",
     PINTEREST_RATE_LIMITED: "Pinterest 请求过于频繁，请稍后重试。",
     PINTEREST_PORT_MISMATCH: "无法连接 Pinterest。本机服务所用的端口已被占用。",
     PINTEREST_UNAVAILABLE: "无法连接 Pinterest。连接服务暂不可用，请稍后重试。",

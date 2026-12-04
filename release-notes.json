@@ -2,11 +2,17 @@
   "schema": 2,
   "unreleased": {
     "zh": {
+      "new": [
+        "开放 Pinterest 连接：在设置的「连接」页连接账号后，可在侧栏实时浏览自己的画板和 Pin。"
+      ],
       "fixed": [
         "修复写备注、标为已整理或替换图片后，按标签搜不到该素材的问题；已受影响的素材库在打开时自动恢复。"
       ]
     },
     "en": {
+      "new": [
+        "Opened Pinterest connections: after connecting an account on the Connect page in Settings, boards and Pins can be browsed live from the sidebar."
+      ],
       "fixed": [
         "Fixed assets not being found by tag after writing a note, marking as organized, or replacing the image; libraries already affected are repaired when opened."
       ]

@@ -14,18 +14,10 @@ import {
 } from "./pinterest-api.js";
 import { useEffect, useRef, useState } from "react";
 
-function readPinterestConnectOpen(): boolean {
-  try {
-    return typeof localStorage !== "undefined" && localStorage.getItem("gravityport.dev.pinterest-connect") === "1";
-  } catch {
-    return false;
-  }
-}
-
-// New Pinterest connections stay closed until Pinterest grants Standard
-// access: Trial access shares 1,000 calls a day across every install. Writing
-// localStorage "gravityport.dev.pinterest-connect"="1" opens them on one machine.
-export const PINTEREST_CONNECT_OPEN: boolean = readPinterestConnectOpen();
+// Pinterest granted Standard access, so first connections are open. Setting
+// this to false brings back 即将上线 in place of the connect button and in the
+// sidebar row.
+export const PINTEREST_CONNECT_OPEN: boolean = true;
 
 /**
  * Whether the guide page and the settings card may offer a connect button.
