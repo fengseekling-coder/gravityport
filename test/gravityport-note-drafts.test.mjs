@@ -38,6 +38,8 @@ function fakeLibrary(options = {}) {
     pending.push({
       project, assetId, text,
       succeed() { const kept = library.answer(text); notes.set(`${project}/${assetId}`, kept); resolveWrite({ id: assetId, note: kept }); },
+      // The library stored the text but the answer never arrived.
+      failAfterStore() { notes.set(`${project}/${assetId}`, library.answer(text)); rejectWrite(Object.assign(new Error("connection reset"), { status: 0 })); },
       fail() { rejectWrite(Object.assign(new Error("Service Unavailable"), { status: 503 })); },
     });
   });
@@ -515,5 +517,139 @@ describe("note drafts", () => {
     library.pending.shift().succeed();
     await saving;
     assert.deepEqual(seenDraft, [null], "when subscribers hear about the note, its draft is already gone");
+  });
+
+  it("a receipt settles only the draft its own submission froze, not a later draft with the same words", async () => {
+    const library = fakeLibrary();
+    const drafts = createNoteDrafts(library.write, (saved) => saved.note);
+    const changes = [];
+    drafts.subscribeChanges((project, assetId) => changes.push(drafts.get(project, assetId)));
+    drafts.keep("default", "a", "A");
+    const first = drafts.save("default", "a", "");
+    drafts.keep("default", "a", "B");
+    const second = drafts.save("default", "a", "");
+    drafts.keep("default", "a", "A"); // typed back to A, not submitted
+    library.pending.shift().succeed();
+    const one = await first;
+    assert.equal(one.status, "saved");
+    assert.equal(one.draftCleared, false, "the answer for A does not settle a draft that is not A's");
+    assert.equal(drafts.get("default", "a"), "A");
+    library.pending.shift().succeed();
+    const two = await second;
+    assert.equal(two.draftCleared, false);
+    assert.equal(drafts.get("default", "a"), "A", "the unsubmitted draft is still there after both answers");
+    assert.equal(library.note("default", "a"), "B");
+    assert.deepEqual(changes, [], "and nobody was told it was settled");
+  });
+
+  it("an old receipt does not settle a same-worded draft started after forget", async () => {
+    const library = fakeLibrary();
+    const drafts = createNoteDrafts(library.write, (saved) => saved.note);
+    drafts.keep("default", "a", "同文");
+    const saving = drafts.save("default", "a", "");
+    drafts.forget("default", "a"); // Trash
+    drafts.keep("default", "a", "同文"); // restored, same words typed again
+    library.pending.shift().succeed();
+    const outcome = await saving;
+    assert.equal(outcome.draftCleared, false);
+    assert.equal(drafts.get("default", "a"), "同文");
+  });
+
+  it("a save behind a failed one is sent even when it looks unchanged: the failed one may have been stored", async () => {
+    const library = fakeLibrary();
+    const drafts = createNoteDrafts(library.write, (saved) => saved.note);
+    drafts.keep("default", "a", "A");
+    const first = drafts.save("default", "a", "");
+    drafts.keep("default", "a", "");
+    const second = drafts.save("default", "a", ""); // the card still says "" so this looks like no change
+    library.pending.shift().failAfterStore(); // stored "A", the answer was lost
+    assert.equal((await first).status, "failed");
+    await settle();
+    assert.equal(library.calls.length, 2, "the empty note is written, not skipped");
+    library.pending.shift().succeed();
+    assert.equal((await second).status, "saved");
+    assert.equal(library.note("default", "a"), "", "the library ends with the later submission");
+    assert.equal(drafts.get("default", "a"), null);
+  });
+
+  it("a save behind a failed and then a good one may still be judged unchanged", async () => {
+    const library = fakeLibrary();
+    const drafts = createNoteDrafts(library.write, (saved) => saved.note);
+    drafts.keep("default", "a", "A");
+    const first = drafts.save("default", "a", "");
+    drafts.keep("default", "a", "B");
+    const second = drafts.save("default", "a", "");
+    drafts.keep("default", "a", "B");
+    const third = drafts.save("default", "a", "");
+    library.pending.shift().fail();
+    await first;
+    await settle();
+    library.pending.shift().succeed();
+    assert.equal((await second).status, "saved");
+    assert.equal((await third).status, "unchanged", "B was written; the baseline is certain again");
+  });
+
+  it("an unchanged save settles the draft and tells the surfaces that follow it", async () => {
+    const library = fakeLibrary();
+    const drafts = createNoteDrafts(library.write, (saved) => saved.note);
+    const changes = [];
+    drafts.subscribeChanges((project, assetId) => changes.push(drafts.get(project, assetId)));
+    drafts.keep("default", "a", "A");
+    const first = drafts.save("default", "a", "");
+    const second = drafts.save("default", "a", ""); // same words again
+    library.pending.shift().succeed();
+    assert.equal((await first).status, "saved");
+    assert.equal((await second).status, "unchanged");
+    assert.equal(drafts.get("default", "a"), null);
+    assert.deepEqual(changes, [null], "heard once, after the draft was gone");
+  });
+
+  it("tells subscribers when Escape or forget voids a draft, and when a retry is withdrawn", async () => {
+    const library = fakeLibrary();
+    const drafts = createNoteDrafts(library.write, (saved) => saved.note);
+    const changes = [];
+    drafts.subscribeChanges((project, assetId) => changes.push(`${assetId}:${drafts.get(project, assetId)}`));
+    drafts.keep("default", "a", "X");
+    const saving = drafts.save("default", "a", "");
+    library.pending.shift().fail();
+    const failed = await saving;
+    assert.equal(drafts.retryable("default", "a", failed.submission), true);
+    drafts.discard("default", "a");
+    assert.equal(drafts.retryable("default", "a", failed.submission), false);
+    drafts.keep("default", "b", "Y");
+    drafts.forget("default", "b");
+    assert.deepEqual(changes, ["a:null", "b:null"]);
+    // A newer submission withdraws the older retry too.
+    drafts.keep("default", "c", "1");
+    const c1 = drafts.save("default", "c", "");
+    library.pending.shift().fail();
+    const failedC = await c1;
+    assert.equal(drafts.retryable("default", "c", failedC.submission), true);
+    drafts.keep("default", "c", "2");
+    void drafts.save("default", "c", "");
+    assert.equal(drafts.retryable("default", "c", failedC.submission), false);
+  });
+
+  it("remembers the note each asset last saved from this window, a bounded number of them", async () => {
+    const library = fakeLibrary();
+    const drafts = createNoteDrafts(library.write, (saved) => saved.note, (saved) => `rev-${saved.note}`);
+    assert.equal(drafts.latestSaved("default", "a"), null);
+    drafts.keep("default", "a", "新");
+    const saving = drafts.save("default", "a", "");
+    library.pending.shift().succeed();
+    await saving;
+    assert.deepEqual(drafts.latestSaved("default", "a"), { note: "新", revision: "rev-新" });
+    for (let index = 0; index < 250; index += 1) {
+      drafts.keep("default", `n${index}`, `x${index}`);
+      const one = drafts.save("default", `n${index}`, "");
+      library.pending.shift().succeed();
+      await one;
+    }
+    assert.equal(drafts.latestSaved("default", "a"), null, "the oldest are dropped");
+    assert.equal(drafts.latestSaved("default", "n249")?.note, "x249");
+    assert.equal(drafts.latestSaved("default", "n49"), null);
+    assert.notEqual(drafts.latestSaved("default", "n50"), null, "200 are kept");
+    drafts.forget("default", "n249");
+    assert.equal(drafts.latestSaved("default", "n249"), null, "a forgotten asset is not remembered");
   });
 });

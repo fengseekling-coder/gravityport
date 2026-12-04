@@ -284,7 +284,7 @@ type NavSnapshot = {
 }
 
 /** One toast action button (task 142): the undo affordance on trash toasts. */
-type ToastAction = { label: string; run: () => void }
+type ToastAction = { label: string; run: () => void; valid?: () => boolean }
 
 type ToastState = { text: string; action?: ToastAction; duration?: number; overViewer?: boolean } | null
 
@@ -1455,6 +1455,11 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     if (!preview) clearWarmedViewerPreviews()
   }, [preview])
   const notify = (text: string) => setToast({ text: tr(text) })
+  // A toast whose action stopped being valid (a note retry whose submission
+  // was superseded or given up) is taken down.
+  useEffect(() => assetNoteDrafts.subscribeChanges(() => {
+    setToast(old => old?.action?.valid && !old.action.valid() ? null : old)
+  }), [])
   const notifyWithAction = (text: string, action: ToastAction, duration = 6000) =>
     setToast({ text: tr(text), action, duration })
   // Task 333 — pairing queue refetch and decision. Every server-side change

@@ -19,7 +19,7 @@ export type InspectorDetailsProps = {
   fillNamed: (text: string, values: Record<string, string | number>) => string
   notify: (text: string) => void
   /** A message with one button; used when a failed save can be retried. */
-  notifyWithAction: (text: string, action: { label: string; run: () => void }, duration?: number) => void
+  notifyWithAction: (text: string, action: { label: string; run: () => void; valid?: () => boolean }, duration?: number) => void
   project: string
   writeText: (text: string) => Promise<void>
   headerLine: string
@@ -109,7 +109,12 @@ export function InspectorDetails(props: InspectorDetailsProps) {
       if (!outcome.retryable) return
       notifyWithAction(
         name ? fillNamed("无法保存「{name}」的备注", { name }) : "无法保存备注",
-        { label: tr("重试"), run: () => retryNoteOf(noteProject, assetId, name, outcome.submission) },
+        {
+          label: tr("重试"),
+          run: () => retryNoteOf(noteProject, assetId, name, outcome.submission),
+          // Withdrawn from the screen once this submission can no longer be retried.
+          valid: () => assetNoteDrafts.retryable(noteProject, assetId, outcome.submission),
+        },
         10000,
       )
       return
@@ -135,9 +140,10 @@ export function InspectorDetails(props: InspectorDetailsProps) {
     void assetNoteDrafts.retry(noteProject, assetId, submission, storedNoteOf(noteProject, assetId))
       .then(outcome => showNoteOutcome(noteProject, assetId, name, outcome))
   }
-  // A save made from the version canvas settles the draft this panel may have
-  // reopened on: the "not saved yet" editor goes away with it.
-  useEffect(() => assetNoteDrafts.subscribe((notedProject, assetId) => {
+  // Whatever settles or voids the draft this panel may have reopened on (a save
+  // made from the version canvas, a save found unchanged, Escape elsewhere):
+  // the "not saved yet" editor goes away with it.
+  useEffect(() => assetNoteDrafts.subscribeChanges((notedProject, assetId) => {
     if (assetNoteDrafts.get(notedProject, assetId) !== null) return
     setNoteEdit(old => old && old.project === notedProject && old.assetId === assetId ? null : old)
   }), [])

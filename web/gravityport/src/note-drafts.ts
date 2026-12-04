@@ -60,6 +60,19 @@ export type NoteDrafts<Saved> = {
    * The draft the save settled is already gone when this is called. Returns
    * the function that stops listening. */
   subscribe(listener: (project: string, assetId: string, saved: Saved) => void): () => void
+  /** Tells `listener` whenever the unsaved state of an asset's note changed
+   * without a new note arriving: its draft was settled (written, found
+   * unchanged), given up (Escape) or forgotten, or a retry offered for it was
+   * withdrawn. State is already updated when this is called. */
+  subscribeChanges(listener: (project: string, assetId: string) => void): () => void
+  /** Whether `retry` would still run this submission. */
+  retryable(project: string, assetId: string, submission: number): boolean
+  /** The note the library last accepted from this window for the asset, with
+   * the record's revision (update time), or null. Bounded: only the most
+   * recently written assets are remembered. A surface that opens later (the
+   * version canvas) starts from it instead of from a snapshot that may be
+   * older. */
+  latestSaved(project: string, assetId: string): { note: string; revision: string } | null
   /** How much the store still holds: drafts, texts kept for saves that are
    * running or waiting, and failed submissions that can be retried. */
   retained(): { drafts: number; written: number; failed: number }
@@ -93,8 +106,23 @@ type Submission = {
 export function createNoteDrafts<Saved>(
   write: (project: string, assetId: string, text: string) => Promise<Saved>,
   noteOf?: (saved: Saved) => string,
+  revisionOf?: (saved: Saved) => string,
 ): NoteDrafts<Saved> {
-  const drafts = new Map<string, string>()
+  // `sub` is the submission that froze this draft as it is now; typing changes
+  // the draft and clears it. A receipt settles the draft only when it is the
+  // very submission the draft still stands for, so a later draft with the same
+  // words (typed back, reopened after Trash and undo) is never settled by an
+  // older answer.
+  const drafts = new Map<string, { text: string; sub: number | null }>()
+  const latestSaved = new Map<string, { note: string; revision: string }>()
+  const changeListeners = new Set<(project: string, assetId: string) => void>()
+  // Ticks of the newest failed write and the newest good write per asset: a
+  // submission that waited behind a failure whose outcome is not known (the
+  // answer may have been lost after the library stored it) cannot be judged
+  // "unchanged" against what the caller saw.
+  const lastFailure = new Map<string, number>()
+  const lastGood = new Map<string, number>()
+  let tick = 0
   const inFlight = new Map<string, Promise<unknown>>()
   // Submissions that are running or waiting, per asset. Everything below that
   // is only needed while one is under way is dropped when this reaches zero.
@@ -112,9 +140,11 @@ export function createNoteDrafts<Saved>(
   const listeners = new Set<(project: string, assetId: string, saved: Saved) => void>()
   let lastSubmission = 0
   const keyOf = (project: string, assetId: string) => `${project}\n${assetId}`
+  const emitChange = (project: string, assetId: string) => { for (const listener of changeListeners) listener(project, assetId) }
+  const MAX_SAVED = 200
 
   const submit = async (
-    project: string, assetId: string, text: string, storedNote: string | null, generation: number | undefined,
+    project: string, assetId: string, text: string, storedNote: string | null, generation: number | undefined, fromDraft: boolean,
   ): Promise<NoteSaveOutcome<Saved>> => {
     const key = keyOf(project, assetId)
     const item: Submission = {
@@ -125,17 +155,23 @@ export function createNoteDrafts<Saved>(
       epoch: epochs.get(key) ?? 0,
       writesBefore: written.get(key)?.count ?? 0,
     }
+    const createdAt = ++tick
     active.set(key, (active.get(key) ?? 0) + 1)
     newest.set(key, item.id)
-    failed.delete(key)
+    const draftNow = drafts.get(key)
+    if (draftNow && (fromDraft || draftNow.text.trim() === item.text)) draftNow.sub = item.id
+    if (failed.delete(key)) emitChange(project, assetId)
     try {
       // One write per asset at a time, in the order the submissions were made.
       while (inFlight.has(key)) await inFlight.get(key)!.catch(() => undefined)
       if (item.generation !== (generations.get(key) ?? 0)) return { status: "none" }
       const latestWrite = written.get(key)
       const stored = latestWrite && latestWrite.count !== item.writesBefore ? latestWrite.text : item.storedNote
-      if (item.text === stored) {
-        if (drafts.get(key)?.trim() === item.text) drafts.delete(key)
+      // Behind a failed write whose fate is unknown the baseline cannot be
+      // trusted; only a good write after it makes it certain again.
+      const unsure = (lastFailure.get(key) ?? 0) > createdAt && (lastFailure.get(key) ?? 0) > (lastGood.get(key) ?? 0)
+      if (item.text === stored && !unsure) {
+        settle(project, assetId, item.id)
         return { status: "unchanged" }
       }
       const request = write(project, assetId, item.text)
@@ -144,34 +180,52 @@ export function createNoteDrafts<Saved>(
         const saved = await request
         const storedText = noteOf ? noteOf(saved) : item.text
         written.set(key, { text: storedText, count: (written.get(key)?.count ?? 0) + 1 })
+        lastGood.set(key, ++tick)
+        remember(key, storedText, revisionOf ? revisionOf(saved) : "")
         const mismatch = storedText !== item.text
         let outcome: NoteSaveOutcome<Saved>
         if (mismatch) {
           // Cut or changed on the way: what the user typed is not what the
           // library holds, so the draft stays and this is a failed save.
-          outcome = failure(key, item, new NoteNotStoredError(item.text, storedText), saved)
+          outcome = failure(key, project, assetId, item, new NoteNotStoredError(item.text, storedText), saved)
         } else {
           // Only the draft this submission was made from is settled by it.
-          const latest = drafts.get(key)
-          const draftCleared = latest === undefined || latest.trim() === item.text
-          if (draftCleared) drafts.delete(key)
+          const draftCleared = settle(project, assetId, item.id)
           outcome = { status: "saved", submission: item.id, text: item.text, saved, draftCleared }
         }
         for (const listener of listeners) listener(project, assetId, saved)
         return outcome
       } catch (error) {
-        return failure(key, item, error)
+        return failure(key, project, assetId, item, error)
       } finally {
         if (inFlight.get(key) === request) inFlight.delete(key)
       }
     } finally {
       const left = (active.get(key) ?? 1) - 1
       if (left > 0) active.set(key, left)
-      else { active.delete(key); written.delete(key); newest.delete(key) }
+      else { active.delete(key); written.delete(key); newest.delete(key); lastFailure.delete(key); lastGood.delete(key) }
     }
   }
 
-  const failure = (key: string, item: Submission, error: unknown, saved?: Saved): NoteSaveOutcome<Saved> => {
+  // The draft is settled when it is the one this submission froze (or is
+  // already gone). Everyone hears about it.
+  const settle = (project: string, assetId: string, submission: number): boolean => {
+    const key = keyOf(project, assetId)
+    const draft = drafts.get(key)
+    if (draft === undefined) { emitChange(project, assetId); return true }
+    if (draft.sub !== submission) return false
+    drafts.delete(key)
+    emitChange(project, assetId)
+    return true
+  }
+  const remember = (key: string, note: string, revision: string) => {
+    latestSaved.delete(key)
+    latestSaved.set(key, { note, revision })
+    if (latestSaved.size > MAX_SAVED) latestSaved.delete(latestSaved.keys().next().value as string)
+  }
+
+  const failure = (key: string, project: string, assetId: string, item: Submission, error: unknown, saved?: Saved): NoteSaveOutcome<Saved> => {
+    if (saved === undefined) lastFailure.set(key, ++tick)
     const retryable = newest.get(key) === item.id
       && item.epoch === (epochs.get(key) ?? 0)
       && item.generation === (generations.get(key) ?? 0)
@@ -179,23 +233,38 @@ export function createNoteDrafts<Saved>(
     return { status: "failed", submission: item.id, text: item.text, error, retryable, ...(saved !== undefined ? { saved } : {}) }
   }
 
-  const voidDraft = (key: string) => {
+  const voidDraft = (project: string, assetId: string) => {
+    const key = keyOf(project, assetId)
     // Only an asset with a draft, a save under way or a retry waiting has
     // anything to void, so only those need a new epoch.
-    if (drafts.has(key) || active.has(key) || failed.has(key)) epochs.set(key, (epochs.get(key) ?? 0) + 1)
+    const had = drafts.has(key) || active.has(key) || failed.has(key)
+    if (had) epochs.set(key, (epochs.get(key) ?? 0) + 1)
     drafts.delete(key)
     failed.delete(key)
+    if (had) emitChange(project, assetId)
   }
 
   return {
-    get: (project, assetId) => drafts.get(keyOf(project, assetId)) ?? null,
-    keep: (project, assetId, text) => { drafts.set(keyOf(project, assetId), text) },
-    discard: (project, assetId) => { voidDraft(keyOf(project, assetId)) },
+    get: (project, assetId) => drafts.get(keyOf(project, assetId))?.text ?? null,
+    keep: (project, assetId, text) => {
+      const key = keyOf(project, assetId)
+      // The same words again change nothing; any other text is a new draft.
+      if (drafts.get(key)?.text === text) return
+      drafts.set(key, { text, sub: null })
+    },
+    discard: (project, assetId) => { voidDraft(project, assetId) },
     forget: (project, assetId) => {
       const key = keyOf(project, assetId)
       if (drafts.has(key) || active.has(key) || failed.has(key)) generations.set(key, (generations.get(key) ?? 0) + 1)
-      voidDraft(key)
+      latestSaved.delete(key)
+      voidDraft(project, assetId)
     },
+    subscribeChanges: (listener) => { changeListeners.add(listener); return () => { changeListeners.delete(listener) } },
+    retryable: (project, assetId, submission) => {
+      const entry = failed.get(keyOf(project, assetId))
+      return Boolean(entry) && entry!.id === submission && entry!.generation === (generations.get(keyOf(project, assetId)) ?? 0)
+    },
+    latestSaved: (project, assetId) => latestSaved.get(keyOf(project, assetId)) ?? null,
     generation: (project, assetId) => generations.get(keyOf(project, assetId)) ?? 0,
     subscribe: (listener) => { listeners.add(listener); return () => { listeners.delete(listener) } },
     retained: () => ({ drafts: drafts.size, written: written.size, failed: failed.size }),
@@ -203,12 +272,12 @@ export function createNoteDrafts<Saved>(
     save: async (project, assetId, storedNote, generation) => {
       const draft = drafts.get(keyOf(project, assetId))
       if (draft === undefined) return { status: "none" }
-      return submit(project, assetId, draft.trim(), storedNote, generation)
+      return submit(project, assetId, draft.text.trim(), storedNote, generation, true)
     },
     retry: async (project, assetId, submission, storedNote) => {
       const entry = failed.get(keyOf(project, assetId))
       if (!entry || entry.id !== submission || entry.generation !== (generations.get(keyOf(project, assetId)) ?? 0)) return { status: "none" }
-      return submit(project, assetId, entry.text, storedNote, entry.generation)
+      return submit(project, assetId, entry.text, storedNote, entry.generation, false)
     },
   }
 }

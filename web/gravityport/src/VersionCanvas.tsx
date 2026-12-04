@@ -163,7 +163,8 @@ export default function VersionCanvas({
   // update time. The note shown, and the one a save is compared with, is the
   // newer of this and the card's own: a save from another window (or from the
   // details panel) that the card already shows is never hidden behind it.
-  const savedNotesRef = useRef<Record<string, { note: string; revision: string }>>({})
+  // The window keeps it (assetNoteDrafts.latestSaved), so a canvas opened after
+  // a save starts from it; the state only re-renders when one arrives.
   const [savedNotes, setSavedNotes] = useState<Record<string, { note: string; revision: string }>>({})
   const [nodeDrafts, setNodeDrafts] = useState<Record<string, NodeDraft>>({})
   const nodes = useMemo(
@@ -171,7 +172,7 @@ export default function VersionCanvas({
       doc.nodes.map((base) => {
         const saved = savedCanvasStates[base.assetId]
         const draft = nodeDrafts[base.id]
-        const shownNote = newerNote(base, savedNotes[base.assetId])
+        const shownNote = newerNote(base, assetNoteDrafts.latestSaved(project, base.assetId) ?? undefined)
         const savedPosX =
           saved && typeof saved.pos_x === "number" && Number.isFinite(saved.pos_x)
             ? saved.pos_x
@@ -189,7 +190,7 @@ export default function VersionCanvas({
           marks: draft?.marks ?? (saved ? saved.marks : base.marks),
         }
       }),
-    [doc.nodes, nodeDrafts, savedCanvasStates, savedNotes],
+    [doc.nodes, nodeDrafts, savedCanvasStates, savedNotes, project],
   )
   const edges = doc.edges
   const [selected, setSelected] = useState<string[]>([
@@ -481,7 +482,7 @@ export default function VersionCanvas({
       setNoteEdit(null)
     }
     const baseNode = doc.nodes.find((item) => item.assetId === target.assetId)
-    const baseNote = baseNode ? newerNote(baseNode, savedNotesRef.current[target.assetId]) : ""
+    const baseNote = baseNode ? newerNote(baseNode, assetNoteDrafts.latestSaved(project, target.assetId) ?? undefined) : ""
     const next = target.draft.trim()
     assetNoteDrafts.keep(project, target.assetId, target.draft)
     const seq = (noteSeqRef.current[target.assetId] || 0) + 1
@@ -506,7 +507,6 @@ export default function VersionCanvas({
       assetNoteDrafts.subscribe((notedProject, assetId, saved) => {
         if (notedProject !== project) return
         const entry = { note: saved.note, revision: saved.updated_at }
-        savedNotesRef.current[assetId] = entry
         setSavedNotes((old) => ({ ...old, [assetId]: entry }))
       }),
     [project],

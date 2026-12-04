@@ -42,6 +42,9 @@
 //  13. Canvas to details: a save from the canvas is still on its way when the
 //      details panel reopens on the draft; once the answer arrives the panel no
 //      longer says the note is unsaved.
+//  14. Details panel: A submitted, B queued behind it, the editor typed back to
+//      A's words and not submitted: when the answers arrive the editor and its
+//      draft are still there, the library ends with B.
 import { clickCenter, waitFor as waitForCdp } from "./_cdp.mjs";
 import { runDesktopShell } from "./_animated-desktop.mjs";
 
@@ -666,6 +669,7 @@ export async function run(ctx) {
     await waitForCdp(cdp, `!document.querySelector('.vc-inspector .note-section textarea')`, "step 11: the editor closed on Esc");
     await pause(500);
     await waitServerNote("canvasChild", `${stored9}甲乙`, "step 11 after Esc");
+    if ((await gateLog()).length !== base11 + 2) throw new Error(`step 11: Esc brought more requests: ${JSON.stringify((await gateLog()).slice(base11))}`);
     await canvasReading(`${stored9}甲乙`, "step 11: the card showing B");
     notes.step11 = "the queued save sent B, not the unsubmitted C";
 
@@ -686,11 +690,16 @@ export async function run(ctx) {
     await waitForCdp(cdp, `document.querySelector('.vc-inspector .note-section textarea')?.value === ${JSON.stringify(`${stored11}丁戊`)}`, "step 12: the editor reopening on B");
     await pressEscape();
     await waitForCdp(cdp, `!document.querySelector('.vc-inspector .note-section textarea')`, "step 12: the editor closed on Esc");
+    await pause(600);
+    // Before A's answer: the library has A only, B has not been sent.
+    if ((await gateLog()).length !== base12 + 1) throw new Error(`step 12: B was sent before A's answer: ${JSON.stringify((await gateLog()).slice(base12))}`);
+    await waitServerNote("canvasChild", `${stored11}丁`, "step 12: the library holds A only while A's answer is held");
     await setMode("pass");
     await release(base12 + 1, "pass");
     await waitForLogLength(base12 + 2, "step 12: B sent after A's answer despite the Esc");
     log = await gateLog();
     if (log[base12 + 1].note !== `${stored11}丁戊`) throw new Error(`step 12: the queued save sent ${JSON.stringify(log[base12 + 1].note)}`);
+    if (log[base12 + 1].startedAt < log[base12].settledAt) throw new Error(`step 12: B started at ${log[base12 + 1].startedAt} before A's answer at ${log[base12].settledAt}`);
     await waitServerNote("canvasChild", `${stored11}丁戊`, "step 12: the library ends with B, not A and not empty");
     notes.step12 = "Esc did not lose the queued save";
 
@@ -710,6 +719,31 @@ export async function run(ctx) {
     await expectPanel("canvasChild", { editing: false, hint: null, reading: `${stored12}己` }, "step 13: the unsaved hint gone once the canvas save landed");
     await waitServerNote("canvasChild", `${stored12}己`, "step 13 final");
     notes.step13 = "the details panel followed the canvas save";
+
+    // ── 14) typed back to an earlier submission's words, not submitted: an older answer must not take that draft away ──
+    const stored13 = `${stored12}己`;
+    await setMode("late");
+    const base14 = (await gateLog()).length;
+    await openEditor("canvasChild");
+    await typeNote("庚", `${stored13}庚`);
+    await pressSave(); // A
+    await waitForLogLength(base14 + 1, "step 14: A reaching the library");
+    await typeNote("辛", `${stored13}庚辛`);
+    await pressSave(); // B, queued behind A
+    await pause(600);
+    if ((await gateLog()).length !== base14 + 1) throw new Error(`step 14: B was sent next to A`);
+    await press("Backspace", "Backspace", 8); // back to A's words, not submitted
+    await waitForCdp(cdp, `document.querySelector('.details .note-section textarea.detail-editor')?.value === ${JSON.stringify(`${stored13}庚`)}`, "step 14: the editor back at A's words");
+    await setMode("pass");
+    await release(base14 + 1, "pass");
+    await waitForLogLength(base14 + 2, "step 14: B sent after A's answer");
+    await waitForCdp(cdp, `window.__noteGate.log[${base14 + 1}].outcome === 'sent 200'`, "step 14: B answered");
+    await waitServerNote("canvasChild", `${stored13}庚辛`, "step 14: the library ends with B");
+    await expectPanel("canvasChild", { editing: true, value: `${stored13}庚`, focused: true }, "step 14: the editor and the draft survive both answers");
+    if ((await gateLog()).length !== base14 + 2) throw new Error("step 14: an extra request appeared");
+    await pressEscape();
+    await expectPanel("canvasChild", { editing: false, reading: `${stored13}庚辛`, hint: null }, "step 14: Esc gives the unsubmitted draft up and the card shows B");
+    notes.step14 = "an old answer did not settle a later same-worded draft";
     return notes;
   });
 }
