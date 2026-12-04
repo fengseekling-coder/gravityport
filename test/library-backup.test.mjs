@@ -37,16 +37,6 @@ test("library backup restores assets, versions, generation history, Stack struct
   const peer = await store.createAsset({ assetId: "peer", imagePath: sourcePath, prompt: "peer prompt" });
   const stack = await store.createAssetStack("default", [parent.id, peer.id], { coverAssetId: peer.id });
   await store.renameAssetStack("default", stack.id, "Launch Pair");
-  const generation = await store.recordGenerationEvent({
-    project_id: "default",
-    output_asset_id: child.id,
-    provider: "chatgpt",
-    capture_context_id: "backup-test-generation",
-    effective_prompt: "child prompt",
-    verification_level: "observed",
-    generation_status: "completed",
-  });
-
   const references = createReferenceAttachmentStore(libraryDir);
   const reference = await references.save({
     projectId: "default",
@@ -58,6 +48,16 @@ test("library backup restores assets, versions, generation history, Stack struct
     provider: "chatgpt",
     capturedAt: "2026-09-17T20:00:00.000Z",
     generationContextId: "backup-test-generation",
+  });
+  const generation = await store.recordGenerationEvent({
+    project_id: "default",
+    output_asset_id: child.id,
+    provider: "chatgpt",
+    capture_context_id: "backup-test-generation",
+    effective_prompt: "child prompt",
+    verification_level: "observed",
+    generation_status: "completed",
+    references: [{ reference_id: reference.attachment.id, sha256: reference.attachment.content_sha256 }],
   });
 
   const backup = await createLibraryBackup({ projectRoot, managerDir, libraryDir, destinationDir: backupDir });
