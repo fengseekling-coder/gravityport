@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useLayoutEffect, useRef, useState } from "react"
 import Icon from "./Icon"
 import { translate, type Language } from "./i18n"
 import { browserCanDisplayOriginal } from "./original-display"
+import { warmViewerPreviews } from "./viewer-preload"
 
 const CONTROLS_IDLE_MS = 2000
 // Vertical breathing room around the fitted media: 16px top (the top half of
@@ -11,7 +12,7 @@ const FIT_PAD_TOP = 16
 // UI 审查 11-16：「适合窗口」时画面下沿离缩放条 16px（原来 8px，实测只剩 6px 显挤）。
 const CONTROLS_GAP = 16
 
-export default function ImageViewer({ width, height, src, originalSrc, isVideo, animated, language, disabled, fullscreen, onNavigate, onToggleFullscreen, onContextMenu, onOpenLocation, message, openLocationLabel }: {
+export default function ImageViewer({ width, height, src, originalSrc, isVideo, animated, language, disabled, fullscreen, onNavigate, onToggleFullscreen, onContextMenu, onOpenLocation, message, openLocationLabel, thumbSrc, prefetchSrcs }: {
   width: number; height: number; src?: string; originalSrc?: string; isVideo?: boolean; animated?: boolean; language: Language; disabled: boolean
   fullscreen: boolean
   onNavigate: (direction: number) => void
@@ -21,6 +22,13 @@ export default function ImageViewer({ width, height, src, originalSrc, isVideo, 
   message: string
   /** 任务 359（EMPTY-11b）：按平台给「在访达/文件资源管理器中显示」，由 App 传入。 */
   openLocationLabel: string
+  /** A small rendition of this picture that is already in the browser cache
+   * (the grid card's thumbnail). It sits under the image until the preview has
+   * decoded, so paging shows a soft picture instead of an empty frame. */
+  thumbSrc?: string
+  /** Previews of the neighbouring assets to decode ahead once this one is on
+   * screen, so the next arrow-key flip lands on a sharp picture at once. */
+  prefetchSrcs?: string[]
 }) {
   const stage = useRef<HTMLDivElement>(null)
   const controlsBar = useRef<HTMLDivElement>(null)
@@ -74,10 +82,25 @@ export default function ImageViewer({ width, height, src, originalSrc, isVideo, 
     const measuredHeight = element instanceof HTMLVideoElement ? element.videoHeight : element.naturalHeight
     if (measuredWidth > 0 && measuredHeight > 0) setProbed({ src: displaySrc, width: measuredWidth, height: measuredHeight })
   }
+  // The preview whose pixels have been decoded and are on screen. Until it
+  // matches `src`, the thumbnail underlay keeps the frame filled; clearing it
+  // only after decode() means the swap never shows a blank frame, and a
+  // picture with transparency never shows the thumbnail through its holes.
+  const [paintedSrc, setPaintedSrc] = useState<string | null>(null)
   const onImageLoad = (element: HTMLImageElement) => {
     if (src && displaySrc === src) setPreviewMeasure({ src, edge: Math.max(element.naturalWidth, element.naturalHeight) })
     probeSize(element)
+    const loadedSrc = displaySrc
+    const painted = () => setPaintedSrc(loadedSrc ?? null)
+    element.decode().then(painted, painted)
   }
+  const showThumb = Boolean(thumbSrc) && !isVideo && paintedSrc !== src && paintedSrc !== displaySrc
+  const prefetchKey = (prefetchSrcs ?? []).join("\n")
+  const currentReady = Boolean(src) && (isVideo || paintedSrc === src)
+  useEffect(() => {
+    if (!currentReady || !prefetchKey || !src) return
+    warmViewerPreviews(prefetchKey.split("\n"), src)
+  }, [currentReady, prefetchKey, src])
   const [dragging, setDragging] = useState(false)
   // The zoom bar floats over the picture and fades out after the pointer rests
   // for CONTROLS_IDLE_MS; any pointer movement, wheel zoom or zoom key brings
@@ -128,16 +151,22 @@ export default function ImageViewer({ width, height, src, originalSrc, isVideo, 
     setPan(clampPan(point.x - (point.x - renderedPan.x) * zoom / scale, point.y - (point.y - renderedPan.y) * zoom / scale, zoom))
     setManualScale(zoom)
   }
-  useEffect(() => {
-    if (!stage.current) return
+  // Measured before the first paint: a viewer that mounts per asset would
+  // otherwise draw one frame with an unmeasured stage (a tiny, mis-placed
+  // picture box) and then jump to its fitted place.
+  useLayoutEffect(() => {
+    const element = stage.current
+    if (!element) return
+    const rect = element.getBoundingClientRect()
+    setSize(old => old.width === rect.width && old.height === rect.height ? old : { width: rect.width, height: rect.height })
     const observer = new ResizeObserver(entries => {
       const { width, height } = entries[0].contentRect
-      setSize({ width, height })
+      setSize(old => old.width === width && old.height === height ? old : { width, height })
     })
-    observer.observe(stage.current)
+    observer.observe(element)
     return () => observer.disconnect()
   }, [])
-  useEffect(() => {
+  useLayoutEffect(() => {
     const stageElement = stage.current
     const controlsElement = controlsBar.current
     if (!stageElement || !controlsElement) return
@@ -146,7 +175,8 @@ export default function ImageViewer({ width, height, src, originalSrc, isVideo, 
       const controlsRect = controlsElement.getBoundingClientRect()
       const bottomEdge = controlsRect.top - stageRect.top - CONTROLS_GAP
       if (!(bottomEdge > 0)) return
-      setFitBox({ height: bottomEdge - FIT_PAD_TOP, lift: (FIT_PAD_TOP - (stageRect.height - bottomEdge)) / 2 })
+      const next = { height: bottomEdge - FIT_PAD_TOP, lift: (FIT_PAD_TOP - (stageRect.height - bottomEdge)) / 2 }
+      setFitBox(old => old && old.height === next.height && old.lift === next.lift ? old : next)
     }
     measure()
     const observer = new ResizeObserver(measure)
@@ -265,7 +295,7 @@ export default function ImageViewer({ width, height, src, originalSrc, isVideo, 
         : src && isVideo
           ? <video className="viewer-image" src={src} controls autoPlay loop controlsList="nofullscreen nodownload noremoteplayback" disablePictureInPicture onLoadedMetadata={event => probeSize(event.currentTarget)} onError={() => setMediaError(true)} style={{ width: usedWidth * scale, height: usedHeight * scale, transform: mediaTransform }} />
           : src
-            ? <img className="viewer-image" src={displaySrc} alt="" draggable={false} onLoad={event => onImageLoad(event.currentTarget)} onError={() => setMediaError(true)} style={{ width: usedWidth * scale, height: usedHeight * scale, transform: mediaTransform, objectFit: "contain" }} />
+            ? <img className="viewer-image" src={displaySrc} alt="" draggable={false} onLoad={event => onImageLoad(event.currentTarget)} onError={() => setMediaError(true)} style={{ width: usedWidth * scale, height: usedHeight * scale, transform: mediaTransform, objectFit: "contain", ...(showThumb ? { backgroundImage: `url(${JSON.stringify(thumbSrc)})`, backgroundSize: "contain", backgroundPosition: "center", backgroundRepeat: "no-repeat" } : null) }} />
             : <div className="viewer-image" style={{ width: usedWidth * scale, height: usedHeight * scale, transform: mediaTransform }} />}
     </div>
     <button className="viewer-nav viewer-previous" aria-label={tr("上一个素材")} onClick={() => onNavigate(-1)}><Icon name="left" size={24} /></button>

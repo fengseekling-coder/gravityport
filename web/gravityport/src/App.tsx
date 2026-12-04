@@ -4,6 +4,7 @@ import Icon from "./Icon"
 import ToolbarSelect from "./ToolbarSelect"
 import ColumnControl from "./ColumnControl"
 import ImageViewer from "./ImageViewer"
+import { clearWarmedViewerPreviews, neighborPreviewSources } from "./viewer-preload"
 import { PINTEREST_CHROME_IDLE, PinterestPinDetail, PinterestView, openExternalPinterestLink, type PinterestChrome, type PinterestViewHandle } from "./PinterestView"
 import { pinterestFormat, pinterestText } from "./pinterest-strings"
 import type { PinterestPin, PinterestStatus } from "./pinterest-api"
@@ -44,8 +45,9 @@ import {
 } from "./gallery-window"
 import { readStoredColumns, resolveInitialColumns, writeStoredColumns } from "./gallery-columns"
 import {
-  buildScrollRecord, GalleryScrollMemory, listChangedInPlace, resolveRestoredScrollTop, revealCardScrollTop,
-  type GalleryScrollRecord,
+  buildScrollRecord, GalleryScrollMemory, listChangedInPlace, pickLayoutAnchor, resolveLayoutAnchorScrollTop,
+  resolveRestoredScrollTop, revealCardScrollTop, shouldSmoothScrollToTop,
+  type GalleryScrollRecord, type LayoutAnchor,
 } from "./gallery-scroll-memory"
 import { deriveEmptyState } from "./empty-state"
 import { describeGroupStats } from "./group-stats"
@@ -168,6 +170,8 @@ const GALLERY_PAGE_SIZE = 100
 // the DOM (real cards in the hydrate zone, same-geometry placeholders in the
 // warm zone) and top/bottom spacers preserve the scroll extent.
 const GALLERY_MOUNT_ALL_THRESHOLD = 320
+/** Duration of the back-to-top glide (a trip of up to three screens). */
+const GALLERY_TO_TOP_GLIDE_MS = 360
 const GALLERY_WINDOW_WARMUP_PX = 1200
 const GALLERY_HYDRATE_WARMUP_PX = 400
 const GALLERY_MAX_MOUNTED_CARDS = 380
@@ -1416,6 +1420,12 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   const tagItemsKey = tagItems.join("\n")
   const collapsedTagCount = expandedTags ? tagItems.length : Math.max(1, Math.min(tagFitCount, tagItems.length))
   const visible = assets
+  // Previews of the assets the arrow keys reach next, decoded ahead by the viewer.
+  const viewerPrefetchKey = preview && asset ? neighborPreviewSources(visible, asset.id).join("\n") : ""
+  const viewerPrefetchSrcs = useMemo(() => viewerPrefetchKey ? viewerPrefetchKey.split("\n") : [], [viewerPrefetchKey])
+  useEffect(() => {
+    if (!preview) clearWarmedViewerPreviews()
+  }, [preview])
   const notify = (text: string) => setToast({ text: tr(text) })
   const notifyWithAction = (text: string, action: ToastAction, duration = 6000) =>
     setToast({ text: tr(text), action, duration })
@@ -1697,6 +1707,11 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [nextCursor, loadingMore, loading, preview, isWindowSettled])
   const rowModelRef = useRef<{ key: string; model: MasonryModel } | null>(null)
+  // The model the window was last derived from: while the grid is being
+  // resized it is still the layout the user was looking at.
+  const shownModelRef = useRef<MasonryModel | null>(null)
+  const gridWidthRef = useRef(0)
+  const layoutAnchorFnsRef = useRef<{ holdForWidth: () => void; landNow: () => void }>({ holdForWidth: () => {}, landNow: () => {} })
   const updateGalleryWindowRef = useRef<() => void>(() => {})
   const galleryRowModel = (): MasonryModel | null => {
     const grid = gridRef.current
@@ -1716,6 +1731,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     if (!grid) return
     const model = galleryRowModel()
     if (!model) return
+    shownModelRef.current = model
     if (!windowingActive || model.placements.length === 0) {
       if (model.placements.length === 0) {
         setGalleryWindow(old => old === null ? old : null)
@@ -1898,7 +1914,19 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     // Mounted card coordinates are CSS container-relative, so native window
     // resizes cannot leave a stale absolute pixel width while Electron is
     // backgrounded. JS only recalculates shortest columns and virtual range.
-    const onResize = () => updateGalleryWindowRef.current()
+    gridWidthRef.current = grid.clientWidth
+    const onResize = () => {
+      // A change of the grid's width (detail pane, window edge) re-flows every
+      // card like a column change does: the card in view is anchored from the
+      // layout still shown, and put back before this frame paints.
+      const width = grid.clientWidth
+      const widthChanged = width !== gridWidthRef.current
+      const hadWidth = gridWidthRef.current > 0
+      gridWidthRef.current = width
+      if (widthChanged && hadWidth) layoutAnchorFnsRef.current.holdForWidth()
+      updateGalleryWindowRef.current()
+      if (layoutAnchorRef.current) layoutAnchorFnsRef.current.landNow()
+    }
     const observer = new ResizeObserver(onResize)
     observer.observe(grid)
     window.addEventListener("resize", onResize)
@@ -1907,6 +1935,165 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       window.removeEventListener("resize", onResize)
     }
   }, [preview])
+  // A column-count change re-lays the whole masonry out, so the same scrollTop
+  // would show other cards (or clamp to the bottom). The anchor is read
+  // synchronously before the change, from the model's placements, and the card
+  // is scrolled back to the same offset once the new layout is in. During a
+  // slider drag the anchor of the FIRST step is kept (re-reading it after each
+  // step would accumulate the rounding and clamping of every step); it expires
+  // after the drag goes quiet or the user scrolls.
+  const layoutAnchorRef = useRef<{ anchor: LayoutAnchor; timer: number } | null>(null)
+  const layoutAnchorTokenRef = useRef(0)
+  const layoutAnchorWrittenRef = useRef<number | null>(null)
+  const holdLayoutAnchor = () => {
+    const grid = gridRef.current
+    if (!grid || pinterestActive) return
+    const held = layoutAnchorRef.current
+    let anchor = held?.anchor ?? null
+    if (!anchor) {
+      const model = galleryRowModel()
+      if (!model) return
+      anchor = pickLayoutAnchor(model, assetsRef.current.map(item => item.id), grid.scrollTop, grid.clientHeight, selectionRef.current.selected)
+    }
+    if (!anchor) return
+    if (held) window.clearTimeout(held.timer)
+    if (!held) layoutAnchorWrittenRef.current = null
+    layoutAnchorRef.current = { anchor, timer: window.setTimeout(() => { layoutAnchorRef.current = null }, 1500) }
+  }
+  const releaseLayoutAnchor = () => {
+    if (layoutAnchorRef.current) window.clearTimeout(layoutAnchorRef.current.timer)
+    layoutAnchorRef.current = null
+  }
+  const changeColumns = (value: number) => {
+    holdLayoutAnchor()
+    setColumns(value)
+    writeStoredColumns(columnsStorage(), value)
+  }
+  // Land the held anchor in the new layout: after the masonry extent has
+  // committed (one render late), in the animation callback and before paint,
+  // then render the window for the landing position in the same frame.
+  const landLayoutAnchor = (held: { anchor: LayoutAnchor }, grid: HTMLElement) => {
+    const ids = assetsRef.current.map(item => item.id)
+    const model = galleryRowModel()
+    if (!model || model.placements.length !== ids.length) return
+    const maxScrollTop = grid.scrollHeight - grid.clientHeight
+    grid.scrollTop = resolveLayoutAnchorScrollTop(model, ids, held.anchor, grid.scrollTop, grid.clientHeight, maxScrollTop)
+    layoutAnchorWrittenRef.current = grid.scrollTop
+    const landed = buildScrollRecord(model, ids, grid.scrollTop, ids.length, selectionRef.current.selected)
+    if (landed && committedViewKeyRef.current) liveScrollRef.current = { key: committedViewKeyRef.current, record: landed }
+    setShowToTop(grid.scrollTop > grid.clientHeight)
+    flushSync(() => updateGalleryWindow())
+  }
+  const applyLayoutAnchor = () => {
+    const held = layoutAnchorRef.current
+    const grid = gridRef.current
+    if (!held || !grid) return
+    const token = ++layoutAnchorTokenRef.current
+    restoringScrollRef.current = true
+    requestAnimationFrame(() => {
+      if (token !== layoutAnchorTokenRef.current) return
+      try {
+        if (gridRef.current !== grid || layoutAnchorRef.current?.anchor !== held.anchor) return
+        landLayoutAnchor(held, grid)
+      } finally {
+        if (token === layoutAnchorTokenRef.current) restoringScrollRef.current = false
+      }
+    })
+  }
+  // Width changes arrive from a resize callback that runs before paint, with
+  // the layout already new but the scroll position still the old number: the
+  // anchor comes from the model last shown (and the scroll position recorded
+  // before the change, since the browser may already have clamped the live
+  // one), and the landing is synchronous. The first anchor of a run of
+  // resizes is kept, like the first step of a slider drag.
+  layoutAnchorFnsRef.current = {
+    holdForWidth: () => {
+      const grid = gridRef.current
+      if (!grid || pinterestActive) return
+      const held = layoutAnchorRef.current
+      let anchor = held?.anchor ?? null
+      if (!anchor) {
+        const ids = assetsRef.current.map(item => item.id)
+        const model = shownModelRef.current
+        if (!model || model.placements.length !== ids.length) return
+        const live = liveScrollRef.current
+        const scrollTop = live && live.key === committedViewKeyRef.current ? live.record.scrollTop : grid.scrollTop
+        anchor = pickLayoutAnchor(model, ids, scrollTop, grid.clientHeight, selectionRef.current.selected)
+      }
+      if (!anchor) return
+      if (held) window.clearTimeout(held.timer)
+      if (!held) layoutAnchorWrittenRef.current = null
+      layoutAnchorRef.current = { anchor, timer: window.setTimeout(() => { layoutAnchorRef.current = null }, 1500) }
+    },
+    landNow: () => {
+      const held = layoutAnchorRef.current
+      const grid = gridRef.current
+      if (!held || !grid) return
+      ++layoutAnchorTokenRef.current
+      restoringScrollRef.current = true
+      try {
+        flushSync(() => updateGalleryWindow())
+        landLayoutAnchor(held, grid)
+      } finally {
+        restoringScrollRef.current = false
+      }
+    },
+  }
+  useLayoutEffect(() => {
+    applyLayoutAnchor()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [columns])
+  // The user taking the scroller over (wheel, keys, a jump button) ends any
+  // held anchor: a scroll that does not land where the anchor write left the
+  // scroller is not ours.
+  useEffect(() => {
+    const grid = gridRef.current
+    if (!grid) return
+    const onScroll = () => {
+      // Scrolls the layout change itself provokes (the browser's clamp) arrive
+      // while the anchor write is still owed.
+      if (restoringScrollRef.current) return
+      const written = layoutAnchorWrittenRef.current
+      if (layoutAnchorRef.current && (written === null || Math.abs(grid.scrollTop - written) > 2)) releaseLayoutAnchor()
+    }
+    grid.addEventListener("scroll", onScroll, { passive: true })
+    return () => grid.removeEventListener("scroll", onScroll)
+  }, [preview])
+  // Back to top: a short trip glides; a long one jumps, because a glide through
+  // many screens mounts and decodes every card on the way and crawls. The
+  // window is rendered for the top in the same frame, so no blank screen. The
+  // glide is driven here (a fixed 360ms ease-out) instead of by the browser's
+  // smooth scroll, whose duration grows with distance and passes a second for
+  // three screens. The user scrolling meanwhile takes the scroller back.
+  const glideRef = useRef<{ token: number; written: number } | null>(null)
+  const scrollGalleryToTop = () => {
+    const grid = gridRef.current
+    if (!grid) return
+    releaseLayoutAnchor()
+    const reduced = typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    if (shouldSmoothScrollToTop(grid.scrollTop, grid.clientHeight, reduced)) {
+      const from = grid.scrollTop
+      const startedAt = performance.now()
+      const token = (glideRef.current?.token ?? 0) + 1
+      glideRef.current = { token, written: from }
+      const step = (now: number) => {
+        const glide = glideRef.current
+        if (!glide || glide.token !== token || gridRef.current !== grid) return
+        if (Math.abs(grid.scrollTop - glide.written) > 2) { glideRef.current = null; return }
+        const progress = Math.min(1, (now - startedAt) / GALLERY_TO_TOP_GLIDE_MS)
+        grid.scrollTop = from * Math.pow(1 - progress, 3)
+        glide.written = grid.scrollTop
+        if (progress < 1) requestAnimationFrame(step)
+        else glideRef.current = null
+      }
+      requestAnimationFrame(step)
+      return
+    }
+    glideRef.current = null
+    grid.scrollTop = 0
+    flushSync(() => updateGalleryWindow())
+    setShowToTop(false)
+  }
   // The window must follow the scroll position even after pagination is done
   // (nextCursor exhausted): a gallery-wide jump otherwise lands the viewport
   // on nothing but spacer rows.
@@ -5395,7 +5582,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
             ) : pinterestActive ? (
               pinterestChrome.boardName === null ? null : (
                 <>
-                  {!pinterestChrome.viewing && <ColumnControl value={columns} onChange={value => { setColumns(value); writeStoredColumns(columnsStorage(), value) }} language={language} />}
+                  {!pinterestChrome.viewing && <ColumnControl value={columns} onChange={changeColumns} language={language} />}
                   {!detail && pinterestChrome.pin && <button className="detail-toggle" aria-label={tr("显示素材详情")} title={tr("显示素材详情")} aria-expanded={false} onClick={() => setDetail(true)}><Icon name="inspector" size={16} /></button>}
                 </>
               )
@@ -5427,7 +5614,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
                     { label: tr("素材类型"), value: assetType, onChange: setAssetType, options: [{ value: "all", label: tr("全部类型") }, { value: "image", label: tr("图片") }, { value: "video", label: tr("视频") }] },
                     { label: tr("排序"), value: sortOrder, onChange: setSortOrder, options: [{ value: "newest", label: tr("最新优先") }, { value: "name", label: tr("名称排序") }] },
                   ]} />
-                <ColumnControl value={columns} onChange={value => { setColumns(value); writeStoredColumns(columnsStorage(), value) }} language={language} />
+                <ColumnControl value={columns} onChange={changeColumns} language={language} />
                 <label className="search">
                   <input
                     ref={searchInputRef}
@@ -5444,7 +5631,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
           </div>
         </header>
         {preview ? (
-          <ImageViewer key={asset?.id} width={asset?.width || 768} height={asset?.height || 1170} src={asset?.preview_url || asset?.image_url} originalSrc={asset?.mediaKind === "video" ? undefined : asset?.image_url} isVideo={asset?.mediaKind === "video"} animated={asset?.animated} language={language} disabled={settings || deleting || !!menu} fullscreen={viewerFullscreen} onNavigate={navigateAsset} onToggleFullscreen={() => setViewerFullscreen(v => !v)} onContextMenu={(x, y) => { if (asset) openAssetMenu(asset, x, y) }} onOpenLocation={() => void revealAssetPath()} message={toast?.text ?? ""} openLocationLabel={isMacPlatform() ? tr("在访达中显示") : tr("在文件资源管理器中显示")} />
+          <ImageViewer key={asset?.id} width={asset?.width || 768} height={asset?.height || 1170} src={asset?.preview_url || asset?.image_url} originalSrc={asset?.mediaKind === "video" ? undefined : asset?.image_url} isVideo={asset?.mediaKind === "video"} animated={asset?.animated} language={language} disabled={settings || deleting || !!menu} fullscreen={viewerFullscreen} onNavigate={navigateAsset} onToggleFullscreen={() => setViewerFullscreen(v => !v)} onContextMenu={(x, y) => { if (asset) openAssetMenu(asset, x, y) }} onOpenLocation={() => void revealAssetPath()} message={toast?.text ?? ""} openLocationLabel={isMacPlatform() ? tr("在访达中显示") : tr("在文件资源管理器中显示")} thumbSrc={asset?.thumbnail_ready && asset.thumbnail_url !== asset.image_url ? asset.thumbnail_url : undefined} prefetchSrcs={viewerPrefetchSrcs} />
         ) : pinterestActive ? (
           <PinterestView
             key={pinterestViewKey}
@@ -5602,7 +5789,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
               className="gallery-to-top"
               aria-label={tr("回到顶部")}
               title={tr("回到顶部")}
-              onClick={() => gridRef.current?.scrollTo({ top: 0, behavior: "smooth" })}
+              onClick={scrollGalleryToTop}
             >
               <Icon name="to-top" size={16} />
             </button>

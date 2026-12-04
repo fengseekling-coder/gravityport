@@ -141,3 +141,61 @@ export function listChangedInPlace(previousIds: readonly string[], ids: readonly
   }
   return false
 }
+
+/** The card a layout change (column count, width) must keep in place: the
+ * selected card when any part of it is inside the viewport, else the card
+ * crossing the viewport's top edge. `atTop` marks a view resting at scrollTop
+ * 0, which stays at the top whatever the new layout. Geometry comes from the
+ * model's placements, so it also works for cards the virtual window never
+ * mounted. Null for an empty model. */
+export type LayoutAnchor = GalleryScrollAnchor & { atTop: boolean }
+
+export function pickLayoutAnchor(
+  model: MasonryModel, ids: string[], scrollTop: number, viewportHeight: number, selectedId: string,
+): LayoutAnchor | null {
+  if (!model.placements.length) return null
+  if (scrollTop <= 0) return { anchorId: ids[0] ?? "", anchorOffset: 0, atTop: true }
+  const selectedIndex = selectedId ? ids.indexOf(selectedId) : -1
+  const placement = selectedIndex >= 0 ? model.placements[selectedIndex] : undefined
+  if (placement && placement.top < scrollTop + viewportHeight && placement.top + placement.height > scrollTop) {
+    return { anchorId: selectedId, anchorOffset: placement.top - scrollTop, atTop: false }
+  }
+  // The card crossing the top edge, or the closest below: tops within half a
+  // pixel are one row, and the smallest index of the row wins.
+  let rowTop = Infinity
+  for (const item of model.placements) {
+    if (item.top + item.height <= scrollTop) continue
+    if (item.top < rowTop) rowTop = item.top
+  }
+  if (!Number.isFinite(rowTop)) return null
+  for (let index = 0; index < model.placements.length; index += 1) {
+    const item = model.placements[index]
+    if (item.top + item.height <= scrollTop || item.top > rowTop + 0.5) continue
+    return { anchorId: ids[index] ?? "", anchorOffset: item.top - scrollTop, atTop: false }
+  }
+  return null
+}
+
+/** Where to scroll so `anchor` sits at its remembered offset in a freshly laid
+ * out `model`. A card that shrank (more columns) while hanging over the top
+ * edge would end up with nothing visible, so its negative offset is limited to
+ * leave at least `minVisible` px of it in view. */
+export function resolveLayoutAnchorScrollTop(
+  model: MasonryModel, ids: string[], anchor: LayoutAnchor, fallbackScrollTop: number,
+  viewportHeight: number, maxScrollTop?: number, minVisible = 48,
+): number {
+  if (anchor.atTop) return 0
+  const index = ids.indexOf(anchor.anchorId)
+  if (index < 0 || !model.placements[index]) return clampScrollTop(fallbackScrollTop, model, viewportHeight, maxScrollTop)
+  const placement = model.placements[index]
+  const offset = Math.max(anchor.anchorOffset, -Math.max(0, placement.height - Math.min(minVisible, placement.height)))
+  return clampScrollTop(placement.top - offset, model, viewportHeight, maxScrollTop)
+}
+
+/** The back-to-top button glides only for a short trip: within three screens
+ * and when the system has not asked for reduced motion. A longer glide makes
+ * the virtual window mount and decode every card it passes, so it crawls. */
+export function shouldSmoothScrollToTop(scrollTop: number, viewportHeight: number, reducedMotion: boolean): boolean {
+  if (reducedMotion) return false
+  return scrollTop <= Math.max(0, viewportHeight) * 3
+}

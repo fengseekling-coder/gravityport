@@ -14,7 +14,10 @@
         "修复同时在两处编辑同一素材的标签时，后保存的一方覆盖另一方新增标签的问题。",
         "修复备注保存失败后切换素材导致草稿丢失的问题；保存失败时可直接重试。",
         "修复右键菜单、键盘操作和删除确认在选中变化后作用到其他素材的问题。",
-        "修复切换分组或筛选的加载过程中，原视图的素材仍可被操作的问题。"
+        "修复切换分组或筛选的加载过程中，原视图的素材仍可被操作的问题。",
+        "修复查看大图时切换上一张或下一张出现黑屏闪烁的问题。",
+        "修复调整列数或窗口宽度后，正在浏览的素材离开视野的问题。",
+        "修复素材较多时返回顶部耗时过长的问题。"
       ]
     },
     "en": {
@@ -30,7 +33,10 @@
         "Fixed tags added by one side being overwritten by the side that saved later when the tags of the same asset are edited in two places at once.",
         "Fixed note drafts being lost when switching assets after a failed save; a failed save can now be retried directly.",
         "Fixed right-click menus, keyboard actions and delete confirmations acting on a different asset after the selection changed.",
-        "Fixed assets of the previous view still being operable while a group or filter switch is loading."
+        "Fixed assets of the previous view still being operable while a group or filter switch is loading.",
+        "Fixed black flashes when moving to the previous or next picture in the viewer.",
+        "Fixed the asset being browsed moving out of view after the column count or window width changes.",
+        "Fixed returning to the top taking too long when the library holds many assets."
       ]
     }
   },

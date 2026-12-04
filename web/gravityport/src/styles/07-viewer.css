@@ -38,10 +38,10 @@
   position: absolute;
   left: 50%;
   top: 50%;
-  background: #000;
   border-radius: var(--radius-control);
   pointer-events: none;
 }.app video.viewer-image {
+  background: #000;
   /* Native controls need real pointer events (scrubber, volume, play). Images
      keep the none above so they stay drag-proof; the stage handlers also step
      aside for the video so panning never fights the controls. */
@@ -217,6 +217,11 @@ video.viewer-image {
   max-width: none;
   max-height: none;
   object-fit: contain;
+}img.viewer-image {
+  /* No black plate behind pictures: while a preview loads, the thumbnail
+     underlay (background-image set by the viewer) or the stage shows instead. */
+  background-color: transparent;
+}video.viewer-image {
   background: #000;
 }.stack-mark {
   position: absolute;

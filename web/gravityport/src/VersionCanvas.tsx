@@ -1174,6 +1174,7 @@ export default function VersionCanvas({
               height={viewingNode.height || 1024}
               src={viewingAsset?.preview_url || viewingAsset?.image_url || viewingNode.image}
               originalSrc={viewingAsset?.mediaKind === "video" ? undefined : viewingAsset?.image_url}
+              thumbSrc={viewingAsset?.thumbnail_ready && viewingAsset.thumbnail_url !== viewingAsset.image_url ? viewingAsset.thumbnail_url : undefined}
               isVideo={viewingAsset?.mediaKind === "video"}
               animated={viewingAsset?.animated}
               language={language}
