@@ -78,6 +78,8 @@ import {
   fetchWebCapturePairRequests, decideWebCapturePairRequest, type MosaWebCapturePairRequest,
   fetchLiveDeletionRequests, decideLiveDeletionRequest, reportViewerPresence, type MosaLiveDeletionRequest,
 } from "./mosa-api"
+import { assetNoteDrafts } from "./asset-note-drafts"
+import { createAssetResponseGate, isCardOf, mergeAssetField, type AssetField } from "./asset-responses"
 import { type AuthorizationResult } from "./AuthorizationModal"
 import { ConfirmDialogs } from "./ConfirmDialogs"
 import ImportReviewDialog, { type ImportReviewData, type ImportReviewDecision } from "./ImportReviewDialog"
@@ -1399,6 +1401,18 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   // The same question for event handlers, read from the refs the load effect
   // flips the moment a switch starts (state would lag a render behind).
   const cardsLiveNow = () => committedViewKeyRef.current !== "" && committedViewKeyRef.current === viewKeyRef.current
+  // Answers of tag and note writes are put onto the card field by field (see
+  // asset-responses.ts): a slow answer never undoes a newer one, and an answer
+  // for another project's asset with the same id never reaches the grid.
+  const projectRef = useRef(project)
+  projectRef.current = project
+  const [assetResponseGate] = useState(createAssetResponseGate)
+  const applyAssetResponse = (requestProject: string, updated: MosaAsset, field: AssetField): boolean => {
+    if (projectRef.current !== requestProject) return false
+    if (!assetResponseGate.accept(requestProject, updated, field)) return false
+    setAssets(old => old.map(a => isCardOf(a, requestProject, updated.id) ? mergeAssetField(a, updated, field) : a))
+    return true
+  }
   const asset = assets.find((a) => a.id === selected) || assets[0]
   useEffect(() => {
     if (canvasOpen && !asset) setCanvasOpen(false)
@@ -4242,6 +4256,9 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       // failure keeps the rest selectable and says so.
       const movedIds = ids.filter(id => !outcome.failedIds.includes(id))
       const moved = new Set(movedIds)
+      // A note typed for an image that is now in the Trash is not kept, and a
+      // retry offered for it no longer writes.
+      for (const id of movedIds) assetNoteDrafts.forget(originProject, id)
       setAssets(old => old.filter(a => !moved.has(a.id)))
       applySelection([], moved.has(selectionRef.current.selected) ? "" : selectionRef.current.selected)
       // A partial failure still offers undo for the rows that did move.
@@ -4342,6 +4359,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       const outcome = await permanentlyDeleteAssets(project, ids)
       if (!outcome.succeeded) { notify("无法永久删除素材"); return }
       const deleted = new Set(ids.filter(id => !outcome.failedIds.includes(id)))
+      for (const id of deleted) assetNoteDrafts.forget(project, id)
       setAssets(old => old.filter(a => !deleted.has(a.id)))
       applySelection([], deleted.has(selectionRef.current.selected) ? "" : selectionRef.current.selected)
       notifyBatchOutcome(deleted.size, outcome.failed, {
@@ -4362,6 +4380,8 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         : fillNamed("{count} 个素材无法永久删除，将稍后重试", { count: failedCount }))
       else notify("已清空回收站")
       applySelection([], "")
+      // Every card on screen was in the Trash: whatever draft they carried goes with them.
+      for (const gone of assetsRef.current) assetNoteDrafts.forget(gone.project_id, gone.id)
       setAssets([])
       scheduleSync()
     } catch (error) { notify(errorMessage(error, language)) }
@@ -5582,14 +5602,14 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
           relationDrafts={relationDrafts}
           setRelationDrafts={setRelationDrafts}
           mutateRelation={mutateRelation}
-          onAssetUpdated={(updated) => {
-            setAssets((old) => old.map((item) => (item.id === updated.id ? mergeAssetDetail(item, updated) : item)))
+          onAssetUpdated={(requestProject, updated) => {
+            if (!applyAssetResponse(requestProject, updated, "note")) return
             setGenerationHistory((old) =>
               old
                 ? {
                     ...old,
                     output_assets: old.output_assets?.map((item) =>
-                      item.id === updated.id ? mergeAssetDetail(item, updated) : item,
+                      isCardOf(item, requestProject, updated.id) ? mergeAssetField(item, updated, "note") : item,
                     ),
                   }
                 : old,
@@ -5998,7 +6018,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
             setPreview={setPreview}
             previewOpen={preview}
             toggleFavorite={toggleFavorite}
-            setAssets={setAssets}
+            applyAssetResponse={applyAssetResponse}
             expandedTags={expandedTags}
             setExpandedTags={setExpandedTags}
             tagItems={tagItems}

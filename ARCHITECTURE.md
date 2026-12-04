@@ -151,6 +151,20 @@ MCP 导入接受任意本地绝对路径：`asset_create` 允许导入任意绝�
 界面和 AI 助手同时改同一张图也都保留；HTTP 的 `tags` 加 `baseTags`（调用方读到的旧列表）先换算成同样的增减；
 只传 `tags` 仍是整组替换。已有的标签再加、没有的标签再删都不算改动，不写库也不发同步事件；
 同一个标签既加又删回 400（`TAG_CHANGE_CONFLICT`），增减字段与 `tags` 混用回 400（`TAG_CHANGE_INVALID`）。
+`tags`、`baseTags`、`addTags`、`removeTags` 只要出现就必须是字符串数组，显式 `null` 和别的类型一律 400
+（`TAG_CHANGE_INVALID`），不当作「没传」，也就不会有「求差请求悄悄变成整表替换」；只给 `baseTags` 不给 `tags` 同样 400。
+这套校验与下面的上限都在 `lib/asset-tags.mjs`，HTTP、MCP、两种存储后端共用：库里原来没有的标签，去首尾空白后最长 64 个字符
+（`TAG_TOO_LONG`，不截断）；写入若带进新标签，结果不得超过 200 个（`TAG_LIMIT_EXCEEDED`，增量添加也算），
+只删不加永远允许，素材上已有的超长标签可以保留、随整表写回或删除。界面输入框的 32 字符上限比服务端更严，不动。
+整表 `tags` 经去空白、大小写合并后与库里现有列表完全相同（标签、顺序、拼写）时，不写库、不记版本；旧 JSON 后端的整表替换
+与 SQLite 一样去空白并合并大小写变体。整表写法仍是覆盖：持有旧列表的调用方会抹掉别人刚加的标签，所以 MCP 工具说明明确
+建议用 `add_tags` / `remove_tags`。
+
+备注（`PATCH /api/assets/:project/:asset/curation`，存为 `curation_note`）去首尾空白后最长 4000 个字符，超过回 400
+（`NOTE_TOO_LONG`），不截断；`normalizeAssetCuration` 里的截断只是内部路径的最后防线，目前没有别的写入口依赖它。
+MCP 没有写备注的工具。界面把备注草稿存在 `assetNoteDrafts`（详情栏与版本画布共用）：同一素材同一时间只有一个写请求、
+按提交顺序写；服务端返回的备注与发出的文本不一致就不清草稿、按保存失败处理；素材进回收站或被永久删除时草稿和挂起的重试一并作废。
+迟到的标签、备注响应只按字段、按服务端 `updated_at` 的先后、且只合并进发请求时的项目里同一素材的卡片（`asset-responses.ts`）。
 
 `asset_list` 与 `asset_search` 的返回在 MCP 输出层瘦身（#376）：每张素材只带固定字段的精简摘要
 （`id`、`file_name`、`media_kind`、`width`、`height`、`prompt_excerpt`（前 80 字）、`group`、

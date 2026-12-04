@@ -4,4 +4,4 @@
 import { updateAssetNote } from "./mosa-api"
 import { createNoteDrafts } from "./note-drafts"
 
-export const assetNoteDrafts = createNoteDrafts(updateAssetNote)
+export const assetNoteDrafts = createNoteDrafts(updateAssetNote, (asset) => asset.note)

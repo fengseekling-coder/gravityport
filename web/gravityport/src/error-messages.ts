@@ -48,6 +48,19 @@ const ERROR_CODE_MESSAGES: Record<string, MessagePack> = {
     zh: "无法完成操作。素材已不存在，列表已刷新。",
     en: "Couldn’t complete the action. The asset no longer exists. The list was refreshed.",
   },
+  // 标签与备注的长度、数量上限（lib/asset-tags.mjs、lib/asset-curation.mjs）：
+  TAG_TOO_LONG: {
+    zh: "无法添加标签。标签最多 64 个字符。",
+    en: "Couldn’t add the tag. A tag can have up to 64 characters.",
+  },
+  TAG_LIMIT_EXCEEDED: {
+    zh: "无法添加标签。一个素材最多 200 个标签。",
+    en: "Couldn’t add the tag. An asset can have up to 200 tags.",
+  },
+  NOTE_TOO_LONG: {
+    zh: "无法保存备注。备注最多 4000 个字符。",
+    en: "Couldn’t save the note. A note can have up to 4,000 characters.",
+  },
   // 客户端错误码（mosa-api.ts 在抛出时附上）：
   HTTP_ERROR: {
     zh: "无法连接本地服务（HTTP {status}）",

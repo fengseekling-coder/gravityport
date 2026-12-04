@@ -604,7 +604,7 @@
   },
   {
     "name": "asset_update_metadata",
-    "description": "Update metadata fields for a saved asset. Pass `references` to record reference rights and permitted uses for a saved asset; that annotation is not a generation input, so it appends a new recipe snapshot. To add or remove tags use `add_tags` and `remove_tags`: they apply to the tags the asset has at that moment, so tags added at the same time from the GravityPort app or another assistant are kept. `tags` replaces the whole tag list.",
+    "description": "Update metadata fields for a saved asset. Pass `references` to record reference rights and permitted uses for a saved asset; that annotation is not a generation input, so it appends a new recipe snapshot. To add or remove tags use `add_tags` and `remove_tags`: they apply to the tags the asset has at that moment, so tags added at the same time from the GravityPort app or another assistant are kept. `tags` replaces the whole tag list and overwrites any tag added elsewhere since you read it, so use it only to reset the list. A tag the asset does not have yet can be at most 64 characters, and an asset holds at most 200 tags; a write beyond either is refused, never cut.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -722,7 +722,8 @@
           "items": {
             "type": "string"
           },
-          "description": "Replaces the whole tag list, dropping tags added elsewhere in the meantime. To add or remove tags, use add_tags / remove_tags instead."
+          "maxItems": 200,
+          "description": "Replaces the whole tag list, overwriting (dropping) tags added elsewhere in the meantime. To add or remove tags, use add_tags / remove_tags instead."
         },
         "add_tags": {
           "type": "array",

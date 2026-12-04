@@ -5,8 +5,10 @@ import { ThumbMedia, VideoMark } from "./ThumbMedia"
 import { InlineTextEditor, ReadingText } from "./ReadingText"
 import { aspectRatioLabel, formatVideoDuration, humanSize, resolveReferences, describeSource, promptNotice, trashReasonNotice } from "./inspector-info"
 import { promptEditorActive, type PromptEditTarget } from "./prompt-edit"
-import { changeAssetTags, mergeAssetDetail, type MosaAsset, type MosaRecipeHistory } from "./mosa-api"
+import { changeAssetTags, type MosaAsset, type MosaRecipeHistory } from "./mosa-api"
+import type { AssetField } from "./asset-responses"
 import { assetNoteDrafts } from "./asset-note-drafts"
+import { CURATION_NOTE_MAX_LENGTH } from "./note-limits"
 import { errorMessage } from "./error-messages"
 import type { Language } from "./i18n"
 
@@ -30,7 +32,10 @@ export type InspectorDetailsProps = {
   /** The big-image viewer is open: the "open in viewer" link would only repeat it. */
   previewOpen: boolean
   toggleFavorite: () => Promise<void>
-  setAssets: React.Dispatch<React.SetStateAction<MosaAsset[]>>
+  /** Puts a library answer onto the card it belongs to: only `field`, only when
+   * the project is still the one the request was sent for and no newer answer
+   * for that field was applied. Returns whether it was applied. */
+  applyAssetResponse: (requestProject: string, updated: MosaAsset, field: AssetField) => boolean
   expandedTags: boolean
   setExpandedTags: React.Dispatch<React.SetStateAction<boolean>>
   tagItems: string[]
@@ -68,7 +73,7 @@ export function InspectorDetails(props: InspectorDetailsProps) {
   const {
     asset, language, tr, fillNamed, notify, notifyWithAction, project, writeText, headerLine,
     trashReasonInfo, sourceInfo, tagsRowRef, tagsMeasureRef,
-    setDetail, setPreview, previewOpen, toggleFavorite, setAssets,
+    setDetail, setPreview, previewOpen, toggleFavorite, applyAssetResponse,
     expandedTags, setExpandedTags, tagItems, collapsedTagCount, tagVendor, currentTags,
     addingTag, setAddingTag, tagDraft, setTagDraft, tagError, setTagError,
     promptVariant, setPromptVariant, promptEdit, setPromptEdit,
@@ -92,22 +97,26 @@ export function InspectorDetails(props: InspectorDetailsProps) {
   }, [asset.project_id, asset.id])
   const noteEditing = promptEditorActive(noteEdit, project, asset.id)
   // Writes the draft of one asset, whichever image is selected by now. `name`
-  // is carried along so a retry can still name the asset after the list changed.
-  const saveNoteOf = (noteProject: string, assetId: string, name: string) => {
+  // is carried along so a retry can still name the asset after the list changed;
+  // `generation` voids a retry of an asset that was trashed or deleted since.
+  const saveNoteOf = (noteProject: string, assetId: string, name: string, generation?: number) => {
     const stored = assetsRef.current.find(a => a.id === assetId && a.project_id === noteProject)
-    void assetNoteDrafts.save(noteProject, assetId, stored ? stored.note : null).then(outcome => {
+    const retryGeneration = generation ?? assetNoteDrafts.generation(noteProject, assetId)
+    void assetNoteDrafts.save(noteProject, assetId, stored ? stored.note : null, retryGeneration).then(outcome => {
       if (outcome.status === "failed") {
+        // The library's answer, when it holds a different note, is what the
+        // card shows; the draft stays either way.
+        if (outcome.saved) applyAssetResponse(noteProject, outcome.saved, "note")
+        // Given up (Escape) or the asset is gone while the write was on its way: nothing to retry.
+        if (!outcome.draftKept) return
         notifyWithAction(
           name ? fillNamed("无法保存「{name}」的备注", { name }) : "无法保存备注",
-          { label: tr("重试"), run: () => saveNoteOf(noteProject, assetId, name) },
+          { label: tr("重试"), run: () => saveNoteOf(noteProject, assetId, name, retryGeneration) },
           10000,
         )
         return
       }
-      if (outcome.status === "saved") {
-        const updated = outcome.saved
-        setAssets(old => old.map(a => a.id === updated.id ? mergeAssetDetail(a, updated) : a))
-      }
+      if (outcome.status === "saved") applyAssetResponse(noteProject, outcome.saved, "note")
       // Text typed after this save was sent is still a draft: the editor
       // stays open for it and closes only when nothing unsaved is left.
       if (assetNoteDrafts.get(noteProject, assetId) !== null) return
@@ -177,8 +186,9 @@ export function InspectorDetails(props: InspectorDetailsProps) {
                   <button aria-label={`${tr("移除标签")} ${t}`} title={`${tr("移除标签")} ${t}`}
                     onClick={() => {
                       // Only the removal is sent; the library applies it to the tags the asset has by then.
-                      changeAssetTags(asset.project_id, asset.id, { remove: [t] })
-                        .then(updated => setAssets(old => old.map(item => item.id === updated.id ? mergeAssetDetail(item, updated) : item)))
+                      const requestProject = asset.project_id
+                      changeAssetTags(requestProject, asset.id, { remove: [t] })
+                        .then(updated => { applyAssetResponse(requestProject, updated, "tags") })
                         .catch(error => notify(errorMessage(error, language)))
                     }}>×</button>
                 </span>
@@ -193,8 +203,9 @@ export function InspectorDetails(props: InspectorDetailsProps) {
               const tag = tagDraft.trim()
               if (!tag) { setTagError("请输入标签名称。"); return }
               if (currentTags.some(existing => existing.toLocaleLowerCase() === tag.toLocaleLowerCase())) { setTagError("已有同名标签。"); return }
-              changeAssetTags(asset.project_id, asset.id, { add: [tag] }).then(updated => {
-                setAssets(old => old.map(a => a.id === updated.id ? mergeAssetDetail(a, updated) : a))
+              const requestProject = asset.project_id
+              changeAssetTags(requestProject, asset.id, { add: [tag] }).then(updated => {
+                applyAssetResponse(requestProject, updated, "tags")
               }).catch(error => notify(errorMessage(error, language)))
               setExpandedTags(true)
               setTagDraft("")
@@ -329,6 +340,8 @@ export function InspectorDetails(props: InspectorDetailsProps) {
                   }}
                   onSave={saveNote}
                   onCancel={() => { assetNoteDrafts.discard(noteEdit.project, noteEdit.assetId); setNoteEdit(null) }}
+                  maxLength={CURATION_NOTE_MAX_LENGTH}
+                  limitHint={tr("备注最多 4000 个字符。")}
                 />
                 {noteEdit.kept && <p className="detail-editor-hint" role="status">{tr("备注尚未保存。")}</p>}
               </>

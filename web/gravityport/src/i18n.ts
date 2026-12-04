@@ -408,6 +408,7 @@ const english: Record<string, string> = {
   "无法保存备注": "Couldn’t save note",
   "无法保存「{name}」的备注": "Couldn’t save the note for “{name}”",
   "备注尚未保存。": "This note hasn’t been saved yet.",
+  "备注最多 4000 个字符。": "A note can have up to 4,000 characters.",
   "备注没有保存成功，草稿已保留。": "Couldn’t save the note. Your draft was kept.",
   "没有保存成功": "Couldn’t save changes",
   "已保存": "Saved",

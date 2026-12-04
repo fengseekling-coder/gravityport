@@ -6,6 +6,7 @@
 // it to the list it holds under the write lock.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -289,9 +290,134 @@ test("writing only a whole tag list still replaces the list exactly", async (t) 
   await store.updateMetadata(PROJECT, id, { tags: [...snapshot, "from-first"] });
   const stale = await second.updateMetadata(PROJECT, id, { tags: [...snapshot, "from-second"] });
   assert.deepEqual(sorted(stale.tags), sorted(["two", "four", "from-second"]), "a whole-list write is still a full replacement");
+  const indexed = await store.updateMetadata(PROJECT, id, { tags: ["sixtag", "two"] });
+  assert.deepEqual(sorted(indexed.tags), sorted(["sixtag", "two"]));
+  assert.deepEqual(await hits(store, "sixtag"), [id], "a tag that was written is found before the list is cleared");
   const cleared = await store.updateMetadata(PROJECT, id, { tags: [] });
   assert.deepEqual(cleared.tags, []);
-  assert.deepEqual(await hits(store, "six"), [], "the cleared tags are out of the index");
+  assert.deepEqual(await hits(store, "sixtag"), [], "the same word is gone from the index once the tags are cleared");
+});
+
+// ---------------------------------------------------------------------------
+// One validation for every entry point: limits and "nothing changed" checks.
+// ---------------------------------------------------------------------------
+
+// Older builds let a tag of any length and any number of tags in; this writes them the way the store lays them out.
+function insertLegacyTags(libraryDir, assetId, names) {
+  const database = new Database(sqliteDatabasePath(libraryDir));
+  try {
+    for (const name of names) {
+      const normalized = name.trim().toLocaleLowerCase();
+      const tagId = `tag-${createHash("sha256").update(normalized).digest("hex").slice(0, 20)}`;
+      database.prepare("INSERT OR IGNORE INTO tags (id, normalized_name, name) VALUES (?, ?, ?)").run(tagId, normalized, name);
+      database.prepare("INSERT OR IGNORE INTO asset_tags (project_id, asset_id, tag_id) VALUES (?, ?, ?)").run(PROJECT, assetId, tagId);
+    }
+  } finally {
+    database.close();
+  }
+}
+
+const numbered = (count, prefix = "t") => Array.from({ length: count }, (_, index) => `${prefix}${index}`);
+
+async function snapshotCount(store, id) {
+  return (await store.getRecipeSnapshotHistory(PROJECT, id)).snapshots.length;
+}
+
+test("a whole-list write that equals the stored list writes nothing and records no version", async (t) => {
+  const { assetIds, store } = await makeLibrary(t);
+  const [id] = assetIds;
+  await store.updateMetadata(PROJECT, id, { tags: ["Cat", "dog"] });
+  const before = await store.getAsset(PROJECT, id);
+  const revision = (await store.listLibraryChangesSince(PROJECT, 0)).currentRevision;
+  const snapshots = await snapshotCount(store, id);
+  for (const same of [["Cat", "dog"], [" Cat ", "dog", "CAT", " "], ["Cat", "dog", "dog"]]) {
+    const result = await store.updateMetadata(PROJECT, id, { tags: same });
+    assert.deepEqual(result.tags, before.tags);
+    assert.equal(result.updated_at, before.updated_at, `no write for ${JSON.stringify(same)}`);
+  }
+  assert.equal((await store.listLibraryChangesSince(PROJECT, 0)).currentRevision, revision, "no sync event");
+  assert.equal(await snapshotCount(store, id), snapshots, "no recipe snapshot");
+  // A different spelling is not "the same list": it is written (the stored spelling of a tag wins, as before).
+  const changed = await store.updateMetadata(PROJECT, id, { tags: ["Cat", "dog", "bird"] });
+  assert.deepEqual(sorted(changed.tags), sorted(["Cat", "dog", "bird"]));
+  assert.notEqual(changed.updated_at, before.updated_at, "a real change is written");
+  // Other fields in the same write still go through when the tags are unchanged.
+  const withRating = await store.updateMetadata(PROJECT, id, { tags: changed.tags, rating: 3 });
+  assert.equal(withRating.rating, 3);
+  assert.deepEqual(withRating.tags, changed.tags);
+});
+
+test("a new tag longer than 64 characters is refused everywhere in the store, an existing long one is kept", async (t) => {
+  const { assetIds, store, libraryDir } = await makeLibrary(t, 2);
+  const [id, longId] = assetIds;
+  const tooLong = "x".repeat(65);
+  const atLimit = "y".repeat(64);
+  const refused = (error) => error.code === "TAG_TOO_LONG" && error.statusCode === 400;
+  await assert.rejects(store.updateMetadata(PROJECT, id, { tags: [tooLong] }), refused);
+  await assert.rejects(store.updateAssetTags(PROJECT, id, { add: ["ok", tooLong] }), refused);
+  await assert.rejects(store.updateAssetTags(PROJECT, id, { add: [`  ${tooLong}  `] }), refused, "the limit counts the trimmed text");
+  assert.deepEqual((await store.getAsset(PROJECT, id)).tags, [], "a refused write leaves no part of it behind");
+  const accepted = await store.updateMetadata(PROJECT, id, { tags: [atLimit, `  ${"z".repeat(64)}  `, "😀".repeat(64)] });
+  assert.equal(accepted.tags.length, 3, "64 characters (trimmed, counting emoji as one) fit");
+  await assert.rejects(store.updateAssetTags(PROJECT, id, { add: ["😀".repeat(65)] }), refused);
+
+  // An asset that already carries a longer tag (imported earlier) can keep it, write the whole list back, or drop it.
+  const legacy = "L".repeat(90);
+  insertLegacyTags(libraryDir, longId, [legacy, "short"]);
+  assert.ok((await store.getAsset(PROJECT, longId)).tags.includes(legacy), "fixture: the asset holds a 90-character tag");
+  const kept = await store.updateAssetTags(PROJECT, longId, { add: ["fresh"] });
+  assert.ok(kept.tags.includes(legacy) && kept.tags.includes("fresh"), "an unrelated change keeps the long tag");
+  const rewritten = await store.updateMetadata(PROJECT, longId, { tags: [...kept.tags, "another"] });
+  assert.ok(rewritten.tags.includes(legacy), "writing the whole list back keeps it");
+  const dropped = await store.updateAssetTags(PROJECT, longId, { remove: [legacy] });
+  assert.ok(!dropped.tags.includes(legacy), "it can be removed");
+});
+
+test("a tag list never grows past 200, but removing is always allowed", async (t) => {
+  const { assetIds, store, libraryDir } = await makeLibrary(t);
+  const [id] = assetIds;
+  const refused = (error) => error.code === "TAG_LIMIT_EXCEEDED" && error.statusCode === 400;
+  await store.updateMetadata(PROJECT, id, { tags: numbered(199) });
+  assert.equal((await store.updateAssetTags(PROJECT, id, { add: ["t199"] })).tags.length, 200, "200 fit");
+  await assert.rejects(store.updateAssetTags(PROJECT, id, { add: ["one-too-many"] }), refused);
+  await assert.rejects(store.updateAssetTags(PROJECT, id, { add: ["one-too-many", "t0"] }), refused, "a repeat of an existing tag does not make room");
+  assert.equal((await store.updateAssetTags(PROJECT, id, { add: ["t0", "T1"] })).tags.length, 200, "adding tags it already has is a no-op, not a refusal");
+  // Swapping one for another stays at 200.
+  const swapped = await store.updateAssetTags(PROJECT, id, { add: ["swap-in"], remove: ["t0"] });
+  assert.equal(swapped.tags.length, 200);
+  await assert.rejects(store.updateAssetTags(PROJECT, id, { add: ["a", "b"], remove: ["t1"] }), refused);
+  await assert.rejects(store.updateMetadata(PROJECT, id, { tags: [...numbered(200, "w"), "extra"] }), (error) => error.code === "TAG_CHANGE_INVALID", "a whole list over 200 is refused outright");
+  assert.equal((await store.getAsset(PROJECT, id)).tags.length, 200, "nothing was written by the refused requests");
+
+  // A library that already holds more than 200 on one asset (older builds had no limit) can only shrink.
+  insertLegacyTags(libraryDir, id, numbered(10, "legacy-"));
+  assert.equal((await store.getAsset(PROJECT, id)).tags.length, 210);
+  assert.equal((await store.updateAssetTags(PROJECT, id, { remove: ["legacy-0"] })).tags.length, 209, "removal is allowed above the limit");
+  await assert.rejects(store.updateAssetTags(PROJECT, id, { add: ["more"] }), refused);
+  assert.equal((await store.updateAssetTags(PROJECT, id, { add: ["legacy-1"], remove: ["legacy-2"] })).tags.length, 208, "a change that adds nothing new is allowed");
+});
+
+test("legacy JSON backend: whole-list writes fold whitespace and case like SQLite, no-ops write nothing, limits apply", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "mosa-tag-json-"));
+  deferTestPathRemoval(root, { recursive: true, force: true });
+  const image = join(root, "generated-images", "json.png");
+  await mkdir(join(root, "generated-images"), { recursive: true });
+  await writeFile(image, await uniquePngBytes(90));
+  const store = createAssetStore({ projectRoot: root, managerDir: join(root, "mosa") });
+  t.after(() => store.close?.());
+  const { id } = await store.createAsset({ assetId: "json-fold", imagePath: image, prompt: "json" });
+  const folded = await store.updateMetadata(PROJECT, id, { tags: [" Poster ", "poster", "POSTER", "  ", "Fresh"] });
+  assert.deepEqual(folded.tags, ["Poster", "Fresh"], "trimmed, case variants collapsed to the first spelling, blanks dropped");
+  const before = await store.getAsset(PROJECT, id);
+  const snapshotsBefore = (await store.getRecipeSnapshotHistory(PROJECT, id)).snapshots.length;
+  const same = await store.updateMetadata(PROJECT, id, { tags: ["Poster", " Fresh ", "fresh"] });
+  assert.equal(same.updated_at, before.updated_at, "an unchanged list is not written");
+  assert.equal((await store.getRecipeSnapshotHistory(PROJECT, id)).snapshots.length, snapshotsBefore, "and records no recipe snapshot");
+  await assert.rejects(store.updateMetadata(PROJECT, id, { tags: ["x".repeat(65)] }), (error) => error.code === "TAG_TOO_LONG");
+  await assert.rejects(store.updateAssetTags(PROJECT, id, { add: ["x".repeat(65)] }), (error) => error.code === "TAG_TOO_LONG");
+  await store.updateMetadata(PROJECT, id, { tags: numbered(200) });
+  await assert.rejects(store.updateAssetTags(PROJECT, id, { add: ["extra"] }), (error) => error.code === "TAG_LIMIT_EXCEEDED");
+  assert.equal((await store.updateAssetTags(PROJECT, id, { remove: ["t0"] })).tags.length, 199);
 });
 
 // ---------------------------------------------------------------------------
@@ -346,6 +472,18 @@ async function startHttpAndMcp(t, assetCount) {
       const response = await fetch(url(id));
       return (await response.json()).asset.tags;
     },
+    async asset(id) {
+      const response = await fetch(url(id));
+      return (await response.json()).asset;
+    },
+    async recipeCount(id) {
+      const response = await fetch(`${url(id)}/recipes`, { headers });
+      return (await response.json()).history.snapshots.length;
+    },
+    async curation(id, body) {
+      const response = await fetch(`${url(id)}/curation`, { method: "PATCH", headers, body: JSON.stringify(body) });
+      return { status: response.status, body: await response.json() };
+    },
   };
   const assistant = {
     update: (id, args) => mcp.callToolStrict("asset_update_metadata", { assetId: id, ...args }),
@@ -361,7 +499,7 @@ function expectedTags(...lists) {
 }
 
 test("HTTP and MCP tag changes", async (t) => {
-  const env = await startHttpAndMcp(t, 12);
+  const env = await startHttpAndMcp(t, 20);
   const { http, assistant, mcp, workspace } = env;
   const ids = [...env.assetIds];
   const nextId = () => ids.shift();
@@ -467,12 +605,12 @@ test("HTTP and MCP tag changes", async (t) => {
       [{ addTags: ["a"], baseTags: ["a"] }, "TAG_CHANGE_INVALID"],
       [{ addTags: ["x"], removeTags: ["x"] }, "TAG_CHANGE_CONFLICT"],
       [{ addTags: ["X"], removeTags: [" x "] }, "TAG_CHANGE_CONFLICT"],
-      [{ addTags: "x" }, "INVALID_FIELD"],
-      [{ removeTags: [1] }, "INVALID_FIELD"],
-      [{ tags: ["a"], baseTags: "a" }, "INVALID_FIELD"],
-      [{ addTags: Array.from({ length: 201 }, (_, index) => `t${index}`) }, "FIELD_TOO_MANY"],
-      [{ removeTags: Array.from({ length: 201 }, (_, index) => `t${index}`) }, "FIELD_TOO_MANY"],
-      [{ tags: ["a"], baseTags: Array.from({ length: 201 }, (_, index) => `t${index}`) }, "FIELD_TOO_MANY"],
+      [{ addTags: "x" }, "TAG_CHANGE_INVALID"],
+      [{ removeTags: [1] }, "TAG_CHANGE_INVALID"],
+      [{ tags: ["a"], baseTags: "a" }, "TAG_CHANGE_INVALID"],
+      [{ addTags: Array.from({ length: 201 }, (_, index) => `t${index}`) }, "TAG_CHANGE_INVALID"],
+      [{ removeTags: Array.from({ length: 201 }, (_, index) => `t${index}`) }, "TAG_CHANGE_INVALID"],
+      [{ tags: ["a"], baseTags: Array.from({ length: 201 }, (_, index) => `t${index}`) }, "TAG_CHANGE_INVALID"],
     ];
     for (const [body, code] of bad) {
       const reply = await http.patch(id, body);
@@ -481,6 +619,99 @@ test("HTTP and MCP tag changes", async (t) => {
     }
     assert.deepEqual(await http.tags(id), ["stay"], "no rejected request changed the asset");
     assert.equal((await http.patch("ghost-asset", { addTags: ["x"] })).status, 404);
+  });
+
+  await t.test("HTTP: an explicit null or non-array tag field is a 400, never read as an absent field", async () => {
+    const id = nextId();
+    await http.patch(id, { tags: ["stay", "keep"] });
+    const bad = [
+      { tags: null },
+      { baseTags: null },
+      { addTags: null },
+      { removeTags: null },
+      { tags: ["a"], baseTags: null }, // used to be taken as a whole-list replace
+      { tags: [], baseTags: null },
+      { tags: null, baseTags: ["stay"] },
+      { tags: null, addTags: ["x"] },
+      { tags: ["a"], addTags: null },
+      { tags: ["a"], removeTags: null },
+      { baseTags: null, addTags: ["x"] },
+      { removeTags: null, addTags: ["x"] },
+      { baseTags: ["stay"] },
+      { baseTags: ["stay"], addTags: ["x"] },
+      { baseTags: ["stay"], removeTags: ["keep"] },
+      { tags: ["a"], baseTags: ["stay"], addTags: ["x"] },
+      { tags: "a" },
+      { tags: {} },
+      { tags: [1] },
+      { tags: [null] },
+      { addTags: [["x"]] },
+    ];
+    for (const body of bad) {
+      const reply = await http.patch(id, body);
+      assert.equal(reply.status, 400, JSON.stringify(body));
+      assert.equal(reply.body.code, "TAG_CHANGE_INVALID", JSON.stringify(body));
+    }
+    assert.deepEqual(sorted(await http.tags(id)), ["keep", "stay"], "no rejected request changed the asset");
+    // Fields left out entirely are still fine, and a null in an unrelated field is not a tag error.
+    assert.equal((await http.patch(id, { rating: 2 })).status, 200);
+  });
+
+  await t.test("HTTP: new tags over 64 characters and lists over 200 are refused, shorter ones are accepted", async () => {
+    const id = nextId();
+    await http.patch(id, { tags: ["seed"] });
+    const tooLong = "q".repeat(65);
+    for (const body of [{ addTags: [tooLong] }, { tags: [tooLong] }, { tags: ["seed", tooLong], baseTags: ["seed"] }]) {
+      const reply = await http.patch(id, body);
+      assert.equal(reply.status, 400, JSON.stringify(body).slice(0, 60));
+      assert.equal(reply.body.code, "TAG_TOO_LONG");
+    }
+    assert.deepEqual(await http.tags(id), ["seed"]);
+    const fits = await http.patch(id, { addTags: [` ${"q".repeat(64)} `] });
+    assert.equal(fits.status, 200);
+    assert.ok(fits.body.asset.tags.includes("q".repeat(64)));
+    await http.patch(id, { tags: numbered(200, "h") });
+    const full = await http.patch(id, { addTags: ["one-more"] });
+    assert.equal(full.status, 400);
+    assert.equal(full.body.code, "TAG_LIMIT_EXCEEDED");
+    const base = await http.tags(id);
+    assert.equal(base.length, 200);
+    const swap = await http.patch(id, { tags: [...base.slice(1), "swapped-in"], baseTags: base });
+    assert.equal(swap.status, 200, "swapping one tag for another stays within 200");
+    assert.equal(swap.body.asset.tags.length, 200);
+    const concurrent = await http.patch(id, { tags: [...base, "grows"], baseTags: base });
+    assert.equal(concurrent.status, 400, "a request that sends 201 tags in one list is refused");
+    const shrink = await http.patch(id, { removeTags: [base[1]] });
+    assert.equal(shrink.status, 200);
+    assert.equal(shrink.body.asset.tags.length, 199);
+  });
+
+  await t.test("HTTP: a whole-list write equal to the stored list does not touch the asset", async () => {
+    const id = nextId();
+    const first = await http.patch(id, { tags: ["Cat", "dog"] });
+    const again = await http.patch(id, { tags: [" Cat ", "dog", "CAT"] });
+    assert.equal(again.status, 200);
+    assert.equal(again.body.asset.updated_at, first.body.asset.updated_at);
+    const count = await http.recipeCount(id);
+    await http.patch(id, { tags: ["Cat", "dog"] });
+    assert.equal(await http.recipeCount(id), count, "no recipe snapshot for an unchanged list");
+    const changed = await http.patch(id, { tags: ["Cat", "dog", "bird"] });
+    assert.notEqual(changed.body.asset.updated_at, first.body.asset.updated_at, "a real change is still written");
+  });
+
+  await t.test("HTTP: a note over 4000 characters is refused, never cut", async () => {
+    const id = nextId();
+    assert.equal((await http.curation(id, { curation_note: "kept note" })).status, 200);
+    for (const field of ["curation_note", "note"]) {
+      const reply = await http.curation(id, { [field]: `${"n".repeat(4001)}` });
+      assert.equal(reply.status, 400, field);
+      assert.equal(reply.body.code, "NOTE_TOO_LONG", field);
+    }
+    assert.equal((await http.asset(id)).curation_note, "kept note", "the stored note is untouched by a refused write");
+    const exact = await http.curation(id, { curation_note: `  ${"n".repeat(4000)}  ` });
+    assert.equal(exact.status, 200, "surrounding whitespace does not count");
+    assert.equal(exact.body.asset.curation_note.length, 4000);
+    assert.equal((await http.curation(id, { curated: true })).status, 200, "a write without a note is not affected");
   });
 
   await t.test("HTTP: the whole-list write is unchanged, and change fields never leak into metadata", async () => {
@@ -538,6 +769,26 @@ test("HTTP and MCP tag changes", async (t) => {
     assert.deepEqual(await assistant.tags(id), ["stay"]);
   });
 
+  await t.test("MCP: the same limits apply to add_tags and to the whole tags list", async () => {
+    const id = nextId();
+    await assistant.update(id, { tags: ["stay"] });
+    const long = await mcp.callTool("asset_update_metadata", { assetId: id, add_tags: ["m".repeat(65)] });
+    assert.equal(long.isError, true);
+    assert.equal(long.structuredContent.error.code, "TAG_TOO_LONG");
+    const longList = await mcp.callTool("asset_update_metadata", { assetId: id, tags: ["m".repeat(65)] });
+    assert.equal(longList.isError, true);
+    assert.equal(longList.structuredContent.error.code, "TAG_TOO_LONG");
+    const many = await mcp.request("tools/call", { name: "asset_update_metadata", arguments: { assetId: id, tags: numbered(201) } });
+    assert.ok(many.error || many.result?.isError, "a whole list of 201 tags is refused");
+    assert.deepEqual(await assistant.tags(id), ["stay"]);
+    await assistant.update(id, { tags: numbered(200) });
+    const full = await mcp.callTool("asset_update_metadata", { assetId: id, add_tags: ["extra"] });
+    assert.equal(full.isError, true);
+    assert.equal(full.structuredContent.error.code, "TAG_LIMIT_EXCEEDED");
+    const same = await assistant.update(id, { tags: await assistant.tags(id) });
+    assert.equal(same.structuredContent.asset.tags.length, 200, "writing the same whole list back is accepted");
+  });
+
   await t.test("MCP: the tool description tells assistants which parameter to use", async () => {
     const listed = await mcp.request("tools/list");
     const tool = listed.result.tools.find((entry) => entry.name === "asset_update_metadata");
@@ -548,6 +799,10 @@ test("HTTP and MCP tag changes", async (t) => {
     assert.match(tool.description, /remove_tags/);
     assert.match(properties.tags.description, /replace/i, "tags is documented as a whole-list replacement");
     assert.match(properties.tags.description, /add_tags/);
+    assert.match(properties.tags.description, /overwrit|dropping|erase/i, "the whole-list form warns that it overwrites other writers");
+    assert.match(tool.description, /64/, "the per-tag length limit is stated");
+    assert.match(tool.description, /200/, "the list-size limit is stated");
+    assert.equal(properties.tags.maxItems, 200, "the whole list is bounded like add_tags and remove_tags");
   });
 });
 

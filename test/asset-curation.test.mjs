@@ -5,6 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { CURATION_NOTE_MAX_LENGTH, normalizeAssetCuration } from "../lib/asset-curation.mjs";
+import { createAssetStore } from "../lib/asset-store.mjs";
 import { createSqliteAssetStore } from "../lib/sqlite-asset-store.mjs";
 import { deferTestPathRemoval } from "./test-cleanup.mjs";
 
@@ -58,4 +59,38 @@ test("SQLite curation PATCH keeps fields the caller leaves out", async (t) => {
   assert.equal(flagOnly.curation_note, "second", "toggling 整理好 must not clear the note");
   const cleared = await store.updateCuration(asset.project_id, asset.id, { curation_note: "" });
   assert.equal(cleared.curation_note, "");
+});
+
+test("a note over the limit is refused by the store and the stored note stays, a padded one at the limit is saved", async (t) => {
+  const { store, asset } = await fixture(t);
+  await store.updateCuration(asset.project_id, asset.id, { curation_note: "kept" });
+  for (const field of ["curation_note", "note"]) {
+    await assert.rejects(
+      store.updateCuration(asset.project_id, asset.id, { [field]: `${"x".repeat(CURATION_NOTE_MAX_LENGTH)}!` }),
+      (error) => error.code === "NOTE_TOO_LONG" && error.statusCode === 400,
+      field,
+    );
+  }
+  assert.equal((await store.getAsset(asset.project_id, asset.id)).curation_note, "kept");
+  const exact = await store.updateCuration(asset.project_id, asset.id, { curation_note: `  ${"x".repeat(CURATION_NOTE_MAX_LENGTH)}\n ` });
+  assert.equal(exact.curation_note.length, CURATION_NOTE_MAX_LENGTH);
+  const flagOnly = await store.updateCuration(asset.project_id, asset.id, { curated: true });
+  assert.equal(flagOnly.curation_note.length, CURATION_NOTE_MAX_LENGTH, "a write without a note keeps a note at the limit");
+});
+
+test("the JSON backend refuses an over-long note too", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "mosa-curation-json-"));
+  deferTestPathRemoval(root, { recursive: true, force: true });
+  await mkdir(join(root, "generated-images"), { recursive: true });
+  const sourcePath = join(root, "generated-images", "asset.png");
+  await writeFile(sourcePath, PIXEL);
+  const store = createAssetStore({ projectRoot: root, managerDir: join(root, "mosa") });
+  t.after(() => store.close?.());
+  const asset = await store.createAsset({ assetId: "json-note", imagePath: sourcePath, prompt: "json" });
+  // The JSON backend does not keep notes at all (its metadata has no such field); it only has to refuse like the other backend.
+  await assert.rejects(
+    store.updateCuration(asset.project_id, asset.id, { curation_note: "x".repeat(CURATION_NOTE_MAX_LENGTH + 1) }),
+    (error) => error.code === "NOTE_TOO_LONG" && error.statusCode === 400,
+  );
+  await store.updateCuration(asset.project_id, asset.id, { curation_note: "x".repeat(CURATION_NOTE_MAX_LENGTH) });
 });

@@ -23,11 +23,21 @@
 //   5. Esc gives the draft up for good.
 //   6. Version canvas: a failed save says the draft was kept and the next edit
 //      continues from it.
+//   7. Version canvas, two saves in a row: the second is not sent next to the
+//      first, goes out after the first answered, and the card never shows the
+//      older text again; the library ends with the newer one.
+//   8. Version canvas, Esc while a save is on its way: the save then fails, the
+//      given-up draft does not come back (no "draft kept" message, the editor
+//      reopens on the stored note).
+//   9. Details panel and canvas saving the same image: one request at a time,
+//      in order, and each surface ends up showing the last text.
+//  10. A long paste stops at 4000 characters in both editors, says so, and the
+//      text that is saved is exactly what the editor holds.
 import { clickCenter, waitFor as waitForCdp } from "./_cdp.mjs";
 import { runDesktopShell } from "./_animated-desktop.mjs";
 
 export const name = "inspector-note-draft";
-export const description = "real desktop input: failed note save on image switch keeps the draft per image (editor reopens unfocused with 备注尚未保存。) -> retry from another image -> typing after a held ⌘/Ctrl+Enter save stays and saves in order -> two saves in flight follow their own images -> Esc discards -> version canvas keeps the draft";
+export const description = "real desktop input: failed note save on image switch keeps the draft per image (editor reopens unfocused with 备注尚未保存。) -> retry from another image -> typing after a held ⌘/Ctrl+Enter save stays and saves in order -> two saves in flight follow their own images -> Esc discards -> version canvas keeps the draft -> canvas saves go out one at a time in order -> Esc on a waiting canvas save is not undone by its failure -> details and canvas saving one image share one queue -> long paste stops at 4000 characters with a hint";
 
 const IMAGES = {
   one: { stem: "备注图一", color: [182, 70, 70] },
@@ -435,6 +445,149 @@ export async function run(ctx) {
     await expectServerNote("canvasChild", `${CANVAS_CHILD.note}画布草稿`, "step 6 after the save");
     const finalCanvas = await canvasNote();
     notes.step6 = finalCanvas.reading;
+
+    // ── 7) the canvas queues its saves like the details panel ──
+    const stored6 = `${CANVAS_CHILD.note}画布草稿`;
+    const waitToastGone = () => waitForCdp(cdp, `!document.querySelector('.vc-toast')`, "the canvas message gone", 8000);
+    const canvasEditorOpen = () => waitForCdp(cdp, `Boolean(document.querySelector('.vc-inspector .note-section textarea'))`, "the canvas note editor");
+    const canvasReading = (text, label) => waitForCdp(cdp,
+      `!document.querySelector('.vc-inspector .note-section textarea') && ${noteText}?.textContent === ${JSON.stringify(text)}`, label);
+    const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    await waitToastGone();
+    await setMode("hold");
+    await clickCenter(cdp, noteText, { label: "the note text before the first of two saves" });
+    await canvasEditorOpen();
+    await typeCanvasNote("甲", `${stored6}甲`);
+    const base7 = (await gateLog()).length;
+    await pressSave();
+    await waitForLogLength(base7 + 1, "step 7: the first canvas save reaching fetch");
+    await canvasReading(`${stored6}甲`, "step 7: the card showing the first text while it is on its way");
+    await clickCenter(cdp, noteText, { label: "the note text while the first save is on its way" });
+    await canvasEditorOpen();
+    await waitForCdp(cdp, `document.querySelector('.vc-inspector .note-section textarea')?.value === ${JSON.stringify(`${stored6}甲`)}`, "step 7: the editor reopening on the draft that is on its way");
+    await typeCanvasNote("乙", `${stored6}甲乙`);
+    await pressSave();
+    await pause(800);
+    log = await gateLog();
+    if (log.length !== base7 + 1) throw new Error(`step 7: a second canvas save was sent next to the first: ${JSON.stringify(log.slice(base7))}`);
+    await expectServerNote("canvasChild", stored6, "step 7: nothing reached the library while the first save was held");
+    // The mode stays "hold": the second save is parked too, so the state right
+    // after the first answer can be looked at.
+    await release(base7 + 1, "pass");
+    await waitForLogLength(base7 + 2, "step 7: the second canvas save sent after the first answered");
+    log = await gateLog();
+    if (log[base7].note !== `${stored6}甲` || log[base7 + 1].note !== `${stored6}甲乙` || log[base7 + 1].startedAt < log[base7].settledAt) {
+      throw new Error(`step 7: the saves were ${JSON.stringify(log.slice(base7))}; the second must carry the longer text and start after the first answered`);
+    }
+    await expectServerNote("canvasChild", `${stored6}甲`, "step 7: the library after the first answer");
+    await canvasReading(`${stored6}甲乙`, "step 7: the first answer did not put its older text over the newer one");
+    await setMode("pass");
+    await release(base7 + 2, "pass");
+    await waitForCdp(cdp, `window.__noteGate.log[${base7 + 1}].outcome === 'sent 200'`, "step 7: the second canvas save answered");
+    await expectServerNote("canvasChild", `${stored6}甲乙`, "step 7 final");
+    await canvasReading(`${stored6}甲乙`, "step 7: the card after the second answer");
+    const stored7 = `${stored6}甲乙`;
+    notes.step7 = "canvas saves went out one at a time, in order";
+
+    // ── 8) Esc while a canvas save is on its way ──
+    await waitToastGone();
+    await setMode("hold");
+    await clickCenter(cdp, noteText, { label: "the note text before the save that will fail" });
+    await canvasEditorOpen();
+    await typeCanvasNote("丙", `${stored7}丙`);
+    const base8 = (await gateLog()).length;
+    await pressSave();
+    await waitForLogLength(base8 + 1, "step 8: the canvas save reaching fetch");
+    await clickCenter(cdp, noteText, { label: "the note text while the save is on its way" });
+    await canvasEditorOpen();
+    await waitForCdp(cdp, `document.querySelector('.vc-inspector .note-section textarea')?.value === ${JSON.stringify(`${stored7}丙`)}`, "step 8: the editor on the draft that is on its way");
+    await pressEscape();
+    await waitForCdp(cdp, `!document.querySelector('.vc-inspector .note-section textarea')`, "step 8: the editor closing on Esc");
+    await setMode("pass");
+    await release(base8 + 1, "fail");
+    await canvasReading(stored7, "step 8: the card going back to the stored note after the failure");
+    await pause(1200);
+    const afterFailure = await canvasNote();
+    if (afterFailure.toast.includes("草稿已保留")) throw new Error(`step 8: the failure claimed a draft was kept after Esc gave it up: ${JSON.stringify(afterFailure)}`);
+    await clickCenter(cdp, noteText, { label: "the note text after the given-up draft failed" });
+    await canvasEditorOpen();
+    await waitForCdp(cdp, `document.querySelector('.vc-inspector .note-section textarea')?.value === ${JSON.stringify(stored7)}`, "step 8: the editor opening on the stored note, not on the given-up draft");
+    await pressEscape();
+    await waitForCdp(cdp, `!document.querySelector('.vc-inspector .note-section textarea')`, "step 8: the editor closed again");
+    await expectServerNote("canvasChild", stored7, "step 8");
+    if ((await gateLog()).length !== base8 + 1) throw new Error(`step 8: more saves were sent: ${JSON.stringify((await gateLog()).slice(base8))}`);
+    notes.step8 = "the failed save did not bring the given-up draft back";
+
+    // ── 8b) a long paste in the canvas editor ──
+    await clickCenter(cdp, noteText, { label: "the note text before the long paste" });
+    await canvasEditorOpen();
+    await cdp.send("Input.insertText", { text: "字".repeat(4100) });
+    await waitForCdp(cdp, `document.querySelector('.vc-inspector .note-section textarea')?.value.length === 4000
+      && (document.querySelector('.vc-inspector .note-section .detail-editor-hint')?.textContent || '').trim() === '备注最多 4000 个字符。'`,
+    "step 8b: the canvas editor stopping at 4000 characters and saying so");
+    await pressEscape();
+    await waitForCdp(cdp, `!document.querySelector('.vc-inspector .note-section textarea')`, "step 8b: the editor closed");
+    await expectServerNote("canvasChild", stored7, "step 8b: the long paste was given up");
+
+    // ── 9) details panel and canvas saving the same image ──
+    await clickCenter(cdp, `document.querySelector('.version-canvas button[aria-label="返回素材库"]')`, { label: "back to the library from the canvas" });
+    await waitForCdp(cdp, `!document.querySelector('.version-canvas')`, "step 9: the canvas closed");
+    await selectImage("canvasChild");
+    await expectPanel("canvasChild", { editing: false, reading: stored7 }, "step 9: the details panel on the child");
+    await openEditor("canvasChild");
+    await typeNote("丁", `${stored7}丁`);
+    await setMode("hold");
+    const base9 = (await gateLog()).length;
+    await pressSave();
+    await waitForLogLength(base9 + 1, "step 9: the details save reaching fetch");
+    await clickCenter(cdp, `(() => {
+      const section = Array.from(document.querySelectorAll('.details .detail-section')).find((sec) => sec.querySelector('.field-heading')?.textContent?.includes('版本树'));
+      return section ? section.querySelector('button.section-action') : null;
+    })()`, { label: "the version tree button while the details save is on its way" });
+    await waitForCdp(cdp, `Boolean(document.querySelector('.version-canvas')) && document.querySelectorAll('.vc-node').length >= 2`, "step 9: the version canvas", 30000);
+    await clickCenter(cdp, `document.querySelector('.vc-node[data-canvas-node="${ids.canvasChild}"] .vc-node-image')`, { label: "the child card on the canvas" });
+    await waitForCdp(cdp, `Boolean(${noteText})`, "step 9: the note of the child card in the canvas panel");
+    await clickCenter(cdp, noteText, { label: "the canvas note text while the details save is on its way" });
+    await canvasEditorOpen();
+    await waitForCdp(cdp, `document.querySelector('.vc-inspector .note-section textarea')?.value === ${JSON.stringify(`${stored7}丁`)}`, "step 9: the canvas editor continuing from the draft the details panel sent");
+    await typeCanvasNote("戊", `${stored7}丁戊`);
+    await pressSave();
+    await pause(800);
+    log = await gateLog();
+    if (log.length !== base9 + 1) throw new Error(`step 9: the canvas sent a save next to the one from the details panel: ${JSON.stringify(log.slice(base9))}`);
+    await release(base9 + 1, "pass");
+    await waitForLogLength(base9 + 2, "step 9: the canvas save sent after the details save answered");
+    log = await gateLog();
+    if (log[base9].note !== `${stored7}丁` || log[base9 + 1].note !== `${stored7}丁戊` || log[base9 + 1].startedAt < log[base9].settledAt) {
+      throw new Error(`step 9: the saves were ${JSON.stringify(log.slice(base9))}`);
+    }
+    await expectServerNote("canvasChild", `${stored7}丁`, "step 9: after the details save");
+    await setMode("pass");
+    await release(base9 + 2, "pass");
+    await waitForCdp(cdp, `window.__noteGate.log[${base9 + 1}].outcome === 'sent 200'`, "step 9: the canvas save answered");
+    await expectServerNote("canvasChild", `${stored7}丁戊`, "step 9 final");
+    await canvasReading(`${stored7}丁戊`, "step 9: the canvas showing the last text");
+    await clickCenter(cdp, `document.querySelector('.version-canvas button[aria-label="返回素材库"]')`, { label: "back to the library after the shared saves" });
+    await waitForCdp(cdp, `!document.querySelector('.version-canvas')`, "step 9: the canvas closed again");
+    await selectImage("canvasChild");
+    await expectPanel("canvasChild", { editing: false, reading: `${stored7}丁戊` }, "step 9: the details panel showing the last text");
+    notes.step9 = "details and canvas shared one write at a time";
+
+    // ── 10) a long paste in the details editor ──
+    await selectImage("nine");
+    await openEditor("nine");
+    await cdp.send("Input.insertText", { text: "长".repeat(4100) });
+    await waitForCdp(cdp, `document.querySelector('.details .note-section textarea.detail-editor')?.value.length === 4000
+      && (document.querySelector('.details .note-section .detail-editor-hint')?.textContent || '').trim() === '备注最多 4000 个字符。'`,
+    "step 10: the details editor stopping at 4000 characters and saying so");
+    const base10 = (await gateLog()).length;
+    await pressSave();
+    await waitForCdp(cdp, `window.__noteGate.log.length === ${base10 + 1} && window.__noteGate.log[${base10}].outcome === 'sent 200'`, "step 10: the long note saved");
+    log = await gateLog();
+    if (log[base10].note !== "长".repeat(4000)) throw new Error(`step 10: the save carried ${log[base10].note?.length} characters, expected the 4000 the editor held`);
+    await expectServerNote("nine", "长".repeat(4000), "step 10");
+    await expectPanel("nine", { editing: false, reading: "长".repeat(4000), hint: null }, "step 10: the draft counts as saved because the library holds it whole");
+    notes.step10 = "long paste stopped at 4000 and was stored whole";
     return notes;
   });
 }
