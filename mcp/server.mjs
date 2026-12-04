@@ -13,6 +13,7 @@ import { assertExternalVerificationLevel } from "../lib/generation-history.mjs";
 import { searchMcpAssets } from "../lib/mcp-asset-search.mjs";
 import { createAssetViaGate, untrustedCreateSource } from "../lib/library-ingest.mjs";
 import { withUserEditMarkers } from "../lib/user-edit-marker.mjs";
+import { planTagWrite } from "../lib/asset-tags.mjs";
 import { MAX_DERIVATIVE_INPUT_PIXELS } from "../lib/derivative-limits.js";
 import { buildAssetProvenanceBundle } from "../lib/provenance-bundle.mjs";
 import {
@@ -882,7 +883,14 @@ async function handleToolCall(id, params) {
     return;
   }
   if (params?.name === TOOL_ASSET_UPDATE_METADATA) {
-    const { assetId, ...patch } = args;
+    const { assetId, add_tags: addTags, remove_tags: removeTags, ...patch } = args;
+    // add_tags / remove_tags are a change applied to the tags the asset holds
+    // when the write runs (so an App window editing at the same time keeps its
+    // tags); `tags` alone still replaces the whole list.
+    const tagWrite = planTagWrite(
+      { tags: patch.tags, add: addTags, remove: removeTags },
+      { tags: "tags", add: "add_tags", remove: "remove_tags" },
+    );
     // Task 377: system-recorded business fields are dropped before the patch
     // reaches the marker writer — withUserEditMarkers stamps its own
     // business_fields.prompt_status on a prompt change, which must survive.
@@ -891,7 +899,12 @@ async function handleToolCall(id, params) {
     // AI assistants edit on the user's behalf, so this counts as a human edit:
     // stamp markers so automatic prompt/theme writers keep their hands off.
     const current = await store.getAsset("default", assetId);
-    const asset = await store.updateMetadata("default", assetId, withUserEditMarkers(current, patch));
+    const asset = await store.updateMetadata(
+      "default",
+      assetId,
+      withUserEditMarkers(current, patch),
+      tagWrite.mode === "change" ? { tagChange: tagWrite.change } : undefined,
+    );
     let text = `Updated asset ${asset.id}`;
     const structuredContent = { asset };
     if (systemFields.ignored.length) {

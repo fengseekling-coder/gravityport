@@ -604,7 +604,7 @@
   },
   {
     "name": "asset_update_metadata",
-    "description": "Update metadata fields for a saved asset. Pass `references` to record reference rights and permitted uses for a saved asset; that annotation is not a generation input, so it appends a new recipe snapshot.",
+    "description": "Update metadata fields for a saved asset. Pass `references` to record reference rights and permitted uses for a saved asset; that annotation is not a generation input, so it appends a new recipe snapshot. To add or remove tags use `add_tags` and `remove_tags`: they apply to the tags the asset has at that moment, so tags added at the same time from the GravityPort app or another assistant are kept. `tags` replaces the whole tag list.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -721,7 +721,24 @@
           "type": "array",
           "items": {
             "type": "string"
-          }
+          },
+          "description": "Replaces the whole tag list, dropping tags added elsewhere in the meantime. To add or remove tags, use add_tags / remove_tags instead."
+        },
+        "add_tags": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 200,
+          "description": "Tags to add. Applied to the tags the asset has now; a tag it already has is left alone. Cannot be combined with tags, and a tag cannot also be in remove_tags."
+        },
+        "remove_tags": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 200,
+          "description": "Tags to remove. Applied to the tags the asset has now; a tag it does not have is ignored. Cannot be combined with tags, and a tag cannot also be in add_tags."
         },
         "favorite": {
           "type": "boolean"

@@ -146,6 +146,12 @@ MCP 导入接受任意本地绝对路径：`asset_create` 允许导入任意绝�
 - `generation_relation_record`、`generation_lineage`
 - `stack_create`、`stack_add_assets`、`stack_rename`、`stack_remove_assets`、`stack_dissolve`、`stack_get`、`stack_list`
 
+标签有三种写法（`lib/asset-tags.mjs`，HTTP `PATCH /api/assets/:projectId/:assetId` 与 `asset_update_metadata` 共用）：
+`addTags` / `removeTags`（MCP 为 `add_tags` / `remove_tags`）是对「写入时素材当前标签」的增减，在写事务里读取再应用，
+界面和 AI 助手同时改同一张图也都保留；HTTP 的 `tags` 加 `baseTags`（调用方读到的旧列表）先换算成同样的增减；
+只传 `tags` 仍是整组替换。已有的标签再加、没有的标签再删都不算改动，不写库也不发同步事件；
+同一个标签既加又删回 400（`TAG_CHANGE_CONFLICT`），增减字段与 `tags` 混用回 400（`TAG_CHANGE_INVALID`）。
+
 `asset_list` 与 `asset_search` 的返回在 MCP 输出层瘦身（#376）：每张素材只带固定字段的精简摘要
 （`id`、`file_name`、`media_kind`、`width`、`height`、`prompt_excerpt`（前 80 字）、`group`、
 `tags`、`rating`、`favorite`、`created_at`、`stack`（只留 `{ id, name }`，不在堆叠里就没有这个键）、

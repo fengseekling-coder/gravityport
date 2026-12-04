@@ -204,7 +204,13 @@ export interface SqliteAssetStore {
   /** Server-side re-verification for /api/import/resolve; { ok: false, code } rejects without touching anything. */
   verifyImportResolve(projectId: string, action: Record<string, unknown>): Promise<{ ok: boolean; code?: string }>;
   createAsset(params: Record<string, unknown>, options?: Record<string, unknown>): Promise<StoredAsset>;
-  updateMetadata(projectId: string, assetId: string, metadata: Record<string, unknown>): Promise<StoredAsset>;
+  /**
+   * `options.tagChange` adds/removes tags against the list read inside the write transaction instead of
+   * replacing it (cannot be combined with `metadata.tags`); a change that alters nothing returns the asset untouched.
+   */
+  updateMetadata(projectId: string, assetId: string, metadata: Record<string, unknown>, options?: { tagChange?: { add?: string[]; remove?: string[] } }): Promise<StoredAsset>;
+  /** Atomic tag add/remove: concurrent editors each keep their changes. Adding a present tag or removing a missing one is a no-op. */
+  updateAssetTags(projectId: string, assetId: string, change: { add?: string[]; remove?: string[] }): Promise<StoredAsset>;
   updateCuration(projectId: string, assetId: string, input: Record<string, unknown>): Promise<StoredAsset>;
   getAssetCanvasStates(projectId: string, assetIds: string[]): Promise<Record<string, StoredAssetCanvasState>>;
   updateAssetCanvasState(projectId: string, assetId: string, input: StoredAssetCanvasStatePatch): Promise<StoredAssetCanvasState>;
