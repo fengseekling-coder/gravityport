@@ -96,34 +96,51 @@ export function InspectorDetails(props: InspectorDetailsProps) {
     setExpandedNote(false)
   }, [asset.project_id, asset.id])
   const noteEditing = promptEditorActive(noteEdit, project, asset.id)
-  // Writes the draft of one asset, whichever image is selected by now. `name`
-  // is carried along so a retry can still name the asset after the list changed;
-  // `generation` voids a retry of an asset that was trashed or deleted since.
-  const saveNoteOf = (noteProject: string, assetId: string, name: string, generation?: number) => {
-    const stored = assetsRef.current.find(a => a.id === assetId && a.project_id === noteProject)
-    const retryGeneration = generation ?? assetNoteDrafts.generation(noteProject, assetId)
-    void assetNoteDrafts.save(noteProject, assetId, stored ? stored.note : null, retryGeneration).then(outcome => {
-      if (outcome.status === "failed") {
-        // The library's answer, when it holds a different note, is what the
-        // card shows; the draft stays either way.
-        if (outcome.saved) applyAssetResponse(noteProject, outcome.saved, "note")
-        // Given up (Escape) or the asset is gone while the write was on its way: nothing to retry.
-        if (!outcome.draftKept) return
-        notifyWithAction(
-          name ? fillNamed("无法保存「{name}」的备注", { name }) : "无法保存备注",
-          { label: tr("重试"), run: () => saveNoteOf(noteProject, assetId, name, retryGeneration) },
-          10000,
-        )
-        return
-      }
-      if (outcome.status === "saved") applyAssetResponse(noteProject, outcome.saved, "note")
-      // Text typed after this save was sent is still a draft: the editor
-      // stays open for it and closes only when nothing unsaved is left.
-      if (assetNoteDrafts.get(noteProject, assetId) !== null) return
-      setNoteEdit(old => old && old.assetId === assetId && old.project === noteProject ? null : old)
-      if (outcome.status === "saved") notify("已保存")
-    })
+  // What a save (or a retry) came to. The retry offered after a failure is
+  // bound to that very submission: it exists only while the submission is the
+  // newest one for the asset (`retryable`), and it writes exactly the text that
+  // failed, never what has been typed since.
+  const showNoteOutcome = (noteProject: string, assetId: string, name: string, outcome: Awaited<ReturnType<typeof assetNoteDrafts.save>>) => {
+    if (outcome.status === "failed") {
+      // The library's answer, when it holds a different note, is what the
+      // card shows; the draft stays either way.
+      if (outcome.saved) applyAssetResponse(noteProject, outcome.saved, "note")
+      // Given up (Escape), superseded by a newer save or the asset is gone: nothing to retry.
+      if (!outcome.retryable) return
+      notifyWithAction(
+        name ? fillNamed("无法保存「{name}」的备注", { name }) : "无法保存备注",
+        { label: tr("重试"), run: () => retryNoteOf(noteProject, assetId, name, outcome.submission) },
+        10000,
+      )
+      return
+    }
+    if (outcome.status === "saved") applyAssetResponse(noteProject, outcome.saved, "note")
+    // Text typed after this save was sent is still a draft: the editor
+    // stays open for it and closes only when nothing unsaved is left.
+    if (assetNoteDrafts.get(noteProject, assetId) !== null) return
+    setNoteEdit(old => old && old.assetId === assetId && old.project === noteProject ? null : old)
+    if (outcome.status === "saved") notify("已保存")
   }
+  const storedNoteOf = (noteProject: string, assetId: string) => {
+    const stored = assetsRef.current.find(a => a.id === assetId && a.project_id === noteProject)
+    return stored ? stored.note : null
+  }
+  // Writes the draft of one asset, whichever image is selected by now. `name`
+  // is carried along so a retry can still name the asset after the list changed.
+  const saveNoteOf = (noteProject: string, assetId: string, name: string) => {
+    void assetNoteDrafts.save(noteProject, assetId, storedNoteOf(noteProject, assetId))
+      .then(outcome => showNoteOutcome(noteProject, assetId, name, outcome))
+  }
+  const retryNoteOf = (noteProject: string, assetId: string, name: string, submission: number) => {
+    void assetNoteDrafts.retry(noteProject, assetId, submission, storedNoteOf(noteProject, assetId))
+      .then(outcome => showNoteOutcome(noteProject, assetId, name, outcome))
+  }
+  // A save made from the version canvas settles the draft this panel may have
+  // reopened on: the "not saved yet" editor goes away with it.
+  useEffect(() => assetNoteDrafts.subscribe((notedProject, assetId) => {
+    if (assetNoteDrafts.get(notedProject, assetId) !== null) return
+    setNoteEdit(old => old && old.project === notedProject && old.assetId === assetId ? null : old)
+  }), [])
   const saveNote = () => {
     if (!noteEdit) return
     const stored = assetsRef.current.find(a => a.id === noteEdit.assetId && a.project_id === noteEdit.project)

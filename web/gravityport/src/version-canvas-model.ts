@@ -45,6 +45,8 @@ export type CanvasNode = {
   y: number
   final: boolean
   note: string
+  /** `updated_at` of the asset record the note was read from; tells which of two notes is newer. */
+  noteRevision: string
   marks: CanvasMark[]
 }
 export type CanvasEdge = {
@@ -153,6 +155,7 @@ export function canvasFromHistory(
       y: 98 + row * (NODE_HEIGHT + 48),
       final: false,
       note: (asset.id === current.id ? current.note : asset.note) || "",
+      noteRevision: (asset.id === current.id ? current.updated_at : asset.updated_at) || "",
       marks: [],
     })
   }
@@ -178,6 +181,7 @@ export function canvasFromHistory(
       y: 98,
       final: false,
       note: current.note || "",
+      noteRevision: current.updated_at || "",
       marks: [],
     })
   }

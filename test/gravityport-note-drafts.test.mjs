@@ -28,7 +28,8 @@ after(async () => {
 
 /** A library stand-in whose writes answer only when the test lets them.
  * `answer(text)` is what the library says it stored (default: what it was sent). */
-function fakeLibrary({ answer = (text) => text } = {}) {
+function fakeLibrary(options = {}) {
+  const library = { answer: options.answer || ((text) => text) };
   const notes = new Map();
   const pending = [];
   const calls = [];
@@ -36,11 +37,11 @@ function fakeLibrary({ answer = (text) => text } = {}) {
     calls.push({ project, assetId, text });
     pending.push({
       project, assetId, text,
-      succeed() { const kept = answer(text); notes.set(`${project}/${assetId}`, kept); resolveWrite({ id: assetId, note: kept }); },
+      succeed() { const kept = library.answer(text); notes.set(`${project}/${assetId}`, kept); resolveWrite({ id: assetId, note: kept }); },
       fail() { rejectWrite(Object.assign(new Error("Service Unavailable"), { status: 503 })); },
     });
   });
-  return { notes, pending, calls, write, note: (project, assetId) => notes.get(`${project}/${assetId}`) ?? "" };
+  return Object.assign(library, { notes, pending, calls, write, note: (project, assetId) => notes.get(`${project}/${assetId}`) ?? "" });
 }
 const settle = () => new Promise((resolveTick) => setImmediate(resolveTick));
 
@@ -122,7 +123,7 @@ describe("note drafts", () => {
     const again = drafts.save("default", "a", "");
     library.pending.shift().succeed();
     assert.equal((await first).status, "saved");
-    assert.equal((await again).status, "none", "the draft was already written and cleared");
+    assert.equal((await again).status, "unchanged", "the text of the second submission is what the first one just wrote");
     assert.equal(library.calls.length, 1);
   });
 
@@ -230,12 +231,19 @@ describe("note drafts", () => {
     assert.equal(outcome.error.sent, "一二三四五六七八");
     assert.equal(outcome.error.stored, "一二三四五");
     assert.equal(outcome.saved.note, "一二三四五", "the answer is handed back so the card can show what the library holds");
-    assert.equal(outcome.draftKept, true);
+    assert.equal(outcome.retryable, true);
     assert.equal(drafts.get("default", "a"), "一二三四五六七八", "the full text is still a draft");
-    // The library no longer cuts: the same draft goes through on retry.
-    const retry = drafts.save("default", "a", "一二三四五");
+    // The library no longer cuts: retrying that very submission goes through.
+    library.answer = (text) => text;
+    const retry = drafts.retry("default", "a", outcome.submission, "一二三四五");
     await settle();
     assert.equal(library.calls.length, 2, "the retry writes again, the stored note is not taken for the draft");
+    library.pending.shift().succeed();
+    const retried = await retry;
+    assert.equal(retried.status, "saved");
+    assert.equal(retried.text, "一二三四五六七八");
+    assert.equal(library.note("default", "a"), "一二三四五六七八", "the library ends with the full text");
+    assert.equal(drafts.get("default", "a"), null, "and the draft is settled");
   });
 
   it("a note that came back different counts as stored for a save that waited behind it", async () => {
@@ -265,7 +273,7 @@ describe("note drafts", () => {
     library.pending.shift().fail();
     const outcome = await saving;
     assert.equal(outcome.status, "failed");
-    assert.equal(outcome.draftKept, false, "the caller must not tell the user the draft was kept");
+    assert.equal(outcome.retryable, false, "the caller must not tell the user the draft was kept");
     assert.equal(drafts.get("default", "a"), null, "and the failure did not put it back");
   });
 
@@ -294,17 +302,24 @@ describe("note drafts", () => {
     const failing = drafts.save("default", "gone", "");
     library.pending.shift().fail();
     const failed = await failing;
-    assert.equal(failed.draftKept, true);
+    assert.equal(failed.retryable, true);
     const generation = drafts.generation("default", "gone");
     drafts.forget("default", "gone");
     assert.equal(drafts.get("default", "gone"), null);
     assert.notEqual(drafts.generation("default", "gone"), generation);
-    assert.deepEqual(await drafts.save("default", "gone", "", generation), { status: "none" }, "the retry of the trashed asset writes nothing");
-    // The id is used again; its own draft is not touched by the old retry.
+    assert.deepEqual(await drafts.retry("default", "gone", failed.submission, ""), { status: "none" }, "the retry of the trashed asset writes nothing");
+    // The id is used again; its own draft is not touched by the old retry,
+    // and an old-generation save does not write it either.
     drafts.keep("default", "gone", "新素材的草稿");
+    assert.deepEqual(await drafts.retry("default", "gone", failed.submission, ""), { status: "none" });
     assert.deepEqual(await drafts.save("default", "gone", "", generation), { status: "none" });
     assert.equal(drafts.get("default", "gone"), "新素材的草稿");
     assert.equal(library.calls.length, 1, "only the first, failed write was ever sent");
+    // The new asset saves normally under its own generation.
+    const fresh = drafts.save("default", "gone", "");
+    library.pending.shift().succeed();
+    assert.equal((await fresh).status, "saved");
+    assert.equal(library.note("default", "gone"), "新素材的草稿");
   });
 
   it("forgetting while a save is waiting makes the waiting save write nothing", async () => {
@@ -330,7 +345,7 @@ describe("note drafts", () => {
       library.pending.shift().succeed();
       await saving;
     }
-    assert.deepEqual(drafts.retained(), { drafts: 0, written: 0 }, "every draft and every written text is gone");
+    assert.deepEqual(drafts.retained(), { drafts: 0, written: 0, failed: 0 }, "every draft and every written text is gone");
     // While a save waits behind another, the text it must compare with is kept, then released.
     drafts.keep("default", "a", "甲");
     const first = drafts.save("default", "a", "");
@@ -342,7 +357,7 @@ describe("note drafts", () => {
     await settle();
     library.pending.shift().succeed();
     await second;
-    assert.deepEqual(drafts.retained(), { drafts: 0, written: 0 });
+    assert.deepEqual(drafts.retained(), { drafts: 0, written: 0, failed: 0 });
     // A failed save releases it too.
     drafts.keep("default", "b", "丙");
     const failing = drafts.save("default", "b", "");
@@ -350,6 +365,7 @@ describe("note drafts", () => {
     await failing;
     assert.equal(drafts.retained().written, 0);
     assert.equal(drafts.retained().drafts, 1, "the failed draft is the one thing kept, as it should be");
+    assert.equal(drafts.retained().failed, 1, "and the one submission that can be retried");
   });
 
   it("tells subscribers about every accepted note, whichever surface saved it", async () => {
@@ -376,5 +392,128 @@ describe("note drafts", () => {
     library.pending.shift().succeed();
     await fourth;
     assert.equal(heard.length, 2);
+  });
+
+  it("a submission sends the text it froze: a later edit or Esc cannot change a queued save", async () => {
+    const library = fakeLibrary();
+    const drafts = createNoteDrafts(library.write, (saved) => saved.note);
+    drafts.keep("default", "a", "A");
+    const first = drafts.save("default", "a", "");
+    drafts.keep("default", "a", "B");
+    const second = drafts.save("default", "a", "");
+    // Typing on (not submitted) while A is on its way.
+    drafts.keep("default", "a", "B 再改成 C");
+    library.pending.shift().succeed();
+    assert.equal((await first).status, "saved");
+    await settle();
+    assert.deepEqual(library.calls.map((call) => call.text), ["A", "B"], "the queued save sends B, not the unsubmitted C");
+    library.pending.shift().succeed();
+    const outcome = await second;
+    assert.equal(outcome.status, "saved");
+    assert.equal(outcome.text, "B");
+    assert.equal(outcome.draftCleared, false, "the receipt of B does not settle the draft that is C");
+    assert.equal(library.note("default", "a"), "B");
+    assert.equal(drafts.get("default", "a"), "B 再改成 C", "C is still the draft, to be saved on its own");
+  });
+
+  it("Esc after a submission is queued drops only the draft being edited, the queued save is still sent", async () => {
+    const library = fakeLibrary();
+    const drafts = createNoteDrafts(library.write, (saved) => saved.note);
+    drafts.keep("default", "a", "A");
+    const first = drafts.save("default", "a", "");
+    drafts.keep("default", "a", "B");
+    const second = drafts.save("default", "a", "");
+    // The editor reopens on B and Esc is pressed.
+    drafts.discard("default", "a");
+    library.pending.shift().succeed();
+    await first;
+    await settle();
+    assert.deepEqual(library.calls.map((call) => call.text), ["A", "B"], "B is not lost to the empty draft");
+    library.pending.shift().succeed();
+    assert.equal((await second).status, "saved");
+    assert.equal(library.note("default", "a"), "B");
+    assert.equal(drafts.get("default", "a"), null);
+    // And if that queued save fails instead, the given-up draft is not brought back for a retry.
+    drafts.keep("default", "b", "A");
+    const third = drafts.save("default", "b", "");
+    drafts.keep("default", "b", "B");
+    const fourth = drafts.save("default", "b", "");
+    drafts.discard("default", "b");
+    library.pending.shift().succeed();
+    await third;
+    await settle();
+    library.pending.shift().fail();
+    const failedOutcome = await fourth;
+    assert.equal(failedOutcome.status, "failed");
+    assert.equal(failedOutcome.retryable, false);
+    assert.equal(drafts.retained().failed, 0);
+  });
+
+  it("a retry is bound to its own submission: an older failure is not retryable once a newer save exists", async () => {
+    const library = fakeLibrary();
+    const drafts = createNoteDrafts(library.write, (saved) => saved.note);
+    // A (details panel) is on its way, B (canvas) is submitted behind it, then A fails.
+    drafts.keep("default", "a", "A");
+    const first = drafts.save("default", "a", "");
+    drafts.keep("default", "a", "B");
+    const second = drafts.save("default", "a", "");
+    library.pending.shift().fail();
+    const aOutcome = await first;
+    assert.equal(aOutcome.status, "failed");
+    assert.equal(aOutcome.retryable, false, "B exists, so no retry for A");
+    assert.deepEqual(await drafts.retry("default", "a", aOutcome.submission, ""), { status: "none" });
+    await settle();
+    // B fails too: now B is the newest and can be retried, with its own text even after more typing.
+    library.pending.shift().fail();
+    const bOutcome = await second;
+    assert.equal(bOutcome.retryable, true);
+    drafts.keep("default", "a", "B 之后又打的 C");
+    const retry = drafts.retry("default", "a", bOutcome.submission, "");
+    await settle();
+    assert.equal(library.calls.at(-1).text, "B", "the retry writes the failed submission, not the text typed since");
+    library.pending.shift().succeed();
+    assert.equal((await retry).status, "saved");
+    assert.equal(drafts.get("default", "a"), "B 之后又打的 C");
+    // A failure that a newer save already replaced cannot be retried afterwards either.
+    drafts.keep("default", "b", "X");
+    const failing = drafts.save("default", "b", "");
+    library.pending.shift().fail();
+    const xOutcome = await failing;
+    assert.equal(xOutcome.retryable, true);
+    drafts.keep("default", "b", "Y");
+    const newer = drafts.save("default", "b", "");
+    library.pending.shift().succeed();
+    await newer;
+    assert.deepEqual(await drafts.retry("default", "b", xOutcome.submission, "Y"), { status: "none" }, "Y was written after X failed");
+    assert.equal(library.calls.filter((call) => call.assetId === "b").length, 2);
+  });
+
+  it("a save submitted before the asset was forgotten does not write a draft created afterwards", async () => {
+    const library = fakeLibrary();
+    const drafts = createNoteDrafts(library.write, (saved) => saved.note);
+    drafts.keep("default", "a", "A");
+    const first = drafts.save("default", "a", "");
+    drafts.keep("default", "a", "B");
+    const second = drafts.save("default", "a", "");
+    // Trashed and restored while A is on its way, and a new draft is started.
+    drafts.forget("default", "a");
+    drafts.keep("default", "a", "新草稿");
+    library.pending.shift().succeed();
+    await first;
+    assert.deepEqual(await second, { status: "none" });
+    assert.equal(library.calls.length, 1);
+    assert.equal(drafts.get("default", "a"), "新草稿");
+  });
+
+  it("closes the draft a surface reopened on when the other surface's save settles it", async () => {
+    const library = fakeLibrary();
+    const drafts = createNoteDrafts(library.write, (saved) => saved.note);
+    const seenDraft = [];
+    drafts.subscribe((project, assetId) => seenDraft.push(drafts.get(project, assetId)));
+    drafts.keep("default", "a", "画布保存");
+    const saving = drafts.save("default", "a", "");
+    library.pending.shift().succeed();
+    await saving;
+    assert.deepEqual(seenDraft, [null], "when subscribers hear about the note, its draft is already gone");
   });
 });

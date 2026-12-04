@@ -68,13 +68,32 @@ describe("asset responses", () => {
     assert.equal(isCardOf(card({ id: "b" }), "default", "a"), false);
   });
 
-  it("remembers a bounded number of revisions", () => {
+  it("remembers a bounded number of revisions: recent ones are still judged", () => {
     const gate = createAssetResponseGate();
     for (let index = 0; index < 2000; index += 1) {
       gate.accept("default", card({ id: `asset-${index}`, updated_at: "2026-12-04T10:00:00.000Z" }), "tags");
     }
-    // The oldest entries were let go: an old answer for them is simply applied; recent ones are still judged.
     assert.equal(gate.accept("default", card({ id: "asset-1999", updated_at: "2026-12-04T09:00:00.000Z" }), "tags"), false);
+  });
+
+  // KNOWN LIMITATIONS (left for later, see the review of 4d7cc385). The gate
+  // only compares update times of answers it applied. These two tests describe
+  // today's behavior so a change to it is noticed; they are not wanted
+  // behavior. The library's value is right in both cases, the window just shows
+  // the older one until the next refresh.
+  it("known limitation: an old answer for a record that was evicted from the bounded memory is applied", () => {
+    const gate = createAssetResponseGate();
+    for (let index = 0; index < 2000; index += 1) {
+      gate.accept("default", card({ id: `asset-${index}`, updated_at: "2026-12-04T10:00:00.000Z" }), "tags");
+    }
     assert.equal(gate.accept("default", card({ id: "asset-0", updated_at: "2026-12-04T09:00:00.000Z" }), "tags"), true);
+  });
+
+  it("known limitation: two writes in the same millisecond cannot be told apart, so a reversed pair is applied in arrival order", () => {
+    const gate = createAssetResponseGate();
+    const newer = card({ tags: ["x", "y"], updated_at: "2026-12-04T10:00:01.000Z" });
+    const sameInstantOlder = card({ tags: ["x"], updated_at: "2026-12-04T10:00:01.000Z" });
+    assert.equal(gate.accept("default", newer, "tags"), true);
+    assert.equal(gate.accept("default", sameInstantOlder, "tags"), true);
   });
 });

@@ -33,11 +33,20 @@
 //      in order, and each surface ends up showing the last text.
 //  10. A long paste stops at 4000 characters in both editors, says so, and the
 //      text that is saved is exactly what the editor holds.
+//  11. Canvas: a save A is on the library's side with its answer held, B is
+//      submitted behind it, then C is typed (not submitted) and keeps the
+//      focus: when A's answer arrives the queue sends B, never C, and the
+//      library ends with B.
+//  12. Canvas: A on its way, B submitted, the editor reopens on B and Esc is
+//      pressed: B is still sent and the library ends with B, not A or empty.
+//  13. Canvas to details: a save from the canvas is still on its way when the
+//      details panel reopens on the draft; once the answer arrives the panel no
+//      longer says the note is unsaved.
 import { clickCenter, waitFor as waitForCdp } from "./_cdp.mjs";
 import { runDesktopShell } from "./_animated-desktop.mjs";
 
 export const name = "inspector-note-draft";
-export const description = "real desktop input: failed note save on image switch keeps the draft per image (editor reopens unfocused with 备注尚未保存。) -> retry from another image -> typing after a held ⌘/Ctrl+Enter save stays and saves in order -> two saves in flight follow their own images -> Esc discards -> version canvas keeps the draft -> canvas saves go out one at a time in order -> Esc on a waiting canvas save is not undone by its failure -> details and canvas saving one image share one queue -> long paste stops at 4000 characters with a hint";
+export const description = "real desktop input: failed note save on image switch keeps the draft per image (editor reopens unfocused with 备注尚未保存。) -> retry from another image -> typing after a held ⌘/Ctrl+Enter save stays and saves in order -> two saves in flight follow their own images -> Esc discards -> version canvas keeps the draft -> canvas saves go out one at a time in order -> Esc on a waiting canvas save is not undone by its failure -> details and canvas saving one image share one queue -> long paste stops at 4000 characters with a hint -> a queued canvas save sends its own frozen text, not what is typed or Esc'd afterwards -> the details panel drops its unsaved hint once the canvas save lands";
 
 const IMAGES = {
   one: { stem: "备注图一", color: [182, 70, 70] },
@@ -56,7 +65,8 @@ const CANVAS_CHILD = { stem: "画布子图", color: [164, 92, 62], note: "画布
 
 // Installed once into the page, before any edit. In mode "pass" the request
 // goes on to the library; "fail" answers 503 without sending it; "hold" parks
-// it until the flow calls releaseSeq(seq, "pass" | "fail"). Every request is
+// it until the flow calls releaseSeq(seq, "pass" | "fail"); "late" sends it at
+// once and parks only the answer until releaseSeq(seq). Every request is
 // logged with when it reached fetch and when it was answered. No backticks or
 // dollar-brace sequences in here: the text is a template literal.
 const GATE_SOURCE = `(() => {
@@ -91,6 +101,20 @@ const GATE_SOURCE = `(() => {
       entry.settledAt = performance.now();
       entry.outcome = 'refused 503';
       return Promise.resolve(outage());
+    }
+    if (gate.mode === 'late') {
+      // The request reaches the library at once; only its answer is parked.
+      entry.outcome = 'sent, answer held';
+      const sent = realFetch(input, init);
+      return new Promise((resolve, reject) => {
+        gate.held.push({ seq: entry.seq, release: () => {
+          sent.then((response) => {
+            entry.settledAt = performance.now();
+            entry.outcome = 'sent ' + response.status;
+            resolve(response);
+          }, reject);
+        } });
+      });
     }
     if (gate.mode === 'hold') {
       entry.outcome = 'held';
@@ -588,6 +612,104 @@ export async function run(ctx) {
     await expectServerNote("nine", "长".repeat(4000), "step 10");
     await expectPanel("nine", { editing: false, reading: "长".repeat(4000), hint: null }, "step 10: the draft counts as saved because the library holds it whole");
     notes.step10 = "long paste stopped at 4000 and was stored whole";
+
+    // ── 11–13) queued saves keep the text they were submitted with ──
+    const waitServerNote = async (key, expected, label) => {
+      const deadline = Date.now() + 8000;
+      for (;;) {
+        if ((await serverNote(key)) === expected) return;
+        if (Date.now() > deadline) throw new Error(`${label}: the library holds ${JSON.stringify(await serverNote(key))}, expected ${JSON.stringify(expected)}`);
+        await pause(100);
+      }
+    };
+    const stored9 = `${stored7}丁戊`;
+    await selectImage("canvasChild");
+    await clickCenter(cdp, `(() => {
+      const section = Array.from(document.querySelectorAll('.details .detail-section')).find((sec) => sec.querySelector('.field-heading')?.textContent?.includes('版本树'));
+      return section ? section.querySelector('button.section-action') : null;
+    })()`, { label: "the version tree button for the queued-save steps" });
+    await waitForCdp(cdp, `Boolean(document.querySelector('.version-canvas')) && document.querySelectorAll('.vc-node').length >= 2`, "steps 11-13: the version canvas", 30000);
+    await clickCenter(cdp, `document.querySelector('.vc-node[data-canvas-node="${ids.canvasChild}"] .vc-node-image')`, { label: "the child card on the canvas" });
+    await waitForCdp(cdp, `Boolean(${noteText})`, "steps 11-13: the note of the child card");
+    const openCanvasEditorAndType = async (text, expectedValue) => {
+      await waitToastGone();
+      await clickCenter(cdp, noteText, { label: "the canvas note text" });
+      await canvasEditorOpen();
+      await typeCanvasNote(text, expectedValue);
+    };
+    const canvasEditorValue = () => evaluate(`document.querySelector('.vc-inspector .note-section textarea')?.value ?? null`);
+
+    // 11) B queued behind A, then C typed and not submitted.
+    await setMode("late");
+    const base11 = (await gateLog()).length;
+    await openCanvasEditorAndType("甲", `${stored9}甲`);
+    await pressSave();
+    await waitForLogLength(base11 + 1, "step 11: A reaching the library");
+    await waitServerNote("canvasChild", `${stored9}甲`, "step 11: A on the library's side while its answer is held");
+    await clickCenter(cdp, noteText, { label: "the note text while A's answer is held" });
+    await canvasEditorOpen();
+    await typeCanvasNote("乙", `${stored9}甲乙`);
+    await pressSave(); // B is submitted
+    await pause(600);
+    if ((await gateLog()).length !== base11 + 1) throw new Error(`step 11: B was sent next to A: ${JSON.stringify((await gateLog()).slice(base11))}`);
+    await clickCenter(cdp, noteText, { label: "the note text while B is queued" });
+    await canvasEditorOpen();
+    await typeCanvasNote("丙", `${stored9}甲乙丙`); // C: typed, not submitted, focus stays
+    await setMode("pass");
+    await release(base11 + 1, "pass");
+    await waitForLogLength(base11 + 2, "step 11: B sent after A's answer");
+    log = await gateLog();
+    if (log[base11 + 1].note !== `${stored9}甲乙`) throw new Error(`step 11: the queued save sent ${JSON.stringify(log[base11 + 1].note)}, expected the submitted B text`);
+    await waitServerNote("canvasChild", `${stored9}甲乙`, "step 11: the library ends with B, read back from the server");
+    if ((await canvasEditorValue()) !== `${stored9}甲乙丙`) throw new Error(`step 11: the editor lost C: ${JSON.stringify(await canvasEditorValue())}`);
+    await pressEscape(); // C is given up
+    await waitForCdp(cdp, `!document.querySelector('.vc-inspector .note-section textarea')`, "step 11: the editor closed on Esc");
+    await pause(500);
+    await waitServerNote("canvasChild", `${stored9}甲乙`, "step 11 after Esc");
+    await canvasReading(`${stored9}甲乙`, "step 11: the card showing B");
+    notes.step11 = "the queued save sent B, not the unsubmitted C";
+
+    // 12) B queued behind A, the editor reopens on B and Esc is pressed.
+    const stored11 = `${stored9}甲乙`;
+    await setMode("late");
+    const base12 = (await gateLog()).length;
+    await openCanvasEditorAndType("丁", `${stored11}丁`);
+    await pressSave();
+    await waitForLogLength(base12 + 1, "step 12: A reaching the library");
+    await clickCenter(cdp, noteText, { label: "the note text while A's answer is held" });
+    await canvasEditorOpen();
+    await typeCanvasNote("戊", `${stored11}丁戊`);
+    await pressSave(); // B
+    await pause(600);
+    await clickCenter(cdp, noteText, { label: "the note text to reopen on B" });
+    await canvasEditorOpen();
+    await waitForCdp(cdp, `document.querySelector('.vc-inspector .note-section textarea')?.value === ${JSON.stringify(`${stored11}丁戊`)}`, "step 12: the editor reopening on B");
+    await pressEscape();
+    await waitForCdp(cdp, `!document.querySelector('.vc-inspector .note-section textarea')`, "step 12: the editor closed on Esc");
+    await setMode("pass");
+    await release(base12 + 1, "pass");
+    await waitForLogLength(base12 + 2, "step 12: B sent after A's answer despite the Esc");
+    log = await gateLog();
+    if (log[base12 + 1].note !== `${stored11}丁戊`) throw new Error(`step 12: the queued save sent ${JSON.stringify(log[base12 + 1].note)}`);
+    await waitServerNote("canvasChild", `${stored11}丁戊`, "step 12: the library ends with B, not A and not empty");
+    notes.step12 = "Esc did not lose the queued save";
+
+    // 13) a canvas save is on its way when the details panel reopens on the draft.
+    const stored12 = `${stored11}丁戊`;
+    await setMode("late");
+    const base13 = (await gateLog()).length;
+    await openCanvasEditorAndType("己", `${stored12}己`);
+    await pressSave();
+    await waitForLogLength(base13 + 1, "step 13: the canvas save reaching the library");
+    await clickCenter(cdp, `document.querySelector('.version-canvas button[aria-label="返回素材库"]')`, { label: "back to the library while the canvas save's answer is held" });
+    await waitForCdp(cdp, `!document.querySelector('.version-canvas')`, "step 13: the canvas closed");
+    await selectImage("canvasChild");
+    await expectPanel("canvasChild", { editing: true, value: `${stored12}己`, hint: "备注尚未保存。" }, "step 13: the panel reopening on the draft that is on its way");
+    await setMode("pass");
+    await release(base13 + 1, "pass");
+    await expectPanel("canvasChild", { editing: false, hint: null, reading: `${stored12}己` }, "step 13: the unsaved hint gone once the canvas save landed");
+    await waitServerNote("canvasChild", `${stored12}己`, "step 13 final");
+    notes.step13 = "the details panel followed the canvas save";
     return notes;
   });
 }

@@ -722,7 +722,7 @@
           "items": {
             "type": "string"
           },
-          "maxItems": 200,
+          "maxItems": 1000,
           "description": "Replaces the whole tag list, overwriting (dropping) tags added elsewhere in the meantime. To add or remove tags, use add_tags / remove_tags instead."
         },
         "add_tags": {
@@ -730,7 +730,7 @@
           "items": {
             "type": "string"
           },
-          "maxItems": 200,
+          "maxItems": 1000,
           "description": "Tags to add. Applied to the tags the asset has now; a tag it already has is left alone. Cannot be combined with tags, and a tag cannot also be in remove_tags."
         },
         "remove_tags": {
@@ -738,7 +738,7 @@
           "items": {
             "type": "string"
           },
-          "maxItems": 200,
+          "maxItems": 1000,
           "description": "Tags to remove. Applied to the tags the asset has now; a tag it does not have is ignored. Cannot be combined with tags, and a tag cannot also be in add_tags."
         },
         "favorite": {

@@ -94,3 +94,17 @@ test("the JSON backend refuses an over-long note too", async (t) => {
   );
   await store.updateCuration(asset.project_id, asset.id, { curation_note: "x".repeat(CURATION_NOTE_MAX_LENGTH) });
 });
+
+test("the general metadata update refuses an over-long note too, and the stored note stays", async (t) => {
+  const { store, asset } = await fixture(t);
+  await store.updateCuration(asset.project_id, asset.id, { curation_note: "kept" });
+  await assert.rejects(
+    store.updateMetadata(asset.project_id, asset.id, { curation_note: "x".repeat(CURATION_NOTE_MAX_LENGTH + 1), rating: 4 }),
+    (error) => error.code === "NOTE_TOO_LONG" && error.statusCode === 400,
+  );
+  const after = await store.getAsset(asset.project_id, asset.id);
+  assert.equal(after.curation_note, "kept");
+  assert.equal(after.rating, 0, "nothing else of the refused write was applied");
+  const fits = await store.updateMetadata(asset.project_id, asset.id, { curation_note: "y".repeat(CURATION_NOTE_MAX_LENGTH) });
+  assert.equal(fits.curation_note.length, CURATION_NOTE_MAX_LENGTH);
+});

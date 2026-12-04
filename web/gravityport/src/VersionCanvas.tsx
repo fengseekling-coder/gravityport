@@ -119,6 +119,12 @@ type NodeDraft = {
   marks?: CanvasMark[]
 }
 
+/** The newer of the card's note and the one this window last saw saved. */
+function newerNote(base: { note: string; noteRevision: string }, saved: { note: string; revision: string } | undefined): string {
+  if (!saved) return base.note
+  return Date.parse(saved.revision) >= Date.parse(base.noteRevision) || Number.isNaN(Date.parse(base.noteRevision)) ? saved.note : base.note
+}
+
 export default function VersionCanvas({
   asset,
   generationHistory,
@@ -153,15 +159,19 @@ export default function VersionCanvas({
   const [savedCanvasStates, setSavedCanvasStates] = useState<
     Record<string, MosaAssetCanvasState>
   >({})
-  const [savedNotes, setSavedNotes] = useState<Record<string, string>>({})
-  const savedNotesRef = useRef<Record<string, string>>({})
+  // The last note this window saw the library accept, with that record's
+  // update time. The note shown, and the one a save is compared with, is the
+  // newer of this and the card's own: a save from another window (or from the
+  // details panel) that the card already shows is never hidden behind it.
+  const savedNotesRef = useRef<Record<string, { note: string; revision: string }>>({})
+  const [savedNotes, setSavedNotes] = useState<Record<string, { note: string; revision: string }>>({})
   const [nodeDrafts, setNodeDrafts] = useState<Record<string, NodeDraft>>({})
   const nodes = useMemo(
     () =>
       doc.nodes.map((base) => {
         const saved = savedCanvasStates[base.assetId]
         const draft = nodeDrafts[base.id]
-        const hasSavedNote = Object.hasOwn(savedNotes, base.assetId)
+        const shownNote = newerNote(base, savedNotes[base.assetId])
         const savedPosX =
           saved && typeof saved.pos_x === "number" && Number.isFinite(saved.pos_x)
             ? saved.pos_x
@@ -175,7 +185,7 @@ export default function VersionCanvas({
           x: draft?.x ?? savedPosX ?? base.x,
           y: draft?.y ?? savedPosY ?? base.y,
           final: draft?.final ?? (saved ? saved.is_final : base.final),
-          note: draft?.note ?? (hasSavedNote ? savedNotes[base.assetId] : base.note),
+          note: draft?.note ?? shownNote,
           marks: draft?.marks ?? (saved ? saved.marks : base.marks),
         }
       }),
@@ -470,10 +480,8 @@ export default function VersionCanvas({
       noteEditRef.current = null
       setNoteEdit(null)
     }
-    const baseNote =
-      Object.hasOwn(savedNotesRef.current, target.assetId)
-        ? savedNotesRef.current[target.assetId]
-        : doc.nodes.find((item) => item.assetId === target.assetId)?.note || ""
+    const baseNode = doc.nodes.find((item) => item.assetId === target.assetId)
+    const baseNote = baseNode ? newerNote(baseNode, savedNotesRef.current[target.assetId]) : ""
     const next = target.draft.trim()
     assetNoteDrafts.keep(project, target.assetId, target.draft)
     const seq = (noteSeqRef.current[target.assetId] || 0) + 1
@@ -489,7 +497,7 @@ export default function VersionCanvas({
       if (outcome.status === "saved" && outcome.draftCleared) notify("已保存")
       // A draft the user gave up (Esc) while the write was on its way is not
       // brought back, and there is nothing to say about it.
-      if (outcome.status === "failed" && outcome.draftKept) notify("备注没有保存成功，草稿已保留。")
+      if (outcome.status === "failed" && outcome.retryable) notify("备注没有保存成功，草稿已保留。")
     })
   }
   // A note the library accepted from this window, whichever surface saved it.
@@ -497,8 +505,9 @@ export default function VersionCanvas({
     () =>
       assetNoteDrafts.subscribe((notedProject, assetId, saved) => {
         if (notedProject !== project) return
-        savedNotesRef.current[assetId] = saved.note
-        setSavedNotes((old) => ({ ...old, [assetId]: saved.note }))
+        const entry = { note: saved.note, revision: saved.updated_at }
+        savedNotesRef.current[assetId] = entry
+        setSavedNotes((old) => ({ ...old, [assetId]: entry }))
       }),
     [project],
   )
