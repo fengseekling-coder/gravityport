@@ -38,6 +38,7 @@ type ReferenceSource = { table: string; rowId: string; column: string };
 type AttachmentRequirement = { projectId: string; id: string; url: string; hash: string; sources: ReferenceSource[] };
 type BackupWarning =
   | { reason: "malformed-references"; projectId: string; detail: string } & ReferenceSource
+  | { reason: "legacy-missing-reference-attachment" } & AttachmentRequirement
   | { reason: "case-insensitive-path-conflict"; paths: string[] };
 type BackupDiagnostics = { warnings: BackupWarning[]; missingAtSource: AttachmentRequirement[] };
 type BackupManifest = { format: string; createdAt: string; files: BackupFile[]; missingAtSource?: AttachmentRequirement[] };
@@ -62,17 +63,16 @@ export async function createLibraryBackup(options: {
   await assertSeparateRoots(libraryDir, destinationDir);
   await assertExistingSqliteLibrary(libraryDir);
   const sourceRoot = await realpath(libraryDir);
+  const attachmentState = await readReferenceStoreState(sourceRoot);
   const sourceDatabase = openSnapshot(sourceRoot);
   try {
-    await assertReferenceStoreQuiescent(sourceRoot);
     // Keep the same SQLite read view for attachment enumeration and backup.
-    // Take the file baseline before copying any bytes.
     sourceDatabase.exec("BEGIN");
     assertMigrationCompleted(sourceDatabase);
     const rows = snapshotAssets(sourceDatabase);
     const { requirements } = snapshotAttachmentRequirements(sourceDatabase, snapshotTables(sourceDatabase));
-    const { plans, missingAtSource } = await planSnapshotAttachments(sourceRoot, requirements);
-    await assertReferenceStoreQuiescent(sourceRoot);
+    const { plans, missingAtSource } = await planSnapshotAttachments(sourceRoot, requirements, attachmentState);
+    await assertReferenceStoreUnchanged(sourceRoot, attachmentState);
 
     const staged = await stageLibrary(destinationDir, async (stagingDir) => {
       const copiedDirectories = new Map([[stagingDir, await lstat(stagingDir)]]);
@@ -97,9 +97,9 @@ export async function createLibraryBackup(options: {
       assertPortableBackupPaths(backupPaths);
 
       for (const path of media) await copyBackupFile(sourceRoot, stagingDir, path, copiedDirectories, { librarySource: true });
-      await assertReferenceStoreQuiescent(sourceRoot);
+      await assertReferenceStoreUnchanged(sourceRoot, attachmentState);
       await copySnapshotAttachments(sourceRoot, stagingDir, plans, copiedDirectories);
-      await assertReferenceStoreQuiescent(sourceRoot);
+      await assertReferenceStoreUnchanged(sourceRoot, attachmentState);
 
       rewriteSnapshotPaths(stagingDir, destinationDir, paths);
       await writeFile(join(stagingDir, SQLITE_MIGRATION_MARKER_FILE), "completed\n", { flag: "wx" });
@@ -110,8 +110,7 @@ export async function createLibraryBackup(options: {
       }
       if (verification.failures.length) throw new Error(`Backup snapshot failed backup verification: ${JSON.stringify(verification.failures)}`);
 
-      const manifest: BackupManifest = { format: BACKUP_FORMAT, createdAt: new Date().toISOString(), files: [...files.values()] };
-      if (missingAtSource.length) manifest.missingAtSource = missingAtSource;
+      const manifest: BackupManifest = { format: BACKUP_FORMAT, createdAt: new Date().toISOString(), files: [...files.values()], missingAtSource };
       await writeFile(join(stagingDir, MANIFEST_NAME), `${JSON.stringify(manifest, null, 2)}\n`, { flag: "wx" });
       return { files: manifest.files.length, bytes: totalBytes(manifest.files), verification: verification.library, warnings: verification.warnings, missingAtSource };
     });
@@ -176,7 +175,7 @@ async function inspectLibraryBackup(backupDir: string) {
     report.warnings.push(...audit.warnings);
     report.failures = audit.failures;
     report.ok = !report.failures.length;
-    return { report, files, root, paths: audit.paths };
+    return { report, files, root, paths: audit.paths, declaredMissing: manifest.missingAtSource };
   } catch (error) {
     report.failures.push({ reason: "library-verification", detail: errorMessage(error) });
     return { report, files };
@@ -241,7 +240,7 @@ function readSnapshot(root: string) {
   }
 }
 
-async function auditSnapshot(root: string, files: Map<string, BackupFile>, declaredMissing: unknown = [], expectedRecordedRoot?: string) {
+async function auditSnapshot(root: string, files: Map<string, BackupFile>, declaredMissing: unknown, expectedRecordedRoot?: string) {
   if (!files.has(LIBRARY_DATABASE_FILE)) throw new Error("Backup manifest does not contain the SQLite snapshot.");
   for (const path of SQLITE_SIDECARS) {
     const info = await regularFileInfo(root, path).catch((error: NodeJS.ErrnoException) => {
@@ -282,7 +281,15 @@ async function auditSnapshot(root: string, files: Map<string, BackupFile>, decla
       }
     }
   }
-  const missingAtSource = await verifySnapshotAttachments(root, snapshot.requirements, files, declaredMissing);
+  const missing = await verifySnapshotAttachments(root, snapshot.requirements, files);
+  if (declaredMissing === undefined) {
+    for (const requirement of missing) {
+      snapshot.warnings.push({ reason: "legacy-missing-reference-attachment", ...requirement });
+    }
+  } else if (!isDeepStrictEqual(declaredMissing, missing)) {
+    throw new Error("Backup manifest missingAtSource does not match the missing snapshot reference attachments.");
+  }
+  const missingAtSource = declaredMissing === undefined ? [] : missing;
   const library = {
     ok: failures.length === 0, integrity: "ok", migrationState: "completed", assets: snapshot.rows.length, failures,
     migration: snapshot.migration, migrationIssues: snapshot.migrationIssues,
@@ -330,7 +337,7 @@ export async function restoreLibraryBackup(options: {
   const backupDir = resolveRequired(options.backupDir, "backupDir");
   const destinationDir = resolveRequired(options.destinationDir, "destinationDir");
   await assertSeparateRoots(backupDir, destinationDir);
-  const { report, files, root, paths } = await inspectLibraryBackup(backupDir);
+  const { report, files, root, paths, declaredMissing } = await inspectLibraryBackup(backupDir);
   if (!report.ok || !root || !paths) throw new Error(`Backup verification failed: ${JSON.stringify(report.failures)}`);
 
   const verification = await stageLibrary(destinationDir, async (stagingDir) => {
@@ -339,7 +346,7 @@ export async function restoreLibraryBackup(options: {
     await assertRestoredFileIntegrity(stagingDir, files, (path) => SQLITE_FILES.has(path));
     rewriteSnapshotPaths(stagingDir, destinationDir, paths);
     await assertRestoredFileIntegrity(stagingDir, files, (path) => !SQLITE_FILES.has(path));
-    const verified = await auditSnapshot(stagingDir, files, report.missingAtSource, destinationDir);
+    const verified = await auditSnapshot(stagingDir, files, declaredMissing, destinationDir);
     if (verified.failures.length) throw new Error("Restored library failed GravityPort verification.");
     return verified.library;
   });
@@ -467,19 +474,26 @@ async function optionalSourceFileInfo(root: string, path: string): Promise<Stats
   }
 }
 
-async function readReferenceIndex(root: string, projectId: string, allowMissing = false) {
+async function readReferenceIndexFile(root: string, projectId: string, allowMissing: boolean) {
   const path = referenceIndexPath(projectId);
-  let info: Stats | null;
+  try {
+    const info = allowMissing ? await optionalSourceFileInfo(root, path) : await regularFileInfo(root, path);
+    return info ? { info, bytes: await readFile(join(root, path)) } : null;
+  } catch (error) {
+    throw new Error(`Reference attachment index is unreadable for ${projectId}: ${errorMessage(error)}`);
+  }
+}
+
+function parseReferenceIndex(projectId: string, bytes?: Buffer): AttachmentEntry[] {
+  if (!bytes) return [];
   let items: unknown;
   try {
-    info = allowMissing ? await optionalSourceFileInfo(root, path) : await regularFileInfo(root, path);
-    if (!info) return { items: [] as AttachmentEntry[], info };
-    items = JSON.parse(await readFile(join(root, path), "utf8"));
+    items = JSON.parse(bytes.toString("utf8"));
   } catch (error) {
     throw new Error(`Reference attachment index is unreadable for ${projectId}: ${errorMessage(error)}`);
   }
   if (!Array.isArray(items)) throw new Error(`Reference attachment index is invalid for ${projectId}.`);
-  return { items: items as AttachmentEntry[], info };
+  return items as AttachmentEntry[];
 }
 
 function indexAttachments(projectId: string, items: AttachmentEntry[]) {
@@ -511,12 +525,18 @@ function assertReferenceDigest(item: AttachmentEntry, { hash, projectId }: Attac
   }
 }
 
-async function planSnapshotAttachments(root: string, requirements: ReturnType<typeof snapshotAttachmentRequirements>["requirements"]) {
+async function planSnapshotAttachments(
+  root: string, requirements: ReturnType<typeof snapshotAttachmentRequirements>["requirements"],
+  state: Awaited<ReturnType<typeof readReferenceStoreState>>,
+) {
   const plans: AttachmentPlan[] = [];
   const missingAtSource: AttachmentRequirement[] = [];
   for (const [projectId, required] of requirements) {
-    const { items, info: initialIndex } = await readReferenceIndex(root, projectId, true);
-    const index = indexAttachments(projectId, items);
+    const project = state.projects.get(projectId);
+    if (!project && await optionalSourceFileInfo(root, referenceIndexPath(projectId))) {
+      throw new Error(`Reference attachment index changed during backup: ${projectId}`);
+    }
+    const index = indexAttachments(projectId, parseReferenceIndex(projectId, project?.index?.bytes));
     const selected = new Map<AttachmentEntry, Stats>();
     const baseline = new Map<AttachmentEntry, Stats | null>();
     for (const requirement of required.values()) {
@@ -537,12 +557,6 @@ async function planSnapshotAttachments(root: string, requirements: ReturnType<ty
       assertReferenceDigest(item, requirement);
       selected.set(item, info);
     }
-    // A prune that finishes while we sample the files must not look like a
-    // dangling reference that already existed when the index was read.
-    const currentIndex = await optionalSourceFileInfo(root, referenceIndexPath(projectId));
-    if (initialIndex && currentIndex ? !sameFileState(initialIndex, currentIndex) : initialIndex !== currentIndex) {
-      throw new Error(`Reference attachment index changed during backup: ${projectId}`);
-    }
     if (selected.size) plans.push({ projectId, selected });
   }
   return { plans, missingAtSource };
@@ -562,16 +576,10 @@ async function copySnapshotAttachments(source: string, destination: string, plan
     const output = await prepareCopyDestination(destination, referenceIndexPath(projectId), directories);
     await writeFile(output, `${JSON.stringify([...selected.keys()], null, 2)}\n`, { flag: "wx" });
   }
-  // A selection is pinned to the initial index and file state even if a
-  // writer finishes and removes its lock before the next lock check.
   for (const { projectId, selected } of plans) {
-    const { items } = await readReferenceIndex(source, projectId);
-    const { byId } = indexAttachments(projectId, items);
     for (const [item, baseline] of selected) {
-      const current = byId.get(item.id);
       const path = referenceFilePath(projectId, item.file_name);
-      if (current?.file_name !== item.file_name || current.content_sha256 !== item.content_sha256
-        || !sameFileState(await regularFileInfo(source, path, true), baseline)) {
+      if (!sameFileState(await regularFileInfo(source, path, true), baseline)) {
         throw new Error(`Reference attachment changed during backup: ${projectId}/${item.id}`);
       }
     }
@@ -580,7 +588,7 @@ async function copySnapshotAttachments(source: string, destination: string, plan
 
 async function verifySnapshotAttachments(
   root: string, requirements: ReturnType<typeof snapshotAttachmentRequirements>["requirements"],
-  files: Map<string, BackupFile>, declaredMissing: unknown,
+  files: Map<string, BackupFile>,
 ) {
   const projects = new Set(requirements.keys());
   for (const path of files.keys()) {
@@ -589,7 +597,8 @@ async function verifySnapshotAttachments(
   }
   const missing: AttachmentRequirement[] = [];
   for (const projectId of projects) {
-    const { items } = files.has(referenceIndexPath(projectId)) ? await readReferenceIndex(root, projectId) : { items: [] };
+    const indexFile = files.has(referenceIndexPath(projectId)) ? await readReferenceIndexFile(root, projectId, false) : null;
+    const items = parseReferenceIndex(projectId, indexFile?.bytes);
     const index = indexAttachments(projectId, items);
     for (const requirement of requirements.get(projectId)?.values() ?? []) {
       const item = findAttachment(index, requirement);
@@ -605,28 +614,66 @@ async function verifySnapshotAttachments(
       }
     }
   }
-  if (!isDeepStrictEqual(declaredMissing, missing)) {
-    throw new Error("Backup manifest missingAtSource does not match the missing snapshot reference attachments.");
-  }
   return missing;
 }
 
-async function assertReferenceStoreQuiescent(root: string): Promise<void> {
-  const referencesRoot = join(root, REFERENCES_ROOT);
-  const info = await lstat(referencesRoot).catch((error: NodeJS.ErrnoException) => {
+async function referenceDirectoryState(root: string, path: string) {
+  const info = await lstat(join(root, path), { bigint: true }).catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") return null;
     throw error;
   });
-  if (!info) return;
-  if (info.isSymbolicLink()) throw new Error(`Refusing symlink in backup root: ${REFERENCES_ROOT}`);
-  if (!info.isDirectory()) throw new Error(`Unsupported backup entry: ${REFERENCES_ROOT}`);
-  for (const project of await readdir(referencesRoot, { withFileTypes: true })) {
-    if (!project.isDirectory()) continue;
-    try {
-      const lock = await lstat(join(referencesRoot, project.name, ".index.lock"));
-      if (lock.isFile()) throw new Error(`Reference attachments are being updated for project ${project.name}; retry the backup after capture finishes.`);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  if (!info) return null;
+  if (info.isSymbolicLink()) throw new Error(`Refusing symlink in backup tree: ${path}`);
+  if (!info.isDirectory()) throw new Error(`Unsupported backup entry: ${path}`);
+  const { dev, ino, mtimeNs, ctimeNs } = info;
+  return { dev, ino, mtimeNs, ctimeNs };
+}
+
+async function readReferenceProjectState(root: string, projectId: string) {
+  const path = `${REFERENCES_ROOT}/${pathSegment(projectId)}`;
+  // The writer creates and removes .index.lock in the project directory.
+  // Pruning changes the files directory as soon as it unlinks an attachment,
+  // even if it has yet to replace the index. Sample both before the index.
+  const directory = await referenceDirectoryState(root, path);
+  if (!directory) throw new Error(`Reference attachment directory changed during backup: ${projectId}`);
+  const files = await referenceDirectoryState(root, `${path}/files`);
+  try {
+    await lstat(join(root, path, ".index.lock"));
+    throw new Error(`Reference attachments are being updated for project ${projectId}; retry the backup after capture finishes.`);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  return { directory, files, index: await readReferenceIndexFile(root, projectId, true) };
+}
+
+async function readReferenceStoreState(root: string) {
+  const directory = await referenceDirectoryState(root, REFERENCES_ROOT);
+  const projects = new Map<string, Awaited<ReturnType<typeof readReferenceProjectState>>>();
+  if (directory) {
+    for (const project of await readdir(join(root, REFERENCES_ROOT), { withFileTypes: true })) {
+      if (project.isDirectory()) projects.set(project.name, await readReferenceProjectState(root, project.name));
+    }
+  }
+  return { directory, projects };
+}
+
+async function assertReferenceStoreUnchanged(root: string, baseline: Awaited<ReturnType<typeof readReferenceStoreState>>) {
+  const current = await readReferenceStoreState(root);
+  if (!isDeepStrictEqual(baseline.directory, current.directory) || baseline.projects.size !== current.projects.size) {
+    throw new Error("Reference attachment directory changed during backup.");
+  }
+  for (const [projectId, before] of baseline.projects) {
+    const after = current.projects.get(projectId);
+    if (!after) throw new Error(`Reference attachment directory changed during backup: ${projectId}`);
+    const oldIndex = before.index;
+    const newIndex = after.index;
+    if (oldIndex && newIndex
+      ? !sameFileState(oldIndex.info, newIndex.info) || !oldIndex.bytes.equals(newIndex.bytes)
+      : oldIndex !== newIndex) {
+      throw new Error(`Reference attachment index changed during backup: ${projectId}`);
+    }
+    if (!isDeepStrictEqual(before.directory, after.directory) || !isDeepStrictEqual(before.files, after.files)) {
+      throw new Error(`Reference attachment directory changed during backup: ${projectId}`);
     }
   }
 }

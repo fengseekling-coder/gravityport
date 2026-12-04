@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import Database from "better-sqlite3";
 import { createHash } from "node:crypto";
+import { rmSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import fsPromises, { copyFile, cp, lstat, mkdtemp, mkdir, readFile, readdir, realpath, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -410,6 +411,7 @@ test("verifying a backup rejects a snapshot reference missing from both its inde
   await createLibraryBackup({ ...library, destinationDir: backupDir });
   const manifestPath = join(backupDir, "backup-manifest.json");
   const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
+  assert.deepEqual(manifest.missingAtSource, []);
   await rm(join(backupDir, "reference-attachments"), { recursive: true });
   manifest.files = manifest.files.filter((entry) => !entry.path.startsWith("reference-attachments"));
   await writeFile(manifestPath, JSON.stringify(manifest));
@@ -713,9 +715,33 @@ test("backup records references whose index entries or files were absent at the 
   assert.deepEqual(restored.missingAtSource, missing);
   assert.deepEqual((await createReferenceAttachmentStore(restoredDir).list("default")).map(({ id }) => id), [kept.id]);
 
-  for (const entries of [undefined, missing.slice(1), [...missing, { ...missing[0], id: kept.id }]]) {
+  for (const entries of [[], missing.slice(1), [...missing, { ...missing[0], id: kept.id }]]) {
     await updateManifest(backupDir, (manifest) => { manifest.missingAtSource = entries; });
     assert.equal((await verifyLibraryBackup({ backupDir })).ok, false);
+  }
+});
+
+test("legacy backups without a missing attachment declaration verify and restore with warnings", async (t) => {
+  const library = await makeLibrary(t);
+  const { root, libraryDir, attachment } = library;
+  const reference = attachmentReference(attachment);
+  const backupDir = join(root, "backup");
+  await createLibraryBackup({ ...library, destinationDir: backupDir });
+  setAssetReferences(backupDir, [reference]);
+  await refreshManifestEntry(backupDir, "mosa.db");
+  await updateManifest(backupDir, (manifest) => { delete manifest.missingAtSource; });
+
+  const report = await verifyLibraryBackup({ backupDir });
+  assert.equal(report.ok, true, JSON.stringify(report.failures));
+  const restored = await restoreLibraryBackup({ backupDir, destinationDir: join(root, "restored") });
+  const expected = [{
+    reason: "legacy-missing-reference-attachment", projectId: "default",
+    id: attachment.id, url: attachment.attachment_url, hash: attachment.content_sha256,
+    sources: [{ table: "assets", rowId: "first", column: "metadata_json" }],
+  }];
+  for (const result of [report, restored]) {
+    assert.deepEqual(result.warnings, expected);
+    assert.deepEqual(result.missingAtSource, []);
   }
 });
 
@@ -866,6 +892,39 @@ test("verification warns about case aliases while restore refuses collisions on 
   } else {
     await restore;
   }
+});
+
+test("verification rejects duplicate attachment index entries even when the index hash matches", async (t) => {
+  const library = await makeLibrary(t);
+  const { root, libraryDir, attachment } = library;
+  setAssetReferences(libraryDir, [attachmentReference(attachment)]);
+  const backupDir = join(root, "backup");
+  await createLibraryBackup({ ...library, destinationDir: backupDir });
+  const indexPath = "reference-attachments/default/index.json";
+  const items = JSON.parse(await readFile(join(backupDir, indexPath), "utf8"));
+  await writeFile(join(backupDir, indexPath), JSON.stringify([items[0], items[0]]));
+  await refreshManifestEntry(backupDir, indexPath);
+  const report = await verifyLibraryBackup({ backupDir });
+  assert.equal(report.ok, false);
+  assert.match(JSON.stringify(report.failures), /Duplicate reference attachment index entry/);
+});
+
+test("verification rejects an attachment ID paired with another indexed attachment URL", async (t) => {
+  const library = await makeLibrary(t);
+  const { root, libraryDir, attachment } = library;
+  const { attachment: other } = await createReferenceAttachmentStore(libraryDir).save({
+    projectId: "default", bytes: marked("other attachment"), extension: ".png", mimeType: "image/png",
+  });
+  const reference = attachmentReference(attachment);
+  const otherReference = attachmentReference(other);
+  setAssetReferences(libraryDir, [reference, otherReference]);
+  const backupDir = join(root, "backup");
+  await createLibraryBackup({ ...library, destinationDir: backupDir });
+  setAssetReferences(backupDir, [{ ...reference, attachment_url: otherReference.attachment_url }, otherReference]);
+  await refreshManifestEntry(backupDir, "mosa.db");
+  const report = await verifyLibraryBackup({ backupDir });
+  assert.equal(report.ok, false);
+  assert.match(JSON.stringify(report.failures), /Snapshot reference attachment ID and URL disagree/);
 });
 
 test("attachment digest must agree with both its reference and its manifest entry", async (t) => {
@@ -1118,5 +1177,76 @@ test("backup rejects a prune that finishes while the initial attachment state is
   });
   await assert.rejects(createLibraryBackup({ ...library, destinationDir: join(root, "backup") }), /index changed during backup/i);
   assert.equal(pruned, true);
+  await assertNoPartialDirectory(root, "backup");
+});
+
+test("backup rejects a prune between SQLite BEGIN and attachment planning", async (t) => {
+  const library = await makeLibrary(t);
+  const { root, libraryDir, attachment } = library;
+  setAssetReferences(libraryDir, [attachmentReference(attachment)]);
+  const project = join(libraryDir, "reference-attachments", "default");
+  const execute = Database.prototype.exec;
+  let pruned = false;
+  t.mock.method(Database.prototype, "exec", function (sql) {
+    const result = execute.call(this, sql);
+    if (sql === "BEGIN" && !pruned) {
+      rmSync(join(project, "files", attachment.file_name));
+      writeFileSync(join(project, "index.json"), "[]");
+      pruned = true;
+    }
+    return result;
+  });
+  await assert.rejects(createLibraryBackup({ ...library, destinationDir: join(root, "backup") }), /reference attachment/i);
+  assert.equal(pruned, true);
+  await assertNoPartialDirectory(root, "backup");
+});
+
+test("backup rejects a prune that deletes the attachment before updating its index", async (t) => {
+  const library = await makeLibrary(t);
+  const { root, libraryDir, attachment } = library;
+  setAssetReferences(libraryDir, [attachmentReference(attachment)]);
+  const project = join(libraryDir, "reference-attachments", "default");
+  const path = join(project, "files", attachment.file_name);
+  let deleted = false;
+  let indexReads = 0;
+  mockFs(t, "lstat", async (inspect, candidate, ...args) => {
+    if (!deleted && candidate === path) {
+      await rm(path);
+      deleted = true;
+    }
+    const result = await inspect(candidate, ...args);
+    if (candidate === join(project, "index.json") && ++indexReads === 2) {
+      await writeFile(candidate, "[]");
+    }
+    return result;
+  });
+  await assert.rejects(createLibraryBackup({ ...library, destinationDir: join(root, "backup") }), /reference attachment/i);
+  assert.equal(deleted, true);
+  await assertNoPartialDirectory(root, "backup");
+});
+
+test("backup rechecks the attachment index baseline before copying attachment bytes", async (t) => {
+  const library = await makeLibrary(t);
+  const { root, libraryDir, attachment } = library;
+  setAssetReferences(libraryDir, [attachmentReference(attachment)]);
+  const project = join(libraryDir, "reference-attachments", "default");
+  const indexPath = join(project, "index.json");
+  const attachmentPath = join(project, "files", attachment.file_name);
+  const backup = Database.prototype.backup;
+  let changed = false;
+  t.mock.method(Database.prototype, "backup", async function (...args) {
+    const result = await backup.apply(this, args);
+    await writeFile(indexPath, (await readFile(indexPath, "utf8")) + "\n");
+    changed = true;
+    return result;
+  });
+  let copied = false;
+  mockFs(t, "copyFile", async (copy, from, ...args) => {
+    if (from === attachmentPath) copied = true;
+    return copy(from, ...args);
+  });
+  await assert.rejects(createLibraryBackup({ ...library, destinationDir: join(root, "backup") }), /index changed during backup/i);
+  assert.equal(changed, true);
+  assert.equal(copied, false);
   await assertNoPartialDirectory(root, "backup");
 });
