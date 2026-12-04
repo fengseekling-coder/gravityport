@@ -178,8 +178,9 @@ export function requiresMosaClientToken(method: unknown, pathname: unknown): boo
   if (!path.startsWith("/api/")) return false;
   // The Pinterest OAuth redirect lands here from the user's system browser,
   // which never holds the client token or cookie. Only GET is exempt; the
-  // handler itself refuses anything without a valid one-time state (PKCE),
-  // so forgery is still rejected. Without this exemption every reconnect
+  // handler itself refuses anything without a valid one-time state, so
+  // forgery is still rejected. (No PKCE: the code is exchanged by the token
+  // service, which holds the client secret.) Without this exemption every reconnect
   // since task 314 ended on MOSA_CLIENT_UNAUTHORIZED.
   if (verb === "GET" && path === PINTEREST_CALLBACK_PATH) return false;
   return !PUBLIC_API_PATHS.has(path);
