@@ -24,6 +24,7 @@ import { importVisibleInActiveView, pasteImportDecision, renameSynthesizedPasteF
 import { trashRemainingDays } from "./trash-ui"
 import { desktopAPI, type UpdateReadyState } from "./desktop"
 import { focusSelection, logicalSelection, pruneSelection, replaceSelection, toggleModifierSelection } from "./selection"
+import { captureMenuTarget, deleteSubject, galleryViewKey, galleryViewState, menuTargetStillValid, type MenuTarget } from "./operation-target"
 import { boxFromPoints, boxesIntersect, marqueeAutoScrollDelta, marqueeAutoScrollStep, marqueeSelection, masonryCardBoxes, MARQUEE_AUTO_SCROLL_TICK_MS, MARQUEE_DRAG_THRESHOLD_PX, type Box } from "./marquee"
 import { resolvePromptSaveTarget, type PromptEditTarget } from "./prompt-edit"
 import { isEditableTarget } from "./keyboard"
@@ -310,6 +311,10 @@ export default function App() {
 // version-mismatch 与 project-switch 各有固定句且前者不显示「重试」。
 type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } | { kind: "load"; error: unknown } | null
   const [loadError, setLoadError] = useState<LoadErrorState>(null)
+  // The view key of the list the grid holds (set when a load commits). The
+  // cards take gestures only while it equals the view the sidebar, search and
+  // filters ask for right now; see operation-target.ts.
+  const [cardsViewKey, setCardsViewKey] = useState("")
   const [nextCursor, setNextCursor] = useState<string | null>(null)
   const [pageTotal, setPageTotal] = useState<number | null>(null)
   const [refreshKey, setRefreshKey] = useState(0)
@@ -417,7 +422,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   // The context menu carries its target with it: stack menus act on the
   // right-clicked stack without touching the selection, so the handlers read
   // the menu state instead of guessing from the focused asset.
-  const [menu, setMenu] = useState<{ x: number; y: number; entries: MenuEntry[]; target: MenuContext["target"] | "group" | "learning-library" | "pinterest-pin"; selectionCount: number; stackId: string; stackName: string; stackCount: number; groupName?: string; learningLibrary?: { id: string; name: string }; pin?: PinterestPin } | null>(null)
+  const [menu, setMenu] = useState<{ x: number; y: number; entries: MenuEntry[]; target: MenuContext["target"] | "group" | "learning-library" | "pinterest-pin"; selectionCount: number; stackId: string; stackName: string; stackCount: number; groupName?: string; learningLibrary?: { id: string; name: string }; pin?: PinterestPin; frozen?: { target: MenuTarget; asset?: MosaAsset } } | null>(null)
   // The menu clamps into the window by its real rendered size, not a row
   // estimate: the effect measures after mount and corrects before paint.
   const menuRef = useRef<HTMLDivElement>(null)
@@ -431,6 +436,9 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     })
   }, [menu])
   const [deleting, setDeleting] = useState(false)
+  // The ids the move-to-trash confirmation was opened for. The dialog names
+  // them and confirming moves exactly them, whatever is selected by then.
+  const [deleteTargetIds, setDeleteTargetIds] = useState<string[]>([])
   const [query, setQuery] = useState("")
   const [debouncedQuery, setDebouncedQuery] = useState("")
   const [columns, setColumns] = useState(() => resolveInitialColumns(readStoredColumns(columnsStorage()), window.innerWidth))
@@ -445,7 +453,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   // and neither honors the 「不再提醒」 suppression.
   const [permanentDeleteIds, setPermanentDeleteIds] = useState<string[] | null>(null)
   const [emptyTrashConfirm, setEmptyTrashConfirm] = useState(false)
-  const [groupCreateWithSelection, setGroupCreateWithSelection] = useState<{ target: "asset" | "stack"; targetStackId?: string; draft: string } | null>(null)
+  const [groupCreateWithSelection, setGroupCreateWithSelection] = useState<{ target: "asset" | "stack"; targetStackId?: string; ids?: string[]; draft: string } | null>(null)
   const [groupCreateError, setGroupCreateError] = useState("")
   const [groupStats, setGroupStats] = useState<{ name: string; values: Record<string, unknown> } | null>(null)
   const [groupDeleteConfirm, setGroupDeleteConfirm] = useState<string | null>(null)
@@ -734,7 +742,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     // A same-view refresh (a sync fallback, the 刷新 menu) must re-fetch the
     // WHOLE loaded window: collapsing back to the first page would throw away
     // the user's scrolled pages. Incremental syncs never come through here.
-    const viewKey = JSON.stringify([project, active, debouncedQuery, sortOrder, assetType, stackId, learnFilterKey])
+    const viewKey = galleryViewKey({ project, active, query: debouncedQuery, sortOrder, assetType, stackId, learnFilterKey })
     const windowRefresh = viewKeyRef.current === viewKey && assetsRef.current.length > GALLERY_PAGE_SIZE
     // Task 152 scroll restore: a real view switch owes the next committed load
     // a restore (recorded position, or the top when the view was never
@@ -910,6 +918,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         // restore consumption key off it, so anything still in flight files
         // under the outgoing view.
         committedViewKeyRef.current = viewKey
+        setCardsViewKey(viewKey)
         setAssets(collected)
         setNextCursor(page.nextCursor)
         setPageTotal(page.total)
@@ -1365,6 +1374,25 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   nextCursorRef.current = nextCursor
   const pageTotalRef = useRef<number | null>(null)
   pageTotalRef.current = pageTotal
+  // Do the cards on screen belong to the view the user asked for? A switch
+  // that has not returned yet, or one whose read failed, leaves the previous
+  // view's cards in the grid: they stay visible (so the wait does not flash)
+  // but take no gesture, and the loading or error state sits over them.
+  const requestedViewKey = galleryViewKey({ project, active, query: debouncedQuery, sortOrder, assetType, stackId, learnFilterKey })
+  const viewState = galleryViewState({ cardsViewKey, requestedViewKey, loadFailed: !loading && loadError !== null })
+  const cardsStale = viewState !== "live"
+  // A wait that ends within a beat should not flash anything: the dimming and
+  // the loading line show up only after 200 ms. A failed read shows at once.
+  const [pendingShown, setPendingShown] = useState(false)
+  useEffect(() => {
+    if (viewState !== "loading") { setPendingShown(false); return }
+    const timer = window.setTimeout(() => setPendingShown(true), 200)
+    return () => window.clearTimeout(timer)
+  }, [viewState, requestedViewKey])
+  const pendingVisible = viewState === "failed" || (viewState === "loading" && pendingShown)
+  // The same question for event handlers, read from the refs the load effect
+  // flips the moment a switch starts (state would lag a render behind).
+  const cardsLiveNow = () => committedViewKeyRef.current !== "" && committedViewKeyRef.current === viewKeyRef.current
   const asset = assets.find((a) => a.id === selected) || assets[0]
   useEffect(() => {
     if (canvasOpen && !asset) setCanvasOpen(false)
@@ -2094,6 +2122,41 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     const next = focusSelection(selectionRef.current.selectedIds, selectionRef.current.selected, id)
     applySelection(next.selectedIds, next.selected)
   }
+  // Keyboard focus and the selection ring are one thing. A card that Tab (or
+  // Shift+Tab) lands on becomes the focused card, so Enter, Delete and the
+  // other card keys act on the card that shows the ring; before, the ring
+  // stayed on the previously clicked card while the DOM focus sat on another.
+  // Only focus that arrives while a Tab key is held counts: focus handed back
+  // by a closing dialog or set by a script does not move the selection.
+  const tabNavigationRef = useRef(false)
+  useEffect(() => {
+    const down = (event: KeyboardEvent) => { if (event.key === "Tab") tabNavigationRef.current = true }
+    const clear = () => { tabNavigationRef.current = false }
+    window.addEventListener("keydown", down, true)
+    window.addEventListener("keyup", clear, true)
+    window.addEventListener("pointerdown", clear, true)
+    window.addEventListener("blur", clear)
+    return () => {
+      window.removeEventListener("keydown", down, true)
+      window.removeEventListener("keyup", clear, true)
+      window.removeEventListener("pointerdown", clear, true)
+      window.removeEventListener("blur", clear)
+    }
+  }, [])
+  const focusAssetFromKeyboard = (id: string) => {
+    anchorIndexRef.current = assetsRef.current.findIndex(card => card.id === id)
+    // Tabbing onto the card the app had focused on its own makes it the user's
+    // pick: the ring was already there, but Delete ignored it until now.
+    if (id === selectionRef.current.selected && implicitFocusRef.current === id) { applySelection([], id); return }
+    focusAsset(id)
+  }
+  // An open card menu is void the moment the view or the selection it was
+  // opened for changes: it closes, it is never re-pointed at the new state.
+  useEffect(() => {
+    const frozen = menu?.frozen
+    if (!frozen) return
+    if (!menuTargetStillValid(frozen.target, { viewKey: viewKeyRef.current, selectionRevision: selectionRevisionRef.current })) setMenu(null)
+  }, [menu, requestedViewKey, selectedIds, selected])
   // ── Review 2-6: applying an incremental sync commit ──
   const refreshNavigationStatsRef = useRef<() => void>(() => {})
   const groupLivenessRef = useRef<((nav: MosaNavigation) => void) | null>(null)
@@ -2275,6 +2338,9 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       pendingSelectAllRef.current = { viewKey: viewKeyRef.current, revision: selectionRevisionRef.current }
       return
     }
+    // The grid still holds the previous view's cards (the requested list
+    // failed to load): there is nothing of the requested view to select.
+    if (!cardsLiveNow()) return
     if (!nextCursor) { selectAllLoaded(); return }
     const requestViewKey = viewKeyRef.current
     const startRevision = selectionRevisionRef.current
@@ -2358,7 +2424,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     Boolean(id) && logicalSelection(selectionRef.current.selectedIds, selectionRef.current.selected).includes(id)
   const onGridPointerDown = (event: React.PointerEvent) => {
     const grid = gridRef.current
-    if (!grid || marqueeRef.current || event.button !== 0 || event.pointerType === "touch" || preview || settings) return
+    if (!grid || marqueeRef.current || event.button !== 0 || event.pointerType === "touch" || preview || settings || !cardsLiveNow()) return
     const startCard = (event.target as HTMLElement).closest<HTMLElement>(".asset-card")
     if (startCard && !event.shiftKey && cardIsSelected(startCard.dataset.assetId || "")) return
     // A leftover native text selection would keep painting cards blue in DOM
@@ -3106,6 +3172,8 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         }
         selectAllAbortRef.current?.abort()
         pendingSelectAllRef.current = null
+        // A card menu that has been requested but is not open yet is withdrawn.
+        menuRequestRef.current += 1
         // Task 384 (审查低-14): the group/stack dialogs join this chain, each
         // Escape equal to clicking 取消. The authorization dialog sits at
         // layer 110, above every overlay here, so its Escape comes first
@@ -3197,6 +3265,10 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         }
         return
       }
+      // Everything below acts on cards. While the grid still holds the
+      // previous view's cards (the requested list is loading or failed) no key
+      // reaches them; ⌘A alone is queued for the view that lands.
+      if (!cardsLiveNow() && !((e.metaKey || e.ctrlKey) && (e.key === "a" || e.key === "A"))) return
       // Gallery keyboard navigation: arrows move the inspected card by its
       // on-screen neighbours, Enter opens it (or enters its stack). Off while
       // the viewer, Settings, a menu or a dialog is up, and for a batch.
@@ -3301,7 +3373,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     // (plus any raw ⌘C/⌘X the keydown above did not preventDefault). Same
     // guards, one entry — a preventDefault'ed key never produces the event.
     const onCopy = (event: ClipboardEvent) => {
-      if (overlaysUp || cardDragRef.current || active === "回收站" || pinterestActive || canvasOpen) return
+      if (overlaysUp || cardDragRef.current || active === "回收站" || pinterestActive || canvasOpen || !cardsLiveNow()) return
       if (isEditableTarget(event.target)) return
       if (window.getSelection()?.toString()) return
       if (!selectionIds.length && !preview) return
@@ -3309,7 +3381,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       copySelection()
     }
     const onCut = (event: ClipboardEvent) => {
-      if (overlaysUp || cardDragRef.current || pinterestActive || canvasOpen) return
+      if (overlaysUp || cardDragRef.current || pinterestActive || canvasOpen || !cardsLiveNow()) return
       if (isEditableTarget(event.target)) return
       if (!selectionIds.length || splitSelectionStacks(selectionIds).stackIds.length) return
       event.preventDefault()
@@ -3787,19 +3859,23 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     }
     focusAsset(visible[(nextIndex + visible.length) % visible.length].id)
   }
-  const toggleFavorite = async () => {
-    if (!asset) return
+  // The inspector's heart acts on the inspected card; a card menu passes the
+  // card it was opened on.
+  const toggleFavorite = () => toggleFavoriteOf(asset)
+  const toggleFavoriteOf = async (target: MosaAsset | undefined) => {
+    if (!target || !cardsLiveNow()) return
     try {
-      const updated = await toggleAssetFavorite(asset.project_id, asset.id)
+      const updated = await toggleAssetFavorite(target.project_id, target.id)
       setAssets(old => old.map(a => a.id === updated.id ? mergeAssetDetail(a, updated) : a))
       scheduleSync()
     } catch (error) { notify(errorMessage(error, language)) }
   }
-  const remove = async () => {
-    // The selection is bound to the current view (reset on view change,
-    // pruned on same-view refresh), so it is a legitimate batch target even
+  const remove = async (targetIds: string[]) => {
+    // The ids were fixed when the delete was requested (the menu's batch, the
+    // selection a key press found, or the ones the dialog names). The
+    // selection is bound to its view, so it is a legitimate batch target even
     // when it spans pages that are not loaded into the grid.
-    const selection = selectionIds
+    const selection = targetIds
     if (!selection.length) return
     // The undo restores against the project the deletion ran in, even if the
     // user has switched projects by the time the button is pressed.
@@ -3852,18 +3928,21 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   }
   // 不再提醒 only skips plain moves: a selection holding a stack card takes
   // every member with it, so it always confirms.
-  const requestDelete = () => {
+  const requestDelete = (targetIds?: string[]) => {
     setMenu(null)
-    if (skipConfirm && !splitSelectionStacks(selectionIds).stackIds.length) remove()
-    else setDeleting(true)
+    if (!cardsLiveNow()) return
+    const ids = targetIds?.length ? [...targetIds] : [...logicalSelection(selectionRef.current.selectedIds, selectionRef.current.selected)]
+    if (!ids.length) return
+    if (skipConfirm && !splitSelectionStacks(ids).stackIds.length) void remove(ids)
+    else { setDeleteTargetIds(ids); setDeleting(true) }
   }
   // Restore the selection (or just the focused asset when nothing else is
   // selected) back into the library; confirmed rows leave the trash view.
-  const restoreSelection = async () => {
-    const ids = selectionIds.length ? [...selectionIds] : asset ? [asset.id] : []
+  const restoreSelection = async (targetIds?: string[], clicked?: MosaAsset) => {
+    const ids = targetIds?.length ? [...targetIds] : selectionIds.length ? [...selectionIds] : asset ? [asset.id] : []
     if (!ids.length) return
     try {
-      const outcome = await restoreAssets(asset?.project_id ?? project, ids)
+      const outcome = await restoreAssets(clicked?.project_id ?? asset?.project_id ?? project, ids)
       setMenu(null)
       setPreview(false)
       notifyBatchOutcome(ids.filter(id => !outcome.failedIds.includes(id)).length, outcome.failed, {
@@ -3911,7 +3990,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     } catch (error) { notify(errorMessage(error, language)) }
   }
   const assignGroup = (name: string) => {
-    if (!asset) return
+    if (!asset || !cardsLiveNow()) return
     setAssetsGroup(asset.project_id, [asset.id], name)
       .then(outcome => {
         if (!outcome.succeeded) { notify(name ? fillNamed("无法将素材移到「{group}」", { group: name }) : "无法将素材移出分组"); return }
@@ -3931,14 +4010,15 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     }
     await navigator.clipboard?.writeText(text)
   }
-  const copyImage = async () => {
-    if (!asset) return
+  // `target` is the card a menu was opened on; without one it is the inspected card.
+  const copyImage = async (target: MosaAsset | undefined = asset) => {
+    if (!target) return
     try {
       const api = desktopAPI()
-      if (api?.writeClipboardImage && asset.image_path) {
-        await api.writeClipboardImage(asset.image_path)
+      if (api?.writeClipboardImage && target.image_path) {
+        await api.writeClipboardImage(target.image_path)
       } else {
-        const response = await fetch(asset.preview_url || asset.image_url, { credentials: "same-origin" })
+        const response = await fetch(target.preview_url || target.image_url, { credentials: "same-origin" })
         const blob = await response.blob()
         await navigator.clipboard.write([new ClipboardItem({ [blob.type]: blob })])
       }
@@ -3995,11 +4075,11 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       notify(paths.length === 1 ? tr("已复制 1 条路径") : fillNamed("已复制 {count} 条路径", { count: paths.length }))
     } catch { notify("无法复制路径") }
   }
-  const exportAsset = () => {
-    if (!asset) return
+  const exportAsset = (target: MosaAsset | undefined = asset) => {
+    if (!target) return
     const link = document.createElement("a")
-    link.href = asset.image_url
-    link.download = asset.name
+    link.href = target.image_url
+    link.download = target.name
     document.body.appendChild(link)
     link.click()
     link.remove()
@@ -4080,9 +4160,21 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     return versionCanvasOffered(history, clicked, scope)
   }
 
+  // What a menu acts on is fixed when it is requested: the clicked card, the
+  // batch it stands for, the view and the selection revision of that moment.
+  // The menu may open a moment later (the version-tree probe below) or stay
+  // open while something else is selected; whichever it is, its actions use
+  // only this snapshot, and a changed view or selection voids the menu — it
+  // is closed or never opened, never re-pointed at the new selection.
+  const currentMenuMoment = () => ({ viewKey: viewKeyRef.current, selectionRevision: selectionRevisionRef.current })
   const openAssetMenu = async (clicked: MosaAsset, x: number, y: number) => {
+    if (!cardsLiveNow()) return
     const request = ++menuRequestRef.current
-    const ids = selectedIds.includes(clicked.id) ? [...batchIds] : [clicked.id]
+    const frozenTarget = captureMenuTarget({
+      project, ...currentMenuMoment(), clickedId: clicked.id,
+      selectionIds: selectedIds.includes(clicked.id) ? batchIds : [clicked.id],
+    })
+    const ids = frozenTarget.ids
     let offerCanvas = false
     if (VERSION_CANVAS_ENTRY && scope !== "trash" && ids.length === 1) {
       const shown = historyForAsset(generationHistory, clicked.id)
@@ -4090,7 +4182,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         offerCanvas = versionCanvasOffered(shown, clicked, scope)
       } else {
         offerCanvas = await canvasHasTree(clicked)
-        if (request !== menuRequestRef.current) return
+        if (request !== menuRequestRef.current || !menuTargetStillValid(frozenTarget, currentMenuMoment())) return
       }
     }
     const loaded = assets.filter(entry => ids.includes(entry.id))
@@ -4119,12 +4211,13 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       learningLibraryView: Boolean(learningLibraryId),
     }
     const entries = translateMenuEntries(buildContextMenu(ctx), ctx.selectionCount)
-    setMenu({ x, y, entries, target: "asset", selectionCount: ctx.selectionCount, stackId: "", stackName: "", stackCount: 0 })
+    setMenu({ x, y, entries, target: "asset", selectionCount: ctx.selectionCount, stackId: "", stackName: "", stackCount: 0, frozen: { target: frozenTarget, asset: clicked } })
   }
 
   // Right-clicking a stack card never changes the selection: the menu acts on
   // this stack alone, so its target rides along in the menu state.
   const openStackMenu = (stack: NonNullable<MosaAsset["stack"]>, cardName: string, x: number, y: number) => {
+    if (!cardsLiveNow()) return
     menuRequestRef.current += 1
     const ctx: MenuContext = {
       target: "stack",
@@ -4145,10 +4238,11 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       learningLibraries: learningLibraryMenuEntries(),
     }
     const entries = translateMenuEntries(buildContextMenu(ctx), 0)
-    setMenu({ x, y, entries, target: "stack", selectionCount: 0, stackId: stack.id, stackName: stack.name || cardName, stackCount: stack.count })
+    setMenu({ x, y, entries, target: "stack", selectionCount: 0, stackId: stack.id, stackName: stack.name || cardName, stackCount: stack.count, frozen: { target: { project, ...currentMenuMoment(), assetId: "", ids: [] } } })
   }
 
   const openBlankMenu = (x: number, y: number) => {
+    if (!cardsLiveNow()) return
     menuRequestRef.current += 1
     const inStack = Boolean(stackId)
     // Task 239: with a pending cut the blank-area 粘贴 moves the cut assets
@@ -4180,7 +4274,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     const entries = translateMenuEntries(buildContextMenu(ctx), 0)
     // An empty builder result (stack surfaces inside the trash) opens nothing.
     if (!entries.length) return
-    setMenu({ x, y, entries, target: ctx.target, selectionCount: 0, stackId, stackName, stackCount: assets.length })
+    setMenu({ x, y, entries, target: ctx.target, selectionCount: 0, stackId, stackName, stackCount: assets.length, frozen: { target: { project, ...currentMenuMoment(), assetId: "", ids: [] } } })
     if (!clipboardImportable || !api) return
     const token = ++blankMenuTokenRef.current
     api.clipboardImportable!().then(importable => {
@@ -4402,9 +4496,9 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
 
   // Batch group assignment for the asset menu (add via submenu, remove, and
   // the trash menu's flat add-to-group, which still needs the sidebar group).
-  const assignSelectionToGroup = (name: string) => {
-    if (!asset) return
-    assignBatchToGroup(asset.project_id, batchIds, name)
+  const assignSelectionToGroup = (name: string, ids: string[], targetProject: string) => {
+    if (!ids.length) return
+    assignBatchToGroup(targetProject, ids, name)
       .then(outcome => {
         if (!outcome.succeeded) { notify(name ? fillNamed("无法将素材移到「{group}」", { group: name }) : "无法将素材移出分组"); return }
         setSelectedIds([])
@@ -4464,41 +4558,48 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     if (target.target === "group") { if (target.groupName) runGroupMenuAction(target.groupName, id); return }
     if (target.target === "learning-library") { if (target.learningLibrary) runLearningLibraryMenuAction(target.learningLibrary, id); return }
     if (target.target === "pinterest-pin") { if (target.pin) runPinterestPinMenuAction(target.pin, id); return }
-    const ids = [...batchIds]
+    // The menu acts on what it was opened for. A view or selection that moved
+    // since then voids it (the effect above normally closed it already).
+    const frozen = target.frozen
+    if (frozen && !menuTargetStillValid(frozen.target, currentMenuMoment())) return
+    const ids = frozen && frozen.target.ids.length ? [...frozen.target.ids] : [...batchIds]
+    // The card that was right-clicked (asset menus only).
+    const clicked = frozen?.asset ?? asset
     // Asset menu
-    if (id === "open-viewer") setPreview(true)
+    if (id === "open-viewer") { if (clicked) focusAsset(clicked.id); setPreview(true) }
     else if (id === "open-version-canvas") {
       // The card's onContextMenu already focused the clicked asset.
+      if (clicked) focusAsset(clicked.id)
       setCanvasSession((old) => old + 1)
       setCanvasOpen(true)
     }
-    else if (id === "show-in-library") showInLibrary()
+    else if (id === "show-in-library") showInLibrary(clicked)
     // 任务 389（中13 后半）：卡片右键菜单的「在访达中显示」与检视器里的
     // onOpenLocation 走同一个 revealAssetPath（openLibraryFolder，失败复制路径）。
     // asset 即右键那张：onContextMenu 在开菜单前已用 applySelection/focusAsset
     // 把焦点换到被右键的卡（App.tsx 卡片 onContextMenu 处）。
-    else if (id === "reveal-in-folder") void revealAssetPath()
+    else if (id === "reveal-in-folder") void revealAssetPath(clicked ?? null)
     else if (id === "copy-image") {
       if (ids.length > 1 || desktopAPI()?.writeClipboardFiles) void copyFiles(limit => batchFilePaths(ids, { limit }))
-      else void copyImage()
+      else void copyImage(clicked)
     }
     else if (id === "cut") {
       cutIdsRef.current = ids
       notify(ids.length === 1 ? tr("已剪切 1 个素材") : fillNamed("已剪切 {count} 个素材", { count: ids.length }))
     }
     else if (id === "copy-prompt") {
-      if (!asset?.prompt) { notify("此素材没有提示词记录"); return }
-      writeText(asset.prompt).then(() => notify("已复制提示词")).catch(() => notify("无法复制提示词"))
+      if (!clicked?.prompt) { notify("此素材没有提示词记录"); return }
+      writeText(clicked.prompt).then(() => notify("已复制提示词")).catch(() => notify("无法复制提示词"))
     }
     else if (id === "copy-path" && ids.length > 1) void copyPaths(() => batchFilePaths(ids))
     else if (id === "copy-path") {
-      if (!asset) return
-      writeText(asset.image_path || asset.image_url).then(() => notify("已复制路径")).catch(() => notify("无法复制路径"))
+      if (!clicked) return
+      writeText(clicked.image_path || clicked.image_url).then(() => notify("已复制路径")).catch(() => notify("无法复制路径"))
     }
     else if (id === "toggle-favorite") {
-      if (ids.length > 1 && asset) {
-        const favoriting = !asset.favorite
-        setAssetsFavorite(asset.project_id, ids, favoriting)
+      if (ids.length > 1 && clicked) {
+        const favoriting = !clicked.favorite
+        setAssetsFavorite(clicked.project_id, ids, favoriting)
           .then(outcome => {
             if (!outcome.succeeded) { notify(favoriting ? "无法收藏素材" : "无法取消收藏"); return }
             setSelectedIds([])
@@ -4514,13 +4615,13 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
             scheduleSync()
           })
           .catch(error => notify(errorMessage(error, language)))
-      } else void toggleFavorite()
+      } else void toggleFavoriteOf(clicked)
     }
     else if (id === "add-to-group") {
       // The trash menu keeps the old flat entry: it still needs the group
       // picked in the sidebar.
       if (!group) { notify("请先在侧栏中选择或新建分组"); return }
-      assignSelectionToGroup(group)
+      assignSelectionToGroup(group, ids, clicked?.project_id ?? project)
     }
     else if (id === "add-to-group:create" || id === "stack-add-to-group:create") {
       // Must be matched before the add-to-group: prefix or the ":create"
@@ -4530,11 +4631,14 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       setGroupCreateWithSelection({
         target: forStack ? "stack" : "asset",
         targetStackId: forStack ? target.stackId : undefined,
+        // The batch the menu was opened on, not whatever is selected when the
+        // dialog is submitted.
+        ids: forStack ? [] : ids,
         draft: `新分组 ${(navigation?.groups.length ?? 0) + 1}`,
       })
     }
-    else if (id.startsWith("add-to-group:")) assignSelectionToGroup(id.slice("add-to-group:".length))
-    else if (id === "remove-from-group") assignSelectionToGroup("")
+    else if (id.startsWith("add-to-group:")) assignSelectionToGroup(id.slice("add-to-group:".length), ids, clicked?.project_id ?? project)
+    else if (id === "remove-from-group") assignSelectionToGroup("", ids, clicked?.project_id ?? project)
     // 任务 459：加入学习库（所选里有堆叠时整叠加入）、移出学习库、三个入口
     // 的「新建学习库…」。三种来源共用同一个对话框，建好接着把来源加进去。
     // :create 必须先于 add-to-learning-library: 前缀匹配（否则 "create" 会被
@@ -4567,15 +4671,15 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     }
     else if (id === "mark-sorted") {
       const { plainIds, stackIds } = splitSelectionStacks(ids)
-      void markSorted(asset?.project_id || project, plainIds, stackIds)
+      void markSorted(clicked?.project_id || project, plainIds, stackIds)
     }
-    else if (id === "export") exportAsset()
-    else if (id === "restore-selection") void restoreSelection()
+    else if (id === "export") exportAsset(clicked)
+    else if (id === "restore-selection") void restoreSelection(ids, clicked)
     else if (id === "permanent-delete") setPermanentDeleteIds(ids)
     else if (id === "empty-trash") {
       if ((navigation?.trash ?? 0) > 0) setEmptyTrashConfirm(true)
     }
-    else if (id === "move-to-trash") requestDelete()
+    else if (id === "move-to-trash") requestDelete(ids)
     else if (id === "remove-from-stack") {
       if (!stackId) return
       removeAssetsFromStack(project, stackId, ids)
@@ -4587,7 +4691,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         .catch(error => notify(errorMessage(error, language)))
     }
     else if (id === "stack-selected") {
-      createStack(project, ids, asset?.id || ids[0] || "")
+      createStack(project, ids, clicked?.id || ids[0] || "")
         .then(() => {
           notify(ids.length === 1 ? tr("已堆叠 1 个素材") : fillNamed("已堆叠 {count} 个素材", { count: ids.length }))
           applySelection([], "")
@@ -4631,7 +4735,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     else if (id === "select-all") void selectAllAcrossPages()
     else if (id === "refresh" || id === "refresh-library") refreshCurrentView()
   }
-  const showInLibrary = () => {
+  const showInLibrary = (target: MosaAsset | undefined = asset) => {
     setMenu(null)
     setPreview(false)
     setStackId("")
@@ -4639,11 +4743,11 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     setQuery("")
     setDebouncedQuery("")
     setActive("所有素材")
-    if (asset) {
+    if (target) {
       // The filter reset is a view change, which resets the selection; hand
       // the target through so the inspector still lands on this asset.
-      pendingInspectRef.current = asset.id
-      applySelection([], asset.id)
+      pendingInspectRef.current = target.id
+      applySelection([], target.id)
     }
   }
   const addToActiveGroup = () => {
@@ -4847,11 +4951,36 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     if (Number.isNaN(date.getTime())) return value.slice(0, 10)
     return new Intl.DateTimeFormat(language === "zh" ? "zh-CN" : "en", { year: "numeric", month: "short", day: "numeric" }).format(date)
   }
+  // The loading or error state of the gallery. With the previous view's cards
+  // still on screen (cardsStale) it floats over them instead of sitting under
+  // the last card, where a long list would hide it.
+  const viewStatus = loading
+    ? <div className="empty-state" role="status">{tr("正在加载…")}</div>
+    : loadError ? (() => {
+      // 任务 359（EMPTY-02）：固定句在渲染时翻译；版本不一致不显示
+      // 「重试」（再试还是不一致）。
+      const knownCode = loadError.kind === "load" && (loadError.error as { code?: string })?.code
+      const knownText = loadError.kind === "load" && knownCode ? describeError(loadError.error, language) : ""
+      const detail = loadError.kind === "load"
+        ? (loadError.error instanceof Error ? loadError.error.message : String(loadError.error))
+        : ""
+      const text = loadError.kind === "version-mismatch"
+        ? tr("GravityPort 版本不一致。请退出旧版，再重新打开当前版本。")
+        : loadError.kind === "project-switch"
+          ? tr("无法切换项目")
+          : knownText || fillNamed("无法加载素材（{detail}）。", { detail })
+      return <div className="empty-state" role="alert"><Icon name="info" size={30} /><p>{text}</p>{loadError.kind !== "version-mismatch" && <button onClick={refreshNavigation}>{tr("重试")}</button>}</div>
+    })() : null
+  const staleWithCards = cardsStale && assets.length > 0
   // The one set of card event handlers shared by both render paths (mount-all
   // branch and windowed card()), including the drag-gesture entry point.
   const cardEventHandlers = (a: MosaAsset) => ({
-    onPointerDown: (event: React.PointerEvent<HTMLButtonElement>) => onCardDragPointerDown(a, event),
+    onPointerDown: (event: React.PointerEvent<HTMLButtonElement>) => {
+      if (!cardsLiveNow()) return
+      onCardDragPointerDown(a, event)
+    },
     onClick: (event: React.MouseEvent) => {
+      if (!cardsLiveNow()) return
       // Stacks behave like plain cards here: one click
       // selects (the inspector shows the cover). The second
       // press of a double-click must not re-run selection —
@@ -4859,7 +4988,13 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       if (event.detail > 1) return
       selectCard(a.id, event)
     },
+    onFocus: (event: React.FocusEvent<HTMLButtonElement>) => {
+      if (!tabNavigationRef.current || event.target !== event.currentTarget) return
+      if (!cardsLiveNow() || deleting || menu || settings || preview) return
+      focusAssetFromKeyboard(a.id)
+    },
     onDoubleClick: () => {
+      if (!cardsLiveNow()) return
       if (a.stack) {
         // No selection reset here: the load effect resets the selection on the
         // view change anyway, and leaving this view first records the cover
@@ -4872,6 +5007,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     },
     onContextMenu: (e: React.MouseEvent) => {
       e.preventDefault()
+      if (!cardsLiveNow()) return
       // Right-clicking outside the multi-selection re-targets the
       // context menu to the clicked card; inside it, the whole
       // selection stays the action target. Stack cards follow the
@@ -4896,7 +5032,11 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     <div
       ref={appRef}
       className={`app ${appearance === "深色" || (appearance === "跟随系统" && systemDark) ? "dark" : ""} ${nativeChromeClass} ${(preview || pinterestChrome.viewing) && viewerFullscreen ? "viewer-fullscreen" : ""} ${canvasOpen && asset ? "canvas-open" : ""}`}
-      onClick={() => menu && setMenu(null)}
+      onClick={() => {
+        // A click anywhere also withdraws a menu that is still on its way.
+        menuRequestRef.current += 1
+        if (menu) setMenu(null)
+      }}
     >
       <Sidebar
         tr={tr}
@@ -4934,7 +5074,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         groupCreateWithSelection={groupCreateWithSelection} setGroupCreateWithSelection={setGroupCreateWithSelection}
         groupCreateError={groupCreateError} setGroupCreateError={setGroupCreateError}
         project={project} active={active} stackId={stackId} language={language}
-        navigation={navigation} batchIds={batchIds}
+        navigation={navigation}
         tr={tr} fillNamed={fillNamed} notify={notify} errorMessage={errorMessage}
         goTo={goTo} scheduleSync={scheduleSync} sourceDisplayLabel={sourceDisplayLabel}
         setAssets={setAssets} setStackName={setStackName} setSelectedIds={setSelectedIds}
@@ -5186,7 +5326,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
           <div className="toolbar-right">
             {preview ? (
               <>
-                {active !== "回收站" && <button onClick={requestDelete}>
+                {active !== "回收站" && <button onClick={() => requestDelete()}>
                   <Icon name="trash" size={12} />
                   {tr("移到回收站")}</button>}
                 {/* UI 审查 11-16：同画廊，详情栏开着时收起按钮在详情栏标题行，关了才在这里出图标。 */}
@@ -5263,11 +5403,15 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
           <>
           <div
             ref={gridRef}
-            className="asset-grid"
+            className={`asset-grid${staleWithCards && pendingVisible ? " view-pending" : ""}`}
             style={{
               gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`,
             }}
             data-loaded-assets={assets.length}
+            data-view-state={viewState}
+            // Cards of a view the user already left take no click, focus or
+            // key until the requested list lands (cardsStale, see above).
+            inert={staleWithCards}
             onPointerDown={onGridPointerDown}
             onContextMenu={(e) => {
               // Blank-area menu: cards handle their own contextmenu, and the
@@ -5367,22 +5511,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
                   ))}
               </>
             })()}
-            {loading && <div className="empty-state" role="status">{tr("正在加载…")}</div>}
-            {!loading && loadError && (() => {
-              // 任务 359（EMPTY-02）：固定句在渲染时翻译；版本不一致不显示
-              // 「重试」（再试还是不一致）。
-              const knownCode = loadError.kind === "load" && (loadError.error as { code?: string })?.code
-              const knownText = loadError.kind === "load" && knownCode ? describeError(loadError.error, language) : ""
-              const detail = loadError.kind === "load"
-                ? (loadError.error instanceof Error ? loadError.error.message : String(loadError.error))
-                : ""
-              const text = loadError.kind === "version-mismatch"
-                ? tr("GravityPort 版本不一致。请退出旧版，再重新打开当前版本。")
-                : loadError.kind === "project-switch"
-                  ? tr("无法切换项目")
-                  : knownText || fillNamed("无法加载素材（{detail}）。", { detail })
-              return <div className="empty-state" role="alert"><Icon name="info" size={30} /><p>{text}</p>{loadError.kind !== "version-mismatch" && <button onClick={refreshNavigation}>{tr("重试")}</button>}</div>
-            })()}
+            {!staleWithCards && viewStatus}
             {!loading && !loadError && visible.length === 0 && (
               (() => {
                 const empty = deriveEmptyState({
@@ -5407,6 +5536,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
             )}
             <div ref={sentinelRef} aria-hidden="true" />
           </div>
+          {staleWithCards && viewStatus && <div className="gallery-view-status" data-shown={pendingVisible ? "true" : "false"}>{viewStatus}</div>}
           {showToTop && (
             <button
               className="gallery-to-top"
@@ -5424,7 +5554,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       {/* 任务 459：学习库视图右栏在没有选中图片时也要开着（「手册」页签是空
       的设计手册和学习记录）；别的视图保持原来的 detail && asset 条件。 */}
       {!(canvasOpen && asset) && detail && !(pinterestActive && !preview) && (LEARNING_LIBRARY_ENTRY && learningLibraryId ? true : Boolean(asset)) && (
-        <aside className="details">
+        <aside className="details" inert={staleWithCards}>
           {/* 任务 459：学习库视图里右栏顶部多一行页签「手册」「详情」，别的视图
           没有这行。默认「手册」，选中图片自动切「详情」（effect 跟随选择）；
           页签平的、当前项亮字 + 强调色图标。 */}
@@ -5617,7 +5747,9 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         setDeleting={setDeleting}
         skipConfirm={skipConfirm}
         setSkipConfirm={setSkipConfirm}
-        remove={remove}
+        remove={() => remove(deleteTargetIds)}
+        deleteSubject={deleting ? deleteSubject(deleteTargetIds, new Map(assets.map(card => [card.id, { name: card.name, stackCount: card.stack?.count }]))) : null}
+        permanentDeleteSubject={permanentDeleteIds ? deleteSubject(permanentDeleteIds, new Map(assets.map(card => [card.id, { name: card.name, stackCount: card.stack?.count }]))) : null}
         permanentDeleteIds={permanentDeleteIds}
         setPermanentDeleteIds={setPermanentDeleteIds}
         confirmPermanentDelete={confirmPermanentDelete}

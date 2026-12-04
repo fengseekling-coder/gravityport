@@ -24,7 +24,7 @@ export type GroupDialogsProps = {
   setStackDissolveConfirm: React.Dispatch<React.SetStateAction<{ stackId: string; stackCount: number } | null>>
   stackTrashConfirm: { stackId: string; stackCount: number } | null
   setStackTrashConfirm: React.Dispatch<React.SetStateAction<{ stackId: string; stackCount: number } | null>>
-  groupCreateWithSelection: { target: "asset" | "stack"; targetStackId?: string; draft: string } | null
+  groupCreateWithSelection: { target: "asset" | "stack"; targetStackId?: string; ids?: string[]; draft: string } | null
   setGroupCreateWithSelection: React.Dispatch<React.SetStateAction<{ target: "asset" | "stack"; targetStackId?: string; draft: string } | null>>
   groupCreateError: string
   setGroupCreateError: React.Dispatch<React.SetStateAction<string>>
@@ -33,7 +33,6 @@ export type GroupDialogsProps = {
   stackId: string
   language: Language
   navigation: MosaNavigation | null
-  batchIds: string[]
   tr: (text: string) => string
   fillNamed: (text: string, values: Record<string, string | number>) => string
   notify: (text: string) => void
@@ -52,7 +51,7 @@ export function GroupDialogs(props: GroupDialogsProps) {
     groupRename, setGroupRename, groupDeleteConfirm, setGroupDeleteConfirm, groupMerge, setGroupMerge,
     groupStats, setGroupStats, stackRename, setStackRename, stackDissolveConfirm, setStackDissolveConfirm,
     stackTrashConfirm, setStackTrashConfirm, groupCreateWithSelection, setGroupCreateWithSelection,
-    groupCreateError, setGroupCreateError, project, active, stackId, language, navigation, batchIds,
+    groupCreateError, setGroupCreateError, project, active, stackId, language, navigation,
     tr, fillNamed, notify, errorMessage, goTo, scheduleSync, sourceDisplayLabel, setAssets, setStackName,
     setSelectedIds, assignBatchToGroup,
   } = props
@@ -230,14 +229,15 @@ export function GroupDialogs(props: GroupDialogsProps) {
                 createGroup(project, name)
                   .then(async () => {
                     if (target.target === "stack" && target.targetStackId) { await assignStackToGroup(project, target.targetStackId, name); return }
-                    const outcome = await assignBatchToGroup(project, [...batchIds], name)
+                    // The ids the menu was opened on, not the selection at submit time.
+                    const outcome = await assignBatchToGroup(project, [...(target.ids ?? [])], name)
                     // 任务 359（TOAST-21b）：创建成功但移入失败给出带分组名的整句。
                     if (!outcome.succeeded) { moveFailedTo = name; throw new Error("move-into-group-failed") }
                   })
                   .then(() => {
                     notify(target.target === "stack"
                       ? fillNamed("已新建分组「{group}」，堆叠已移到其中", { group: name })
-                      : fillNamed("已新建分组「{group}」，{count} 个素材已移到其中", { group: name, count: batchIds.length }))
+                      : fillNamed("已新建分组「{group}」，{count} 个素材已移到其中", { group: name, count: (target.ids ?? []).length }))
                     if (target.target === "asset") setSelectedIds([])
                     setGroupCreateWithSelection(null)
                     scheduleSync()

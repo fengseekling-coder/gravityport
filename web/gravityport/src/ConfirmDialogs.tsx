@@ -3,6 +3,7 @@ import Icon from "./Icon"
 import { AuthorizationModal, type AuthorizationResult } from "./AuthorizationModal"
 import { openLibraryFolder, type MosaWebCapturePairRequest, type MosaLiveDeletionRequest } from "./mosa-api"
 import type { Language } from "./i18n"
+import type { DeleteSubject } from "./operation-target"
 
 export type ConfirmDialogsProps = {
   deleting: boolean
@@ -10,6 +11,12 @@ export type ConfirmDialogsProps = {
   skipConfirm: boolean
   setSkipConfirm: React.Dispatch<React.SetStateAction<boolean>>
   remove: () => Promise<void>
+  /** What the move-to-trash confirmation names: the file for one card, the
+   * number of assets for several. Null while the dialog is closed. */
+  deleteSubject: DeleteSubject | null
+  /** The same for the permanent-delete confirmation (only a single file's
+   * name is shown there; the title already carries a count). */
+  permanentDeleteSubject: DeleteSubject | null
   permanentDeleteIds: string[] | null
   setPermanentDeleteIds: React.Dispatch<React.SetStateAction<string[] | null>>
   confirmPermanentDelete: () => Promise<void>
@@ -33,21 +40,25 @@ export type ConfirmDialogsProps = {
 
 export function ConfirmDialogs(props: ConfirmDialogsProps) {
   const {
-    deleting, setDeleting, skipConfirm, setSkipConfirm, remove, permanentDeleteIds, setPermanentDeleteIds,
+    deleting, setDeleting, skipConfirm, setSkipConfirm, remove, deleteSubject, permanentDeleteSubject, permanentDeleteIds, setPermanentDeleteIds,
     confirmPermanentDelete, emptyTrashConfirm, setEmptyTrashConfirm, confirmEmptyTrash, authorizationQueue,
     liveDeleteServerNow, language, handlePairDecision, handleLiveDeleteDecision, renameNoticeOpen,
     dismissRenameNotice, schemaNotice, dismissSchemaUpgradeNotice, notify, isMacPlatform, tr, fillNamed,
   } = props
+  const subjectText = (subject: DeleteSubject | null) => !subject ? ""
+    : subject.kind === "name" ? subject.name
+      : subject.count === 1 ? tr("1 个素材") : fillNamed("{count} 个素材", { count: subject.count })
   return (
       <>
       {deleting && (
         <div className="modal-layer delete-layer">
-          <div className="delete-modal" role="alertdialog" aria-modal="true">
+          <div className="delete-modal" role="alertdialog" aria-modal="true" aria-labelledby="delete-dialog-title" aria-describedby="delete-dialog-subject delete-dialog-body">
             <div className="delete-icon">
               <Icon name="trash" size={26} />
             </div>
-            <h3>{tr("移到回收站？")}</h3>
-            <p>{tr("移到回收站的素材保留 90 天，期间可恢复。")}</p>
+            <h3 id="delete-dialog-title">{tr("移到回收站？")}</h3>
+            {deleteSubject && <p className="delete-subject" id="delete-dialog-subject">{subjectText(deleteSubject)}</p>}
+            <p id="delete-dialog-body">{tr("移到回收站的素材保留 90 天，期间可恢复。")}</p>
             <div className="delete-actions">
               <label>
                 <input
@@ -69,12 +80,13 @@ export function ConfirmDialogs(props: ConfirmDialogsProps) {
       )}
       {permanentDeleteIds && (
         <div className="modal-layer delete-layer">
-          <div className="delete-modal" role="alertdialog" aria-modal="true">
+          <div className="delete-modal" role="alertdialog" aria-modal="true" aria-labelledby="permanent-dialog-title" aria-describedby="permanent-dialog-subject permanent-dialog-body">
             <div className="delete-icon">
               <Icon name="trash" size={26} />
             </div>
-            <h3>{permanentDeleteIds.length > 1 ? fillNamed("永久删除 {count} 个素材？", { count: permanentDeleteIds.length }) : tr("永久删除素材？")}</h3>
-            <p>{tr("此操作无法撤销。")}</p>
+            <h3 id="permanent-dialog-title">{permanentDeleteIds.length > 1 ? fillNamed("永久删除 {count} 个素材？", { count: permanentDeleteIds.length }) : tr("永久删除素材？")}</h3>
+            {permanentDeleteSubject?.kind === "name" && <p className="delete-subject" id="permanent-dialog-subject">{permanentDeleteSubject.name}</p>}
+            <p id="permanent-dialog-body">{tr("此操作无法撤销。")}</p>
             <div className="delete-actions">
               <button className="neutral-button" onClick={() => setPermanentDeleteIds(null)}>
                 {tr("取消")}</button>
