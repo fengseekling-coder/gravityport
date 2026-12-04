@@ -107,28 +107,6 @@ describe("visibleTags", () => {
   });
 });
 
-describe("removeTagFromStored", () => {
-  it("removes exactly the visible tag and keeps hidden tags and order", () => {
-    const stored = ["auto-archived", "chatgpt", "web-capture", "风景", "video"];
-    assert.deepEqual(
-      td.removeTagFromStored(stored, "风景"),
-      ["auto-archived", "chatgpt", "web-capture", "video"],
-    );
-    // The input list itself is untouched.
-    assert.deepEqual(stored, ["auto-archived", "chatgpt", "web-capture", "风景", "video"]);
-  });
-
-  it("removes case-insensitive duplicates the row collapsed into one label", () => {
-    assert.deepEqual(td.removeTagFromStored(["风景", "video", "风景", "Sky", "sky"], "风景"), ["video", "Sky", "sky"]);
-    assert.deepEqual(td.removeTagFromStored(["Sky", "video", "sky"], "Sky"), ["video"]);
-  });
-
-  it("returns an equal copy when the tag is absent", () => {
-    assert.deepEqual(td.removeTagFromStored(["a", "b"], "missing"), ["a", "b"]);
-    assert.deepEqual(td.removeTagFromStored(undefined, "a"), []);
-  });
-});
-
 describe("fitTagsInTwoLines", () => {
   const add = 90;
   const toggle = 34;

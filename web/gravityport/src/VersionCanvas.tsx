@@ -33,6 +33,7 @@ import {
   type MosaGenerationHistory,
   type MosaVersionRow,
 } from "./mosa-api"
+import { assetNoteDrafts } from "./asset-note-drafts"
 import Button from "./ui/Button"
 import Dialog from "./ui/Dialog"
 import Switch from "./ui/Switch"
@@ -449,7 +450,10 @@ export default function VersionCanvas({
       })
   }
   const startNoteEdit = (target: CanvasNode) => {
-    const next = { nodeId: target.id, assetId: target.assetId, draft: target.note }
+    // A draft whose save did not go through (here or in the details panel) is
+    // what the editor opens with, not the note that is stored.
+    const kept = assetNoteDrafts.get(project, target.assetId)
+    const next = { nodeId: target.id, assetId: target.assetId, draft: kept ?? target.note }
     noteEditRef.current = next
     setNoteEdit(next)
   }
@@ -463,7 +467,10 @@ export default function VersionCanvas({
         ? savedNotesRef.current[target.assetId]
         : doc.nodes.find((item) => item.assetId === target.assetId)?.note || ""
     const next = target.draft.trim()
-    if (next === baseNote) return
+    if (next === baseNote) {
+      assetNoteDrafts.discard(project, target.assetId)
+      return
+    }
     const seq = (noteSeqRef.current[target.assetId] || 0) + 1
     noteSeqRef.current[target.assetId] = seq
     patchNode(target.nodeId, { note: next })
@@ -473,6 +480,7 @@ export default function VersionCanvas({
           savedNotesRef.current[target.assetId] = updated.note
           setSavedNotes((old) => ({ ...old, [target.assetId]: updated.note }))
           clearNodeDraftFields(target.nodeId, ["note"])
+          assetNoteDrafts.discard(project, target.assetId)
           notify("已保存")
         }
         onAssetUpdated?.(updated)
@@ -480,8 +488,11 @@ export default function VersionCanvas({
       .catch(() => {
         if (noteSeqRef.current[target.assetId] === seq) {
           clearNodeDraftFields(target.nodeId, ["note"])
+          // The card goes back to the stored note; the text is kept so that
+          // opening the note again continues from it.
+          assetNoteDrafts.keep(project, target.assetId, target.draft)
         }
-        notify("没有保存成功")
+        notify("备注没有保存成功，草稿已保留。")
       })
   }
   const resetLayout = () => {
@@ -1691,6 +1702,7 @@ export default function VersionCanvas({
                       if (noteEditRef.current) commitNote(noteEditRef.current)
                     }}
                     onCancel={() => {
+                      assetNoteDrafts.discard(project, node.assetId)
                       noteEditRef.current = null
                       setNoteEdit(null)
                     }}

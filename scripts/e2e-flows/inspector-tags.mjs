@@ -1,9 +1,11 @@
 // GravityPort React UI flow: inspector tag row — vendor name first, system
-// tags hidden, bare-text styling, focus-revealed × writes the full stored tag
-// list back to the server, and the collapsed row folds into "+N" on two lines
-// that recomputes when the row's container narrows.
+// tags hidden, bare-text styling, focus-revealed × sends only that tag's
+// removal (the hidden system tags stay on the server because they are never
+// touched; inspector-tag-merge covers a tag another writer added meanwhile),
+// and the collapsed row folds into "+N" on two lines that recomputes when the
+// row's container narrows.
 export const name = "inspector-tags";
-export const description = "API-seeded capture tags -> inspector shows vendor+user tags only -> bare-text alignment/transparent chips -> focus-revealed x deletes with hidden tags preserved server-side -> 20-tag asset folds to +N on two lines -> narrower container folds more";
+export const description = "API-seeded capture tags -> inspector shows vendor+user tags only -> bare-text alignment/transparent chips -> focus-revealed x removes just that tag with hidden tags untouched server-side -> 20-tag asset folds to +N on two lines -> narrower container folds more";
 
 const MANY_TAGS = Array.from({ length: 20 }, (_, index) => `标签${String(index + 1).padStart(2, "0")}`);
 

@@ -45,10 +45,13 @@ export function ReadingText({ id, text, expanded, onToggle, expandLabel, collaps
 
 // The editor that replaces a ReadingText in place. Leaving the field (blur)
 // or ⌘/Ctrl+Enter saves; Esc cancels. Grows with its content up to ten lines.
-export function InlineTextEditor({ value, label, placeholder, onChange, onSave, onCancel }: {
+export function InlineTextEditor({ value, label, placeholder, autoFocus = true, onChange, onSave, onCancel }: {
   value: string
   label: string
   placeholder?: string
+  /** False for an editor that reopens on its own with a kept draft: taking the
+   * focus there would catch the arrow keys of someone browsing the images. */
+  autoFocus?: boolean
   onChange: (value: string) => void
   onSave: () => void
   onCancel: () => void
@@ -60,7 +63,7 @@ export function InlineTextEditor({ value, label, placeholder, onChange, onSave, 
       aria-label={label}
       placeholder={placeholder}
       value={value}
-      autoFocus
+      autoFocus={autoFocus}
       onFocus={event => { const end = event.currentTarget.value.length; event.currentTarget.setSelectionRange(end, end) }}
       onChange={event => onChange(event.target.value)}
       onBlur={() => { if (!cancelled.current) onSave() }}

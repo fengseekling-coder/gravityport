@@ -1,12 +1,12 @@
 // Inspector details JSX (heading, summary, properties, tags, palette, prompt, user instruction, introduction, references) moved out of App.tsx (task 415). Pure moves; no behavior changes.
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import Icon from "./Icon"
 import { ThumbMedia, VideoMark } from "./ThumbMedia"
 import { InlineTextEditor, ReadingText } from "./ReadingText"
 import { aspectRatioLabel, formatVideoDuration, humanSize, resolveReferences, describeSource, promptNotice, trashReasonNotice } from "./inspector-info"
-import { removeTagFromStored } from "./tag-display"
 import { promptEditorActive, type PromptEditTarget } from "./prompt-edit"
-import { updateAssetMetadata, updateAssetNote, mergeAssetDetail, type MosaAsset, type MosaRecipeHistory } from "./mosa-api"
+import { changeAssetTags, mergeAssetDetail, type MosaAsset, type MosaRecipeHistory } from "./mosa-api"
+import { assetNoteDrafts } from "./asset-note-drafts"
 import { errorMessage } from "./error-messages"
 import type { Language } from "./i18n"
 
@@ -16,6 +16,8 @@ export type InspectorDetailsProps = {
   tr: (text: string) => string
   fillNamed: (text: string, values: Record<string, string | number>) => string
   notify: (text: string) => void
+  /** A message with one button; used when a failed save can be retried. */
+  notifyWithAction: (text: string, action: { label: string; run: () => void }, duration?: number) => void
   project: string
   writeText: (text: string) => Promise<void>
   headerLine: string
@@ -64,7 +66,7 @@ export type InspectorDetailsProps = {
 
 export function InspectorDetails(props: InspectorDetailsProps) {
   const {
-    asset, language, tr, fillNamed, notify, project, writeText, headerLine,
+    asset, language, tr, fillNamed, notify, notifyWithAction, project, writeText, headerLine,
     trashReasonInfo, sourceInfo, tagsRowRef, tagsMeasureRef,
     setDetail, setPreview, previewOpen, toggleFavorite, setAssets,
     expandedTags, setExpandedTags, tagItems, collapsedTagCount, tagVendor, currentTags,
@@ -74,27 +76,49 @@ export function InspectorDetails(props: InspectorDetailsProps) {
     expandedInstruction, setExpandedInstruction, expandedIntro, setExpandedIntro,
     recipeHistory, assets, inspectorFetchError,
   } = props
-  // 备注 editor: a draft is bound to the asset it was opened for, like the
-  // prompt draft, and a save always writes to that asset.
-  const [noteEdit, setNoteEdit] = useState<{ project: string; assetId: string; draft: string } | null>(null)
-  const [savingNoteId, setSavingNoteId] = useState<string | null>(null)
+  // 备注 editor. The draft is bound to the asset it was opened for and lives
+  // in assetNoteDrafts, not only here: the editor saves when it loses focus,
+  // which is also what selecting another image does, so a draft kept only in
+  // this component was gone by the time a failed save reported back. `kept`
+  // marks an editor that reopened by itself with such a draft.
+  const [noteEdit, setNoteEdit] = useState<{ project: string; assetId: string; draft: string; kept?: boolean } | null>(null)
   const [expandedNote, setExpandedNote] = useState(false)
-  useEffect(() => { setNoteEdit(null); setExpandedNote(false) }, [asset.id])
+  const assetsRef = useRef(assets)
+  assetsRef.current = assets
+  useEffect(() => {
+    const kept = assetNoteDrafts.get(asset.project_id, asset.id)
+    setNoteEdit(kept === null ? null : { project: asset.project_id, assetId: asset.id, draft: kept, kept: true })
+    setExpandedNote(false)
+  }, [asset.project_id, asset.id])
   const noteEditing = promptEditorActive(noteEdit, project, asset.id)
-  const saveNote = () => {
-    const target = noteEdit
-    if (!target || savingNoteId === target.assetId) return
-    const current = assets.find(a => a.id === target.assetId && a.project_id === target.project)
-    const next = target.draft.trim()
-    if (!current || next === current.note) { setNoteEdit(null); return }
-    setSavingNoteId(target.assetId)
-    updateAssetNote(target.project, target.assetId, next).then(updated => {
-      setAssets(old => old.map(a => a.id === updated.id ? mergeAssetDetail(a, updated) : a))
-      setNoteEdit(old => old && old.assetId === target.assetId && old.project === target.project ? null : old)
-      notify("已保存")
-    }).catch(() => notify("无法保存备注")).finally(() => {
-      setSavingNoteId(old => old === target.assetId ? null : old)
+  // Writes the draft of one asset, whichever image is selected by now. `name`
+  // is carried along so a retry can still name the asset after the list changed.
+  const saveNoteOf = (noteProject: string, assetId: string, name: string) => {
+    const stored = assetsRef.current.find(a => a.id === assetId && a.project_id === noteProject)
+    void assetNoteDrafts.save(noteProject, assetId, stored ? stored.note : null).then(outcome => {
+      if (outcome.status === "failed") {
+        notifyWithAction(
+          name ? fillNamed("无法保存「{name}」的备注", { name }) : "无法保存备注",
+          { label: tr("重试"), run: () => saveNoteOf(noteProject, assetId, name) },
+          10000,
+        )
+        return
+      }
+      if (outcome.status === "saved") {
+        const updated = outcome.saved
+        setAssets(old => old.map(a => a.id === updated.id ? mergeAssetDetail(a, updated) : a))
+      }
+      // Text typed after this save was sent is still a draft: the editor
+      // stays open for it and closes only when nothing unsaved is left.
+      if (assetNoteDrafts.get(noteProject, assetId) !== null) return
+      setNoteEdit(old => old && old.assetId === assetId && old.project === noteProject ? null : old)
+      if (outcome.status === "saved") notify("已保存")
     })
+  }
+  const saveNote = () => {
+    if (!noteEdit) return
+    const stored = assetsRef.current.find(a => a.id === noteEdit.assetId && a.project_id === noteEdit.project)
+    saveNoteOf(noteEdit.project, noteEdit.assetId, stored?.name || "")
   }
   return (
     <>
@@ -152,8 +176,8 @@ export function InspectorDetails(props: InspectorDetailsProps) {
                   <span>{t}</span>
                   <button aria-label={`${tr("移除标签")} ${t}`} title={`${tr("移除标签")} ${t}`}
                     onClick={() => {
-                      const remaining = removeTagFromStored(currentTags, t)
-                      updateAssetMetadata(asset.project_id, asset.id, { tags: remaining })
+                      // Only the removal is sent; the library applies it to the tags the asset has by then.
+                      changeAssetTags(asset.project_id, asset.id, { remove: [t] })
                         .then(updated => setAssets(old => old.map(item => item.id === updated.id ? mergeAssetDetail(item, updated) : item)))
                         .catch(error => notify(errorMessage(error, language)))
                     }}>×</button>
@@ -169,7 +193,7 @@ export function InspectorDetails(props: InspectorDetailsProps) {
               const tag = tagDraft.trim()
               if (!tag) { setTagError("请输入标签名称。"); return }
               if (currentTags.some(existing => existing.toLocaleLowerCase() === tag.toLocaleLowerCase())) { setTagError("已有同名标签。"); return }
-              updateAssetMetadata(asset.project_id, asset.id, { tags: [...currentTags, tag] }).then(updated => {
+              changeAssetTags(asset.project_id, asset.id, { add: [tag] }).then(updated => {
                 setAssets(old => old.map(a => a.id === updated.id ? mergeAssetDetail(a, updated) : a))
               }).catch(error => notify(errorMessage(error, language)))
               setExpandedTags(true)
@@ -292,14 +316,22 @@ export function InspectorDetails(props: InspectorDetailsProps) {
               </button>
             </div>
             {noteEditing && noteEdit ? (
-              <InlineTextEditor
-                label={tr("编辑备注")}
-                placeholder={tr("添加备注")}
-                value={noteEdit.draft}
-                onChange={draft => setNoteEdit(old => old ? { ...old, draft } : old)}
-                onSave={saveNote}
-                onCancel={() => setNoteEdit(null)}
-              />
+              <>
+                <InlineTextEditor
+                  key={`${noteEdit.project}/${noteEdit.assetId}`}
+                  label={tr("编辑备注")}
+                  placeholder={tr("添加备注")}
+                  value={noteEdit.draft}
+                  autoFocus={!noteEdit.kept}
+                  onChange={draft => {
+                    assetNoteDrafts.keep(noteEdit.project, noteEdit.assetId, draft)
+                    setNoteEdit(old => old ? { ...old, draft } : old)
+                  }}
+                  onSave={saveNote}
+                  onCancel={() => { assetNoteDrafts.discard(noteEdit.project, noteEdit.assetId); setNoteEdit(null) }}
+                />
+                {noteEdit.kept && <p className="detail-editor-hint" role="status">{tr("备注尚未保存。")}</p>}
+              </>
             ) : (
               <ReadingText
                 id="asset-note"
@@ -309,7 +341,10 @@ export function InspectorDetails(props: InspectorDetailsProps) {
                 onToggle={() => setExpandedNote(!expandedNote)}
                 expandLabel={tr("展开备注")}
                 collapseLabel={tr("收起")}
-                onActivate={() => setNoteEdit({ project: asset.project_id, assetId: asset.id, draft: asset.note })}
+                onActivate={() => {
+                  assetNoteDrafts.keep(asset.project_id, asset.id, asset.note)
+                  setNoteEdit({ project: asset.project_id, assetId: asset.id, draft: asset.note })
+                }}
                 activateLabel={tr("点击编辑")}
               />
             )}

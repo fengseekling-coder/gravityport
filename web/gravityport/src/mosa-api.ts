@@ -1024,9 +1024,23 @@ export async function toggleAssetFavorite(project: string, id: string) {
   return normalizeAsset(result.asset || {}, project)
 }
 
-export async function updateAssetMetadata(project: string, id: string, patch: { tags?: string[]; prompt?: string; references?: MosaReference[] }) {
+export async function updateAssetMetadata(project: string, id: string, patch: { prompt?: string; references?: MosaReference[] }) {
   const result = await requestJson<{ asset?: JsonValue }>(`/api/assets/${e(project)}/${e(id)}`, {
     method: "PATCH", body: patch as JsonValue,
+  })
+  return normalizeAsset(result.asset || {}, project)
+}
+
+/** Adds and/or removes tags. Only the change is sent: the library applies it
+ * to the tags the asset has at that moment, so a tag added meanwhile from
+ * another window or by an assistant stays. The answer carries the resulting
+ * list, which may hold more than this window knew about. */
+export async function changeAssetTags(project: string, id: string, change: { add?: string[]; remove?: string[] }) {
+  const body: JsonValue = {}
+  if (change.add?.length) body.addTags = change.add
+  if (change.remove?.length) body.removeTags = change.remove
+  const result = await requestJson<{ asset?: JsonValue }>(`/api/assets/${e(project)}/${e(id)}`, {
+    method: "PATCH", body,
   })
   return normalizeAsset(result.asset || {}, project)
 }

@@ -5606,6 +5606,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
             tr={tr}
             fillNamed={fillNamed}
             notify={notify}
+            notifyWithAction={notifyWithAction}
             project={project}
             writeText={writeText}
             headerLine={headerLine}
