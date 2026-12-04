@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import Database from "better-sqlite3";
 import { createHash } from "node:crypto";
 import { syncBuiltinESMExports } from "node:module";
-import fsPromises, { copyFile, mkdtemp, mkdir, readFile, readdir, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
+import fsPromises, { copyFile, cp, lstat, mkdtemp, mkdir, readFile, readdir, realpath, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import test from "node:test";
 import sharp from "sharp";
 
@@ -42,7 +42,7 @@ async function hashesUnder(root) {
 }
 
 async function makeLibrary(t) {
-  const root = await mkdtemp(join(tmpdir(), "mosa-backup-portable-"));
+  const root = await mkdtemp(join(await realpath(tmpdir()), "mosa-backup-portable-"));
   deferTestPathRemoval(root, { recursive: true, force: true });
   const projectRoot = join(root, "project");
   const managerDir = join(projectRoot, "mosa");
@@ -186,6 +186,12 @@ test("a v1 backup with an empty WAL and an unlisted SQLite shared-memory file st
   assert.equal(report.ok, true, JSON.stringify(report.failures));
   const restoredDir = join(library.root, "restored");
   await restoreLibraryBackup({ backupDir, destinationDir: restoredDir });
+  const restoredDb = new Database(join(restoredDir, "mosa.db"), { readonly: true, fileMustExist: true });
+  try {
+    assert.equal(restoredDb.pragma("journal_mode", { simple: true }), "delete");
+  } finally {
+    restoredDb.close();
+  }
   await assertRestoredLibrary(t, { ...library, restoredDir, elsewhere: [backupDir, library.libraryDir] });
 });
 
@@ -226,7 +232,7 @@ test("a moved backup is still held to its hashes and to one recorded root", asyn
   const database = new Database(databasePath);
   const row = database.prepare("SELECT original_path FROM assets WHERE id = 'second'").get();
   database.prepare("UPDATE assets SET original_path = ? WHERE id = 'second'")
-    .run(row.original_path.replace(resolve(backupDir), join(root, "some-other-root")));
+    .run(row.original_path.replace(resolve(backupDir), join(root, "moved2")));
   database.pragma("wal_checkpoint(TRUNCATE)");
   database.close();
   const resigned = JSON.parse(pristineManifest);
@@ -594,4 +600,523 @@ test("a backup stops when a file its snapshot references has gone missing", asyn
   await assert.rejects(() => stat(backupDir), { code: "ENOENT" });
   const leftovers = (await readdir(root)).filter((name) => name.startsWith("backup.partial-"));
   assert.deepEqual(leftovers, []);
+});
+
+function editDatabase(root, edit) {
+  const database = new Database(join(root, "mosa.db"), { fileMustExist: true });
+  try {
+    return edit(database);
+  } finally {
+    database.close();
+  }
+}
+
+function attachmentReference(attachment) {
+  return { reference_id: attachment.id, attachment_url: attachment.attachment_url, sha256: attachment.content_sha256 };
+}
+
+function setAssetReferences(root, references) {
+  editDatabase(root, (database) => database.prepare(
+    "UPDATE assets SET metadata_json = json_set(metadata_json, '$.references', json(?)) WHERE id = 'first'",
+  ).run(JSON.stringify(references)));
+}
+
+function updateRecipeReferences(database, references) {
+  const result = database.prepare(
+    "UPDATE recipe_snapshots SET references_json = ? WHERE rowid = (SELECT MIN(rowid) FROM recipe_snapshots)",
+  ).run(references);
+  assert.equal(result.changes, 1);
+}
+
+async function describeFile(root, path) {
+  const bytes = await readFile(join(root, path));
+  return { path, size: bytes.length, sha256: sha256(bytes) };
+}
+
+async function updateManifest(backupDir, update) {
+  const path = join(backupDir, "backup-manifest.json");
+  const manifest = JSON.parse(await readFile(path, "utf8"));
+  await update(manifest);
+  await writeFile(path, JSON.stringify(manifest));
+}
+
+async function refreshManifestEntry(backupDir, path) {
+  await updateManifest(backupDir, async (manifest) => {
+    Object.assign(manifest.files.find((entry) => entry.path === path), await describeFile(backupDir, path));
+  });
+}
+
+test("backup and restore preserve the original destination and migration errors", async (t) => {
+  const library = await makeLibrary(t);
+  const backupDir = join(library.root, "backup");
+  await createLibraryBackup({ ...library, destinationDir: backupDir });
+  const occupied = join(library.root, "occupied");
+  await writeFile(occupied, "keep");
+  await assert.rejects(restoreLibraryBackup({ backupDir, destinationDir: occupied }), {
+    message: "destination already exists and is not a normal directory",
+  });
+  assert.equal(await readFile(occupied, "utf8"), "keep");
+  editDatabase(library.libraryDir, (database) => database.prepare(
+    "UPDATE library_meta SET value = 'unmigrated' WHERE key = 'migration_state'",
+  ).run());
+  await assert.rejects(createLibraryBackup({ ...library, destinationDir: join(library.root, "unmigrated") }), {
+    message: "Source library migration is not complete (migration_state: unmigrated). Run `gravityport migrate` on this library before backing it up.",
+  });
+});
+
+test("a symlink to a moved backup root works for verification and restoration", async (t) => {
+  const library = await makeLibrary(t);
+  const backupDir = join(library.root, "backup");
+  const moved = join(library.root, "moved");
+  const link = join(library.root, "backup-link");
+  await createLibraryBackup({ ...library, destinationDir: backupDir });
+  await rename(backupDir, moved);
+  await symlink(moved, link, "dir");
+  const report = await verifyLibraryBackup({ backupDir: link });
+  assert.equal(report.ok, true, JSON.stringify(report.failures));
+  assert.equal(report.backupDir, link);
+  const restoredDir = join(library.root, "restore");
+  await restoreLibraryBackup({ backupDir: link, destinationDir: restoredDir });
+  await assertRestoredLibrary(t, { ...library, restoredDir, elsewhere: [backupDir, moved, link] });
+});
+
+test("backup records references whose index entries or files were absent at the start", async (t) => {
+  const library = await makeLibrary(t);
+  const { root, libraryDir, attachment, store } = library;
+  const references = createReferenceAttachmentStore(libraryDir);
+  const { attachment: kept } = await references.save({
+    projectId: "default", bytes: marked("kept"), extension: ".png", mimeType: "image/png",
+  });
+  const absentId = "ref-" + "a".repeat(24);
+  await store.recordGenerationEvent({
+    project_id: "default", output_asset_id: "first", provider: "chatgpt",
+    capture_context_id: "missing-at-source", references: [{ reference_id: absentId }],
+  });
+  setAssetReferences(libraryDir, [attachmentReference(attachment), attachmentReference(kept)]);
+  await rm(join(libraryDir, "reference-attachments", "default", "files", attachment.file_name));
+  const backupDir = join(root, "backup");
+  const created = await createLibraryBackup({ ...library, destinationDir: backupDir });
+  const missing = created.missingAtSource;
+  assert.deepEqual(new Set(missing.map((entry) => entry.id)), new Set([absentId, attachment.id]));
+  assert.deepEqual(missing.find((entry) => entry.id === attachment.id).sources, [
+    { table: "assets", rowId: "first", column: "metadata_json" },
+  ]);
+  assert.equal(missing.find((entry) => entry.id === absentId).sources[0].table, "generation_events");
+  const manifest = JSON.parse(await readFile(join(backupDir, "backup-manifest.json"), "utf8"));
+  assert.deepEqual(manifest.missingAtSource, missing);
+  assert.deepEqual((await createReferenceAttachmentStore(backupDir).list("default")).map(({ id }) => id), [kept.id]);
+  const report = await verifyLibraryBackup({ backupDir });
+  assert.equal(report.ok, true, JSON.stringify(report.failures));
+  assert.deepEqual(report.missingAtSource, missing);
+  const restoredDir = join(root, "restore");
+  const restored = await restoreLibraryBackup({ backupDir, destinationDir: restoredDir });
+  assert.deepEqual(restored.missingAtSource, missing);
+  assert.deepEqual((await createReferenceAttachmentStore(restoredDir).list("default")).map(({ id }) => id), [kept.id]);
+
+  for (const entries of [undefined, missing.slice(1), [...missing, { ...missing[0], id: kept.id }]]) {
+    await updateManifest(backupDir, (manifest) => { manifest.missingAtSource = entries; });
+    assert.equal((await verifyLibraryBackup({ backupDir })).ok, false);
+  }
+});
+
+test("backup binds attachment enumeration and database copying to the same read view", async (t) => {
+  const library = await makeLibrary(t);
+  const { root, libraryDir, attachment } = library;
+  setAssetReferences(libraryDir, [attachmentReference(attachment)]);
+  const original = Database.prototype.backup;
+  let updated = false;
+  t.mock.method(Database.prototype, "backup", async function (...args) {
+    setAssetReferences(libraryDir, []);
+    updated = true;
+    return original.apply(this, args);
+  });
+  const backupDir = join(root, "backup");
+  await createLibraryBackup({ ...library, destinationDir: backupDir });
+  assert.equal(updated, true);
+  assert.deepEqual((await createReferenceAttachmentStore(backupDir).list("default")).map(({ id }) => id), [attachment.id]);
+  editDatabase(backupDir, (database) => assert.deepEqual(
+    JSON.parse(database.prepare("SELECT metadata_json FROM assets WHERE id = 'first'").get().metadata_json).references,
+    [attachmentReference(attachment)],
+  ));
+});
+
+test("invalid reference JSON produces per-row warnings and does not hide valid rows", async (t) => {
+  const library = await makeLibrary(t);
+  const { root, libraryDir, store, attachment } = library;
+  await store.recordGenerationEvent({
+    project_id: "default", output_asset_id: "first", provider: "chatgpt", capture_context_id: "malformed",
+    references: [],
+  });
+  editDatabase(libraryDir, (database) => {
+    database.prepare("UPDATE assets SET metadata_json = ?, business_fields_json = ?, source_json = ? WHERE id = 'first'")
+      .run('{"references":"not an array"}', '{"references":[42]}', "not JSON");
+    database.prepare("UPDATE assets SET metadata_json = ? WHERE id = 'second'")
+      .run(JSON.stringify({ references: [attachmentReference(attachment)] }));
+    database.prepare("UPDATE generation_events SET references_json = ?").run("[");
+    updateRecipeReferences(database, "{}");
+  });
+  const backupDir = join(root, "backup");
+  const created = await createLibraryBackup({ ...library, destinationDir: backupDir });
+  assert.deepEqual(created.warnings.map(({ table, column }) => [table, column]).sort(), [
+    ["assets", "business_fields_json"], ["assets", "metadata_json"], ["assets", "source_json"],
+    ["generation_events", "references_json"], ["recipe_snapshots", "references_json"],
+  ]);
+  assert.ok(created.warnings.every(({ projectId, rowId }) => projectId === "default" && rowId));
+  assert.deepEqual((await createReferenceAttachmentStore(backupDir).list("default")).map(({ id }) => id), [attachment.id]);
+  const verified = await verifyLibraryBackup({ backupDir });
+  assert.equal(verified.ok, true);
+  assert.deepEqual(verified.warnings, created.warnings);
+  const restored = await restoreLibraryBackup({ backupDir, destinationDir: join(root, "restore") });
+  assert.deepEqual(restored.warnings, created.warnings);
+});
+
+test("new backups leave external preview, medium and thumbnail paths untouched", async (t) => {
+  const library = await makeLibrary(t);
+  const { root, libraryDir } = library;
+  const outside = join(root, "outside.png");
+  await writeFile(outside, marked("external derivative"));
+  editDatabase(libraryDir, (database) => database.prepare(
+    "UPDATE assets SET preview_path = ?, medium_path = ?, thumbnail_path = ? WHERE id = 'first'",
+  ).run(outside, outside, outside));
+  const backupDir = join(root, "backup");
+  await createLibraryBackup({ ...library, destinationDir: backupDir });
+  assert.equal((await hashesUnder(backupDir)).has(sha256(marked("external derivative"))), false);
+  await rm(outside);
+  const restoredDir = join(root, "restore");
+  await restoreLibraryBackup({ backupDir, destinationDir: restoredDir });
+  editDatabase(restoredDir, (database) => assert.deepEqual(
+    database.prepare("SELECT preview_path, medium_path, thumbnail_path FROM assets WHERE id = 'first'").get(),
+    { preview_path: outside, medium_path: outside, thumbnail_path: outside },
+  ));
+});
+
+test("old backups restore with unused attachments, legacy images, external derived paths and legacy filenames", async (t) => {
+  const { root, libraryDir, attachment } = await makeLibrary(t);
+  const recordedRoot = join(root, "recorded");
+  const backupDir = join(root, "carried");
+  await mkdir(backupDir);
+  const source = new Database(join(libraryDir, "mosa.db"), { readonly: true, fileMustExist: true });
+  try {
+    await source.backup(join(backupDir, "mosa.db"));
+  } finally {
+    source.close();
+  }
+  const media = editDatabase(backupDir, (database) => {
+    const rows = database.prepare("SELECT id, original_path FROM assets ORDER BY id").all();
+    const external = join(root, "unavailable-preview.png");
+    database.pragma("journal_mode = DELETE");
+    database.prepare("UPDATE assets SET preview_path = ?, medium_path = ?, thumbnail_path = ? WHERE id = 'first'")
+      .run(external, external, external);
+    const update = database.prepare("UPDATE assets SET original_path = ? WHERE id = ?");
+    return rows.map(({ id, original_path: path }) => {
+      const filename = id === "second" && sep !== "\\" ? "old\\name.png" : basename(path);
+      const entry = `assets/default/original/${filename}`;
+      update.run(join(recordedRoot, entry), id);
+      return [entry, path];
+    });
+  });
+  const indexPath = "reference-attachments/default/index.json";
+  const attachmentPath = `reference-attachments/default/files/${attachment.file_name}`;
+  const entries = new Map([...media, [indexPath, join(libraryDir, indexPath)], [attachmentPath, join(libraryDir, attachmentPath)]]);
+  for (const [entry, sourcePath] of entries) {
+    await mkdir(dirname(join(backupDir, entry)), { recursive: true });
+    await copyFile(sourcePath, join(backupDir, entry));
+  }
+  const legacyImage = "assets/default/images/old.png";
+  await mkdir(dirname(join(backupDir, legacyImage)), { recursive: true });
+  await writeFile(join(backupDir, legacyImage), marked("migration remnant"));
+  const marker = ".sqlite-migration-completed";
+  await writeFile(join(backupDir, marker), "completed\n");
+  const paths = ["mosa.db", marker, legacyImage, ...entries.keys()];
+  await writeFile(join(backupDir, "backup-manifest.json"), JSON.stringify({
+    format: "mosa-library-backup-v1", createdAt: new Date().toISOString(),
+    files: await Promise.all(paths.map((path) => describeFile(backupDir, path))),
+  }));
+  const verified = await verifyLibraryBackup({ backupDir });
+  assert.equal(verified.ok, true, JSON.stringify(verified.failures));
+  const restoredDir = join(root, "restore");
+  await restoreLibraryBackup({ backupDir, destinationDir: restoredDir });
+  assert.deepEqual(await readFile(join(restoredDir, legacyImage)), marked("migration remnant"));
+  assert.deepEqual((await createReferenceAttachmentStore(restoredDir).list("default")).map(({ id }) => id), [attachment.id]);
+  for (const [entry, sourcePath] of media) assert.deepEqual(await readFile(join(restoredDir, entry)), await readFile(sourcePath));
+  editDatabase(restoredDir, (database) => {
+    const stored = database.prepare("SELECT original_path FROM assets WHERE id = 'second'").get().original_path;
+    assert.equal(stored, join(restoredDir, media.at(-1)[0]));
+  });
+});
+
+test("verification warns about case aliases while restore refuses collisions on insensitive volumes", async (t) => {
+  const library = await makeLibrary(t);
+  const { root } = library;
+  const backupDir = join(root, "backup");
+  await createLibraryBackup({ ...library, destinationDir: backupDir });
+  const path = "mosa.db";
+  const alias = "MOSA.DB";
+  const insensitive = await stat(join(backupDir, alias)).then(() => true, () => false);
+  if (!insensitive) await copyFile(join(backupDir, path), join(backupDir, alias));
+  await updateManifest(backupDir, async (manifest) => { manifest.files.push(await describeFile(backupDir, alias)); });
+  const report = await verifyLibraryBackup({ backupDir });
+  assert.equal(report.ok, true);
+  assert.ok(report.warnings.some((warning) => warning.reason === "case-insensitive-path-conflict"
+    && warning.paths.includes(path) && warning.paths.includes(alias)));
+  const restore = restoreLibraryBackup({ backupDir, destinationDir: join(root, "restore") });
+  if (insensitive) {
+    await assert.rejects(restore, { code: "EEXIST" });
+    await assertNoPartialDirectory(root, "restore");
+  } else {
+    await restore;
+  }
+});
+
+test("attachment digest must agree with both its reference and its manifest entry", async (t) => {
+  const library = await makeLibrary(t);
+  const { root, libraryDir, attachment } = library;
+  const backupDir = join(root, "backup");
+  const reference = attachmentReference(attachment);
+  setAssetReferences(libraryDir, [reference]);
+  await createLibraryBackup({ ...library, destinationDir: backupDir });
+  setAssetReferences(backupDir, [{ ...reference, sha256: "f".repeat(64) }]);
+  await refreshManifestEntry(backupDir, "mosa.db");
+  const disagreement = await verifyLibraryBackup({ backupDir });
+  assert.equal(disagreement.ok, false);
+  assert.match(JSON.stringify(disagreement.failures), /reference attachment digest mismatch/i);
+  setAssetReferences(backupDir, [reference]);
+  await refreshManifestEntry(backupDir, "mosa.db");
+  const attachmentPath = `reference-attachments/default/files/${attachment.file_name}`;
+  await writeFile(join(backupDir, attachmentPath), marked("changed attachment"));
+  await refreshManifestEntry(backupDir, attachmentPath);
+  const altered = await verifyLibraryBackup({ backupDir });
+  assert.equal(altered.ok, false);
+  assert.match(JSON.stringify(altered.failures), /Reference attachment hash mismatch|digest mismatch/);
+});
+
+test("an original rehashed in the manifest must still agree with its database record", async (t) => {
+  const library = await makeLibrary(t);
+  const backupDir = join(library.root, "backup");
+  await createLibraryBackup({ ...library, destinationDir: backupDir });
+  const path = (await filesUnder(backupDir)).find((path) => path.split(sep).includes("original")).split(sep).join("/");
+  await writeFile(join(backupDir, path), marked("changed original"));
+  await refreshManifestEntry(backupDir, path);
+  const report = await verifyLibraryBackup({ backupDir });
+  assert.equal(report.ok, false);
+  assert.ok(report.failures.some(({ reason }) => reason === "content-hash-mismatch"));
+});
+
+test("backup rejects a source modified during copying even when the copied bytes match", async (t) => {
+  const library = await makeLibrary(t);
+  await mkdir(library.store.thumbnailsDir("default"), { recursive: true });
+  const thumbnail = join(library.store.thumbnailsDir("default"), "thumb.png");
+  await writeFile(thumbnail, "original");
+  editDatabase(library.libraryDir, (database) => database.prepare(
+    "UPDATE assets SET thumbnail_path = ? WHERE id = 'first'",
+  ).run(thumbnail));
+  let changed = false;
+  mockFs(t, "copyFile", async (copy, from, to, ...args) => {
+    await copy(from, to, ...args);
+    if (from === thumbnail) {
+      await writeFile(from, "mutated!");
+      changed = true;
+    }
+  });
+  await assert.rejects(createLibraryBackup({ ...library, destinationDir: join(library.root, "backup") }), /changed while copying/);
+  assert.equal(changed, true);
+  await assertNoPartialDirectory(library.root, "backup");
+});
+
+test("restore rehashes the database copy before applying any path rewrites", async (t) => {
+  const library = await makeLibrary(t);
+  const backupDir = join(library.root, "backup");
+  await createLibraryBackup({ ...library, destinationDir: backupDir });
+  let changed = false;
+  mockFs(t, "copyFile", async (copy, from, to, ...args) => {
+    await copy(from, to, ...args);
+    if (basename(to) === "mosa.db") {
+      // Offset 60 is SQLite user_version, which does not affect integrity_check.
+      const bytes = await readFile(to);
+      bytes[63] ^= 1;
+      await writeFile(to, bytes);
+      changed = true;
+    }
+  });
+  await assert.rejects(restoreLibraryBackup({ backupDir, destinationDir: join(library.root, "restore") }), /sha256 mismatch/);
+  assert.equal(changed, true);
+  await assertNoPartialDirectory(library.root, "restore");
+});
+
+test("restore refuses the backup root as the destination and rejects unlisted WAL data", async (t) => {
+  const library = await makeLibrary(t);
+  const backupDir = join(library.root, "backup");
+  await createLibraryBackup({ ...library, destinationDir: backupDir });
+  await assert.rejects(restoreLibraryBackup({ backupDir, destinationDir: backupDir }), /must not contain one another/);
+  await writeFile(join(backupDir, "mosa.db-wal"), "unexpected WAL data");
+  const report = await verifyLibraryBackup({ backupDir });
+  assert.equal(report.ok, false);
+  assert.match(JSON.stringify(report.failures), /Unlisted SQLite sidecar: mosa\.db-wal/);
+});
+
+test("new backups reject case aliases and literal backslashes in file paths", async (t) => {
+  const library = await makeLibrary(t);
+  const { root, libraryDir } = library;
+  const original = editDatabase(libraryDir, (database) => database.prepare(
+    "SELECT original_path, content_sha256 FROM assets WHERE id = 'first'",
+  ).get());
+  const alias = join(dirname(original.original_path), basename(original.original_path).toUpperCase());
+  if (!(await stat(alias).then(() => true, () => false))) await copyFile(original.original_path, alias);
+  const assign = (path) => editDatabase(libraryDir, (database) => database.prepare(
+    "UPDATE assets SET original_path = ?, content_sha256 = ? WHERE id = 'second'",
+  ).run(path, original.content_sha256));
+  assign(alias);
+  const destinationDir = join(root, "backup");
+  await assert.rejects(createLibraryBackup({ ...library, destinationDir }), /Non-portable backup path/);
+  await assertNoPartialDirectory(root, "backup");
+  if (sep !== "\\") {
+    const backslash = join(dirname(original.original_path), "literal\\char.png");
+    await copyFile(original.original_path, backslash);
+    assign(backslash);
+    await assert.rejects(createLibraryBackup({ ...library, destinationDir }), /Non-portable backup path/);
+    await assertNoPartialDirectory(root, "backup");
+  }
+});
+
+test("verification rejects symlink files and symlinks in the final parent directory", async (t) => {
+  const library = await makeLibrary(t);
+  const { root } = library;
+  const backupDir = join(root, "backup");
+  await createLibraryBackup({ ...library, destinationDir: backupDir });
+  const original = join(backupDir, (await filesUnder(backupDir)).find((path) => path.split(sep).includes("original")));
+  const destinationDir = join(root, "restore");
+  for (const [path, type] of [[original, "file"], [dirname(original), "dir"]]) {
+    let target = join(root, "outside-directory");
+    if (type === "file") {
+      // Match the symlink's lstat size to the target file size so neither the
+      // size nor the hash check can stand in for the regular-file check.
+      const prefix = relative(dirname(path), root) + sep;
+      target = prefix + "x".repeat((await stat(path)).size - Buffer.byteLength(prefix));
+    }
+    const outside = resolve(dirname(path), target);
+    const originalInfo = await stat(path);
+    await rename(path, outside);
+    await symlink(target, path, type);
+    if (type === "file" && sep !== "\\") assert.equal((await lstat(path)).size, originalInfo.size);
+    assert.equal((await verifyLibraryBackup({ backupDir })).ok, false);
+    await assert.rejects(restoreLibraryBackup({ backupDir, destinationDir }), /Backup verification failed/);
+    await assertNoPartialDirectory(root, "restore");
+    await rm(path);
+    await rename(outside, path);
+  }
+});
+
+test("attachments referenced exclusively by each asset JSON field or recipe snapshot enter the backup", async (t) => {
+  const library = await makeLibrary(t);
+  const { root, libraryDir, attachment } = library;
+  const references = createReferenceAttachmentStore(libraryDir);
+  const attachments = [attachment];
+  for (const label of ["business fields", "source", "recipe"]) {
+    const { attachment } = await references.save({
+      projectId: "default", bytes: marked(label), extension: ".png", mimeType: "image/png",
+    });
+    attachments.push(attachment);
+  }
+  editDatabase(libraryDir, (database) => {
+    const columns = ["metadata_json", "business_fields_json", "source_json"];
+    for (const [index, column] of columns.entries()) {
+      database.prepare(`UPDATE assets SET ${column} = json_set(${column}, '$.references', json(?)) WHERE id = 'first'`)
+        .run(JSON.stringify([attachmentReference(attachments[index])]));
+    }
+    updateRecipeReferences(database, JSON.stringify([attachmentReference(attachments.at(-1))]));
+  });
+  const backupDir = join(root, "backup");
+  await createLibraryBackup({ ...library, destinationDir: backupDir });
+  const carried = await createReferenceAttachmentStore(backupDir).list("default");
+  assert.deepEqual(new Set(carried.map(({ id }) => id)), new Set(attachments.map(({ id }) => id)));
+});
+
+test("publication refuses a destination that appeared as an empty directory during backup", async (t) => {
+  const library = await makeLibrary(t);
+  const { root } = library;
+  const destinationDir = join(root, "backup");
+  const original = Database.prototype.backup;
+  let occupied;
+  t.mock.method(Database.prototype, "backup", async function (...args) {
+    const result = await original.apply(this, args);
+    await mkdir(destinationDir);
+    occupied = await stat(destinationDir);
+    return result;
+  });
+  await assert.rejects(createLibraryBackup({ ...library, destinationDir }), /Destination appeared/);
+  assert.equal((await stat(destinationDir)).ino, occupied.ino);
+  assert.deepEqual(await readdir(destinationDir), []);
+  assert.ok((await readdir(root)).every((name) => !name.startsWith("backup.partial-")));
+});
+
+for (const location of ["parent", "root"]) {
+  test(`restore refuses a replaced staging ${location} even if it is still a directory`, async (t) => {
+    const library = await makeLibrary(t);
+    const { root } = library;
+    const backupDir = join(root, "backup");
+    const destinationDir = join(root, "restore");
+    await createLibraryBackup({ ...library, destinationDir: backupDir });
+    let injected = false;
+    mockFs(t, "copyFile", async (copy, from, to, ...args) => {
+      await copy(from, to, ...args);
+      if (injected || !from.split(sep).includes("original")) return;
+      let path = dirname(to);
+      if (location === "root") while (!basename(path).startsWith("restore.partial-")) path = dirname(path);
+      const moved = join(root, "replaced");
+      await rename(path, moved);
+      await cp(moved, path, { recursive: true });
+      injected = true;
+    });
+    await assert.rejects(restoreLibraryBackup({ backupDir, destinationDir }), new RegExp(`staging ${location === "root" ? "directory" : "parent"} changed`));
+    assert.equal(injected, true);
+    await assertNoPartialDirectory(root, "restore");
+  });
+}
+
+for (const change of ["file removed", "index pruned", "file rewritten"]) {
+  test(`backup fails when an initially present attachment is ${change} after the database snapshot`, async (t) => {
+    const library = await makeLibrary(t);
+    const { root, libraryDir, attachment } = library;
+    setAssetReferences(libraryDir, [attachmentReference(attachment)]);
+    const original = Database.prototype.backup;
+    let changed = false;
+    t.mock.method(Database.prototype, "backup", async function (...args) {
+      const result = await original.apply(this, args);
+      const project = join(libraryDir, "reference-attachments", "default");
+      const attachmentPath = join(project, "files", attachment.file_name);
+      if (change === "file removed") await rm(attachmentPath);
+      if (change === "index pruned") await writeFile(join(project, "index.json"), "[]\n");
+      if (change === "file rewritten") {
+        const bytes = await readFile(attachmentPath);
+        bytes[bytes.length - 1] ^= 1;
+        await writeFile(attachmentPath, bytes);
+      }
+      changed = true;
+      return result;
+    });
+    await assert.rejects(createLibraryBackup({ ...library, destinationDir: join(root, "backup") }),
+      /reference attachment|ENOENT/i);
+    assert.equal(changed, true);
+    await assertNoPartialDirectory(root, "backup");
+  });
+}
+
+test("backup rejects a prune that finishes while the initial attachment state is read", async (t) => {
+  const library = await makeLibrary(t);
+  const { root, libraryDir, attachment } = library;
+  setAssetReferences(libraryDir, [attachmentReference(attachment)]);
+  const project = join(libraryDir, "reference-attachments", "default");
+  const path = join(project, "files", attachment.file_name);
+  let pruned = false;
+  mockFs(t, "lstat", async (inspect, candidate, ...args) => {
+    if (!pruned && candidate === path) {
+      await rm(path);
+      await writeFile(join(project, "index.json"), "[]\n");
+      pruned = true;
+    }
+    return inspect(candidate, ...args);
+  });
+  await assert.rejects(createLibraryBackup({ ...library, destinationDir: join(root, "backup") }), /index changed during backup/i);
+  assert.equal(pruned, true);
+  await assertNoPartialDirectory(root, "backup");
 });

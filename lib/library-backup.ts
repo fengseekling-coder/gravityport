@@ -16,6 +16,7 @@ import {
   rmdir,
   writeFile,
 } from "node:fs/promises";
+import { isDeepStrictEqual } from "node:util";
 import { dirname, isAbsolute, join, posix, resolve, sep, win32 } from "node:path";
 import { LIBRARY_DATABASE_FILE, SQLITE_MIGRATION_MARKER_FILE } from "./library-location.mjs";
 // @ts-ignore - gradual TypeScript migration: runtime implementation is still .mjs.
@@ -30,13 +31,24 @@ const SHA256 = /^[a-f0-9]{64}$/;
 const SQLITE_SHARED_MEMORY_FILE = `${LIBRARY_DATABASE_FILE}-shm`;
 const SQLITE_SIDECARS = ["-wal", "-shm", "-journal"].map((suffix) => LIBRARY_DATABASE_FILE + suffix);
 const SQLITE_FILES = new Set([LIBRARY_DATABASE_FILE, ...SQLITE_SIDECARS]);
+const ASSET_PATH_COLUMNS: readonly string[] = MANAGED_ASSET_PATH_COLUMNS;
 
 type BackupFile = { path: string; size: number; sha256: string };
-type BackupManifest = { format: string; createdAt: string; files: BackupFile[] };
-type BackupReport = { ok: boolean; backupDir: string; files: number; bytes: number; failures: Array<Record<string, unknown>>; library?: Record<string, unknown> };
+type ReferenceSource = { table: string; rowId: string; column: string };
+type AttachmentRequirement = { projectId: string; id: string; url: string; hash: string; sources: ReferenceSource[] };
+type BackupWarning =
+  | { reason: "malformed-references"; projectId: string; detail: string } & ReferenceSource
+  | { reason: "case-insensitive-path-conflict"; paths: string[] };
+type BackupDiagnostics = { warnings: BackupWarning[]; missingAtSource: AttachmentRequirement[] };
+type BackupManifest = { format: string; createdAt: string; files: BackupFile[]; missingAtSource?: AttachmentRequirement[] };
+type BackupReport = BackupDiagnostics & {
+  ok: boolean; backupDir: string; files: number; bytes: number;
+  failures: Array<Record<string, unknown>>; library?: Record<string, unknown>;
+};
+type BackupResult = BackupDiagnostics & { files: number; bytes: number; verification: Record<string, unknown> };
 type SnapshotAsset = Record<string, string | null> & { project_id: string; id: string; original_path: string; content_sha256: string };
-type AttachmentRequirement = { id: string; url: string; hash: string };
 type AttachmentEntry = Record<string, unknown> & { id: string; file_name: string; content_sha256: string };
+type AttachmentPlan = { projectId: string; selected: Map<AttachmentEntry, Stats> };
 type CopiedDirectories = Map<string, Stats>;
 
 export async function createLibraryBackup(options: {
@@ -44,7 +56,7 @@ export async function createLibraryBackup(options: {
   destinationDir: string;
   projectRoot?: string;
   managerDir?: string;
-}): Promise<{ backupDir: string; files: number; bytes: number; verification: Record<string, unknown> }> {
+}): Promise<BackupResult & { backupDir: string }> {
   const libraryDir = resolveRequired(options.libraryDir, "libraryDir");
   const destinationDir = resolveRequired(options.destinationDir, "destinationDir");
   await assertSeparateRoots(libraryDir, destinationDir);
@@ -52,39 +64,56 @@ export async function createLibraryBackup(options: {
   const sourceRoot = await realpath(libraryDir);
   const sourceDatabase = openSnapshot(sourceRoot);
   try {
+    await assertReferenceStoreQuiescent(sourceRoot);
+    // Keep the same SQLite read view for attachment enumeration and backup.
+    // Take the file baseline before copying any bytes.
+    sourceDatabase.exec("BEGIN");
     assertMigrationCompleted(sourceDatabase);
+    const rows = snapshotAssets(sourceDatabase);
+    const { requirements } = snapshotAttachmentRequirements(sourceDatabase, snapshotTables(sourceDatabase));
+    const { plans, missingAtSource } = await planSnapshotAttachments(sourceRoot, requirements);
+    await assertReferenceStoreQuiescent(sourceRoot);
+
     const staged = await stageLibrary(destinationDir, async (stagingDir) => {
+      const copiedDirectories = new Map([[stagingDir, await lstat(stagingDir)]]);
       await sourceDatabase.backup(join(stagingDir, LIBRARY_DATABASE_FILE));
-      const snapshot = readSnapshot(stagingDir);
+      sourceDatabase.exec("ROLLBACK");
 
       const paths = new Map<string, string>();
-      for (const row of snapshot.rows) {
-        for (const column of MANAGED_ASSET_PATH_COLUMNS as readonly string[]) {
+      for (const row of rows) {
+        for (const column of ASSET_PATH_COLUMNS) {
           const value = row[column];
           if (!value || paths.has(value)) continue;
           const relativePath = await managedLibraryRelativePath(libraryDir, value);
-          if (!relativePath) throw new Error(`Snapshot references a file outside the source library: ${row.project_id}/${row.id} ${column}`);
-          paths.set(value, manifestPath(relativePath));
+          if (relativePath) paths.set(value, manifestPath(relativePath));
+          else if (column === "original_path") throw new Error("Backup snapshot failed GravityPort library verification.");
         }
       }
-      const copiedDirectories = new Map([[stagingDir, await lstat(stagingDir)]]);
       const media = new Set(paths.values());
-      for (const path of media) await copyBackupFile(sourceRoot, stagingDir, path, copiedDirectories);
+      const attachmentPaths = plans.flatMap(({ projectId, selected }) => [
+        referenceIndexPath(projectId), ...[...selected.keys()].map(({ file_name }) => referenceFilePath(projectId, file_name)),
+      ]);
+      const backupPaths = [LIBRARY_DATABASE_FILE, SQLITE_MIGRATION_MARKER_FILE, ...media, ...attachmentPaths];
+      assertPortableBackupPaths(backupPaths);
+
+      for (const path of media) await copyBackupFile(sourceRoot, stagingDir, path, copiedDirectories, { librarySource: true });
       await assertReferenceStoreQuiescent(sourceRoot);
-      const references = await copySnapshotAttachments(sourceRoot, stagingDir, snapshot.references, copiedDirectories);
+      await copySnapshotAttachments(sourceRoot, stagingDir, plans, copiedDirectories);
       await assertReferenceStoreQuiescent(sourceRoot);
 
       rewriteSnapshotPaths(stagingDir, destinationDir, paths);
       await writeFile(join(stagingDir, SQLITE_MIGRATION_MARKER_FILE), "completed\n", { flag: "wx" });
-      const files = await describeBackupFiles(stagingDir, [
-        LIBRARY_DATABASE_FILE, SQLITE_MIGRATION_MARKER_FILE, ...media, ...references,
-      ]);
-      const verification = await auditSnapshot(stagingDir, files, destinationDir);
+      const files = await describeBackupFiles(stagingDir, backupPaths);
+      const verification = await auditSnapshot(stagingDir, files, missingAtSource, destinationDir);
+      if (verification.failures.some(({ column, reason }) => column === "original_path" || reason === "content-hash-mismatch")) {
+        throw new Error("Backup snapshot failed GravityPort library verification.");
+      }
       if (verification.failures.length) throw new Error(`Backup snapshot failed backup verification: ${JSON.stringify(verification.failures)}`);
 
       const manifest: BackupManifest = { format: BACKUP_FORMAT, createdAt: new Date().toISOString(), files: [...files.values()] };
+      if (missingAtSource.length) manifest.missingAtSource = missingAtSource;
       await writeFile(join(stagingDir, MANIFEST_NAME), `${JSON.stringify(manifest, null, 2)}\n`, { flag: "wx" });
-      return { files: manifest.files.length, bytes: totalBytes(manifest.files), verification: verification.library };
+      return { files: manifest.files.length, bytes: totalBytes(manifest.files), verification: verification.library, warnings: verification.warnings, missingAtSource };
     });
     return { backupDir: destinationDir, ...staged };
   } finally {
@@ -102,12 +131,14 @@ export async function verifyLibraryBackup(options: {
 }
 
 async function inspectLibraryBackup(backupDir: string) {
-  const report: BackupReport = { ok: false, backupDir, files: 0, bytes: 0, failures: [] };
+  const report: BackupReport = { ok: false, backupDir, files: 0, bytes: 0, failures: [], warnings: [], missingAtSource: [] };
   const files = new Map<string, BackupFile>();
+  let root: string;
   let manifest: BackupManifest;
   try {
-    await regularFileInfo(backupDir, MANIFEST_NAME);
-    manifest = JSON.parse(await readFile(join(backupDir, MANIFEST_NAME), "utf8"));
+    root = await realpath(backupDir);
+    await regularFileInfo(root, MANIFEST_NAME);
+    manifest = JSON.parse(await readFile(join(root, MANIFEST_NAME), "utf8"));
   } catch (error) {
     report.failures.push({ reason: "manifest-unreadable", detail: errorMessage(error) });
     return { report, files };
@@ -133,14 +164,19 @@ async function inspectLibraryBackup(backupDir: string) {
   report.bytes = totalBytes(files.values());
   if (report.failures.length) return { report, files };
 
-  report.failures = await verifyManifestFiles(backupDir, files);
+  for (const paths of caseInsensitiveConflicts(files.keys())) {
+    report.warnings.push({ reason: "case-insensitive-path-conflict", paths });
+  }
+  report.failures = await verifyManifestFiles(root, files);
   if (report.failures.length) return { report, files };
   try {
-    const audit = await auditSnapshot(backupDir, files);
+    const audit = await auditSnapshot(root, files, manifest.missingAtSource);
     report.library = audit.library;
+    report.missingAtSource = audit.missingAtSource;
+    report.warnings.push(...audit.warnings);
     report.failures = audit.failures;
     report.ok = !report.failures.length;
-    return { report, files, paths: audit.paths };
+    return { report, files, root, paths: audit.paths };
   } catch (error) {
     report.failures.push({ reason: "library-verification", detail: errorMessage(error) });
     return { report, files };
@@ -169,8 +205,19 @@ function openSnapshot(root: string) {
 function assertMigrationCompleted(database: Database): void {
   const state = database.prepare("SELECT value FROM library_meta WHERE key = 'migration_state'").get()?.value;
   if (state !== "completed") {
-    throw new Error(`Library migration is not complete (migration_state: ${String(state)}). Run \`gravityport migrate\` on the source library before backing it up.`);
+    throw new Error(`Source library migration is not complete (migration_state: ${String(state)}). Run \`gravityport migrate\` on this library before backing it up.`);
   }
+}
+
+function snapshotAssets(database: Database): SnapshotAsset[] {
+  return database.prepare(`
+    SELECT project_id, id, content_sha256, ${ASSET_PATH_COLUMNS.join(", ")}
+    FROM assets ORDER BY project_id, id
+  `).all();
+}
+
+function snapshotTables(database: Database): Set<string> {
+  return new Set(database.prepare("SELECT name FROM sqlite_schema WHERE type = 'table'").pluck().all());
 }
 
 function readSnapshot(root: string) {
@@ -180,14 +227,10 @@ function readSnapshot(root: string) {
     if (integrity !== "ok") throw new Error(`Snapshot failed SQLite integrity check: ${integrity}`);
     if (database.pragma("foreign_key_check").length) throw new Error("Snapshot failed SQLite foreign key check.");
     assertMigrationCompleted(database);
-    const rows: SnapshotAsset[] = database.prepare(`
-      SELECT project_id, id, content_sha256, ${MANAGED_ASSET_PATH_COLUMNS.join(", ")}
-      FROM assets ORDER BY project_id, id
-    `).all();
-    const tables = new Set<string>(database.prepare("SELECT name FROM sqlite_schema WHERE type = 'table'").pluck().all());
+    const tables = snapshotTables(database);
     return {
-      rows,
-      references: snapshotAttachmentRequirements(database, tables),
+      rows: snapshotAssets(database),
+      ...snapshotAttachmentRequirements(database, tables),
       migration: Object.fromEntries(database.prepare("SELECT key, value FROM library_meta").raw().all()),
       migrationIssues: tables.has("migration_issues")
         ? database.prepare("SELECT kind, path, detail FROM migration_issues ORDER BY created_at, path").all()
@@ -198,7 +241,7 @@ function readSnapshot(root: string) {
   }
 }
 
-async function auditSnapshot(root: string, files: Map<string, BackupFile>, expectedRecordedRoot?: string) {
+async function auditSnapshot(root: string, files: Map<string, BackupFile>, declaredMissing: unknown = [], expectedRecordedRoot?: string) {
   if (!files.has(LIBRARY_DATABASE_FILE)) throw new Error("Backup manifest does not contain the SQLite snapshot.");
   for (const path of SQLITE_SIDECARS) {
     const info = await regularFileInfo(root, path).catch((error: NodeJS.ErrnoException) => {
@@ -216,43 +259,49 @@ async function auditSnapshot(root: string, files: Map<string, BackupFile>, expec
   const failures: BackupReport["failures"] = [];
   let recordedRoot = expectedRecordedRoot;
   for (const row of snapshot.rows) {
-    for (const column of MANAGED_ASSET_PATH_COLUMNS as readonly string[]) {
-      const value = row[column];
-      if (!value && column !== "original_path") continue;
-      const located = locateRecordedPath(value, files, recordedRoot);
-      if (!located) {
-        failures.push({ projectId: row.project_id, assetId: row.id, reason: column === "original_path" ? "original-outside-backup" : "managed-file-missing", column });
-        continue;
-      }
-      recordedRoot = located.root;
-      paths.set(value!, located.path);
-      if (column === "original_path" && files.get(located.path)?.sha256 !== row.content_sha256) {
-        failures.push({ projectId: row.project_id, assetId: row.id, reason: "content-hash-mismatch" });
+    const located = locateRecordedPath(row.original_path, files, recordedRoot);
+    if (!located) {
+      failures.push({ projectId: row.project_id, assetId: row.id, reason: "original-outside-backup", column: "original_path" });
+      continue;
+    }
+    recordedRoot = located.root;
+    paths.set(row.original_path, located.path);
+    if (files.get(located.path)?.sha256 !== row.content_sha256) {
+      failures.push({ projectId: row.project_id, assetId: row.id, reason: "content-hash-mismatch" });
+    }
+  }
+  if (recordedRoot !== undefined) {
+    for (const row of snapshot.rows) {
+      for (const column of ASSET_PATH_COLUMNS.slice(1)) {
+        const value = row[column];
+        if (!value) continue;
+        const path = pathUnderRecordedRoot(value, recordedRoot);
+        if (path === null) continue; // Legacy derivatives can point outside the library.
+        if (files.has(path)) paths.set(value, path);
+        else failures.push({ projectId: row.project_id, assetId: row.id, reason: "managed-file-missing", column });
       }
     }
   }
-  await verifySnapshotAttachments(root, snapshot.references, files);
+  const missingAtSource = await verifySnapshotAttachments(root, snapshot.requirements, files, declaredMissing);
   const library = {
     ok: failures.length === 0, integrity: "ok", migrationState: "completed", assets: snapshot.rows.length, failures,
     migration: snapshot.migration, migrationIssues: snapshot.migrationIssues,
   };
-  return { paths, failures, library };
+  return { paths, failures, library, missingAtSource, warnings: snapshot.warnings };
 }
 
 // V1 snapshots spell paths under their original backup directory. Once one
 // original identifies that directory, every managed path must use it.
 function locateRecordedPath(value: string | null, files: Map<string, BackupFile>, recordedRoot?: string) {
   if (!value) return null;
+  if (recordedRoot !== undefined) {
+    const path = pathUnderRecordedRoot(value, recordedRoot);
+    return path !== null && files.has(path) ? { root: recordedRoot, path } : null;
+  }
+
   const style = posix.isAbsolute(value) ? posix : win32;
   if (!style.isAbsolute(value)) return null;
   const absolute = style.normalize(value);
-  if (recordedRoot !== undefined) {
-    const prefix = recordedRoot.endsWith(style.sep) ? recordedRoot : recordedRoot + style.sep;
-    if (!absolute.startsWith(prefix)) return null;
-    const path = absolute.slice(prefix.length).split(style.sep).join("/");
-    return files.has(path) ? { root: recordedRoot, path } : null;
-  }
-
   const driveRoot = style.parse(absolute).root;
   const segments = absolute.slice(driveRoot.length).split(style.sep);
   for (let index = 1; index < segments.length; index += 1) {
@@ -262,29 +311,42 @@ function locateRecordedPath(value: string | null, files: Map<string, BackupFile>
   return files.has(segments.join("/")) ? { root: driveRoot, path: segments.join("/") } : null;
 }
 
+function pathUnderRecordedRoot(value: string, recordedRoot: string): string | null {
+  const style = posix.isAbsolute(recordedRoot) ? posix : win32;
+  if (!style.isAbsolute(value)) return null;
+  const absolute = style.normalize(value);
+  const prefix = recordedRoot.endsWith(style.sep) ? recordedRoot : recordedRoot + style.sep;
+  if (absolute === recordedRoot) return "";
+  if (!absolute.startsWith(prefix)) return null;
+  return absolute.slice(prefix.length).split(style.sep).join("/");
+}
+
 export async function restoreLibraryBackup(options: {
   backupDir: string;
   destinationDir: string;
   projectRoot?: string;
   managerDir?: string;
-}): Promise<{ libraryDir: string; files: number; bytes: number; verification: Record<string, unknown> }> {
+}): Promise<BackupResult & { libraryDir: string }> {
   const backupDir = resolveRequired(options.backupDir, "backupDir");
   const destinationDir = resolveRequired(options.destinationDir, "destinationDir");
   await assertSeparateRoots(backupDir, destinationDir);
-  const { report, files, paths } = await inspectLibraryBackup(backupDir);
-  if (!report.ok || !paths) throw new Error(`Backup verification failed: ${JSON.stringify(report.failures)}`);
+  const { report, files, root, paths } = await inspectLibraryBackup(backupDir);
+  if (!report.ok || !root || !paths) throw new Error(`Backup verification failed: ${JSON.stringify(report.failures)}`);
 
   const verification = await stageLibrary(destinationDir, async (stagingDir) => {
     const copiedDirectories = new Map([[stagingDir, await lstat(stagingDir)]]);
-    for (const path of files.keys()) await copyBackupFile(backupDir, stagingDir, path, copiedDirectories);
+    for (const path of files.keys()) await copyBackupFile(root, stagingDir, path, copiedDirectories);
     await assertRestoredFileIntegrity(stagingDir, files, (path) => SQLITE_FILES.has(path));
     rewriteSnapshotPaths(stagingDir, destinationDir, paths);
     await assertRestoredFileIntegrity(stagingDir, files, (path) => !SQLITE_FILES.has(path));
-    const verified = await auditSnapshot(stagingDir, files, destinationDir);
-    if (verified.failures.length) throw new Error(`Restored library failed verification: ${JSON.stringify(verified.failures)}`);
+    const verified = await auditSnapshot(stagingDir, files, report.missingAtSource, destinationDir);
+    if (verified.failures.length) throw new Error("Restored library failed GravityPort verification.");
     return verified.library;
   });
-  return { libraryDir: destinationDir, files: report.files, bytes: report.bytes, verification };
+  return {
+    libraryDir: destinationDir, files: report.files, bytes: report.bytes, verification,
+    missingAtSource: report.missingAtSource, warnings: report.warnings,
+  };
 }
 
 async function assertRestoredFileIntegrity(root: string, files: Map<string, BackupFile>, include: (path: string) => boolean) {
@@ -299,7 +361,7 @@ function rewriteSnapshotPaths(root: string, finalRoot: string, paths: Map<string
     if (database.pragma("journal_mode = DELETE", { simple: true }) !== "delete") {
       throw new Error("Could not make the SQLite snapshot self-contained.");
     }
-    const columns = MANAGED_ASSET_PATH_COLUMNS as readonly string[];
+    const columns = ASSET_PATH_COLUMNS;
     const rows: SnapshotAsset[] = database.prepare(`SELECT project_id, id, ${columns.join(", ")} FROM assets`).all();
     const update = database.prepare(`UPDATE assets SET ${columns.map((column) => `${column} = @${column}`).join(", ")}
       WHERE project_id = @project_id AND id = @id`);
@@ -310,8 +372,7 @@ function rewriteSnapshotPaths(root: string, finalRoot: string, paths: Map<string
           const value = row[column];
           if (!value) continue;
           const path = paths.get(value);
-          if (!path) throw new Error(`Unverified snapshot path: ${row.project_id}/${row.id} ${column}`);
-          next[column] = join(finalRoot, path);
+          if (path) next[column] = join(finalRoot, path);
         }
         if (columns.some((column) => next[column] !== row[column])) update.run(next);
       }
@@ -323,26 +384,67 @@ function rewriteSnapshotPaths(root: string, finalRoot: string, paths: Map<string
 
 function snapshotAttachmentRequirements(database: Database, tables: Set<string>) {
   const queries = ["metadata_json", "business_fields_json", "source_json"]
-    .map((column) => `SELECT project_id, json_extract(${column}, '$.references') AS refs FROM assets`);
+    .map((column) => ({ table: "assets", column, id: "id" }));
   for (const table of ["generation_events", "recipe_snapshots"]) {
-    if (tables.has(table)) queries.push(`SELECT project_id, references_json AS refs FROM ${table}`);
+    if (tables.has(table)) queries.push({
+      table, column: "references_json", id: table === "recipe_snapshots" ? "asset_id || '/' || snapshot_id" : "id",
+    });
   }
-  const byProject = new Map<string, AttachmentRequirement[]>();
-  for (const row of database.prepare(queries.join(" UNION ")).iterate()) {
-    const refs: unknown = JSON.parse(row.refs ?? "null");
-    if (!Array.isArray(refs)) continue;
-    for (const ref of refs) {
-      const id = String(typeof ref === "string" ? ref : ref?.reference_id || ref?.asset_id || "");
-      const url = String(ref?.attachment_url || "");
-      // Ordinary asset and external references also use these fields. Only
-      // local attachment URLs and the attachment store's IDs need local bytes.
-      if (!REFERENCE_ID.test(id) && !/^\/library\/[^/]+\/references\//.test(url)) continue;
-      const required = byProject.get(row.project_id) ?? [];
-      required.push({ id, url, hash: String(ref?.sha256 || "") });
-      byProject.set(row.project_id, required);
+
+  const requirements = new Map<string, Map<string, AttachmentRequirement>>();
+  const warnings: BackupWarning[] = [];
+  for (const { table, column, id } of queries) {
+    const rows = database.prepare(`
+      SELECT project_id, ${id} AS rowId, ${column} AS json FROM ${table} ORDER BY project_id, rowId
+    `);
+    for (const { project_id: projectId, rowId, json } of rows.iterate()) {
+      const source = { table, rowId, column };
+      try {
+        const references = parseAttachmentReferences(json, table === "assets");
+        for (const reference of references) {
+          const byIdentity = requirements.get(projectId) ?? new Map<string, AttachmentRequirement>();
+          const key = JSON.stringify([reference.id, reference.url, reference.hash]);
+          const required: AttachmentRequirement = byIdentity.get(key) ?? { projectId, ...reference, sources: [] };
+          required.sources.push(source);
+          byIdentity.set(key, required);
+          requirements.set(projectId, byIdentity);
+        }
+      } catch (error) {
+        warnings.push({ reason: "malformed-references", projectId, ...source, detail: errorMessage(error) });
+      }
     }
   }
-  return byProject;
+  return { requirements, warnings };
+}
+
+function parseAttachmentReferences(json: string, embedded: boolean) {
+  let value;
+  try {
+    value = JSON.parse(json);
+  } catch {
+    throw new Error("Invalid JSON.");
+  }
+  if (embedded) {
+    if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Expected a JSON object.");
+    value = value.references;
+    if (value === undefined) return [];
+  }
+  if (!Array.isArray(value)) throw new Error("Expected an array of references.");
+  const references: Array<Pick<AttachmentRequirement, "id" | "url" | "hash">> = [];
+  for (const ref of value) {
+    const item = typeof ref === "string" ? { reference_id: ref } : ref;
+    if (!item || typeof item !== "object" || Array.isArray(item)
+      || [item.reference_id, item.asset_id, item.attachment_url, item.sha256].some((field) => field != null && typeof field !== "string")) {
+      throw new Error("Expected a reference ID or an object with string reference fields.");
+    }
+    const id = item.reference_id || item.asset_id || "";
+    const url = item.attachment_url || "";
+    // Ordinary asset references and external URLs do not require local bytes.
+    if (REFERENCE_ID.test(id) || /^\/library\/[^/]+\/references\//.test(url)) {
+      references.push({ id, url, hash: item.sha256 || "" });
+    }
+  }
+  return references;
 }
 
 function referenceIndexPath(projectId: string): string {
@@ -350,79 +452,163 @@ function referenceIndexPath(projectId: string): string {
 }
 
 function referenceFilePath(projectId: string, fileName: string): string {
-  return `${REFERENCES_ROOT}/${pathSegment(projectId)}/files/${pathSegment(fileName)}`;
+  if (typeof fileName !== "string" || !fileName || fileName.includes("/") || fileName.includes("\\")) {
+    throw new Error("Unsafe reference attachment filename.");
+  }
+  return `${REFERENCES_ROOT}/${pathSegment(projectId)}/files/${manifestPath(fileName)}`;
 }
 
-async function readReferenceIndex(root: string, projectId: string): Promise<AttachmentEntry[]> {
-  const path = referenceIndexPath(projectId);
+async function optionalSourceFileInfo(root: string, path: string): Promise<Stats | null> {
   try {
-    await regularFileInfo(root, path);
-    const items: unknown = JSON.parse(await readFile(join(root, path), "utf8"));
-    if (!Array.isArray(items)) throw new Error("expected an array");
-    return items;
+    return await regularFileInfo(root, path, true);
   } catch (error) {
-    throw new Error(`Reference attachment index is unreadable for ${projectId}: ${errorMessage(error)}`);
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
   }
 }
 
-function selectAttachments(projectId: string, items: AttachmentEntry[], requirements: AttachmentRequirement[]): Set<AttachmentEntry> {
+async function readReferenceIndex(root: string, projectId: string, allowMissing = false) {
+  const path = referenceIndexPath(projectId);
+  let info: Stats | null;
+  let items: unknown;
+  try {
+    info = allowMissing ? await optionalSourceFileInfo(root, path) : await regularFileInfo(root, path);
+    if (!info) return { items: [] as AttachmentEntry[], info };
+    items = JSON.parse(await readFile(join(root, path), "utf8"));
+  } catch (error) {
+    throw new Error(`Reference attachment index is unreadable for ${projectId}: ${errorMessage(error)}`);
+  }
+  if (!Array.isArray(items)) throw new Error(`Reference attachment index is invalid for ${projectId}.`);
+  return { items: items as AttachmentEntry[], info };
+}
+
+function indexAttachments(projectId: string, items: AttachmentEntry[]) {
   const byId = new Map<string, AttachmentEntry>();
   const byUrl = new Map<string, AttachmentEntry>();
   for (const item of items) {
-    if (!item || typeof item.id !== "string") throw new Error(`Invalid reference attachment index for ${projectId}.`);
+    referenceFilePath(projectId, item?.file_name);
+    if (typeof item.id !== "string") throw new Error(`Invalid reference attachment index for ${projectId}.`);
     const url = `/library/${encodeURIComponent(projectId)}/references/${encodeURIComponent(item.file_name)}`;
     if (byId.has(item.id) || byUrl.has(url)) throw new Error(`Duplicate reference attachment index entry for ${projectId}.`);
     byId.set(item.id, item);
     byUrl.set(url, item);
   }
-  const selected = new Set<AttachmentEntry>();
-  for (const { id, url, hash } of requirements) {
-    const item = id ? byId.get(id) : byUrl.get(url);
-    if (!item || (url && byUrl.get(url) !== item)) throw new Error(`Snapshot reference attachment is missing: ${projectId}/${id || url}`);
-    if (!SHA256.test(item.content_sha256) || (hash && item.content_sha256 !== hash)) {
-      throw new Error(`Snapshot reference attachment digest mismatch: ${projectId}/${item.id}`);
-    }
-    selected.add(item);
-  }
-  return selected;
+  return { byId, byUrl };
 }
 
-async function copySnapshotAttachments(source: string, destination: string, requirements: Map<string, AttachmentRequirement[]>, directories: CopiedDirectories) {
-  const copied: string[] = [];
+function findAttachment(index: ReturnType<typeof indexAttachments>, requirement: AttachmentRequirement) {
+  const { id, url, projectId } = requirement;
+  const item = id ? index.byId.get(id) : index.byUrl.get(url);
+  if (item && url && index.byUrl.get(url) !== item) {
+    throw new Error(`Snapshot reference attachment ID and URL disagree: ${projectId}/${id}`);
+  }
+  return item;
+}
+
+function assertReferenceDigest(item: AttachmentEntry, { hash, projectId }: AttachmentRequirement) {
+  if (!SHA256.test(item.content_sha256) || (hash && item.content_sha256 !== hash)) {
+    throw new Error(`Snapshot reference attachment digest mismatch: ${projectId}/${item.id}`);
+  }
+}
+
+async function planSnapshotAttachments(root: string, requirements: ReturnType<typeof snapshotAttachmentRequirements>["requirements"]) {
+  const plans: AttachmentPlan[] = [];
+  const missingAtSource: AttachmentRequirement[] = [];
   for (const [projectId, required] of requirements) {
-    const selected = selectAttachments(projectId, await readReferenceIndex(source, projectId), required);
-    for (const item of selected) {
-      const path = referenceFilePath(projectId, item.file_name);
-      await copyBackupFile(source, destination, path, directories);
-      copied.push(path);
+    const { items, info: initialIndex } = await readReferenceIndex(root, projectId, true);
+    const index = indexAttachments(projectId, items);
+    const selected = new Map<AttachmentEntry, Stats>();
+    const baseline = new Map<AttachmentEntry, Stats | null>();
+    for (const requirement of required.values()) {
+      const item = findAttachment(index, requirement);
+      if (!item) {
+        missingAtSource.push(requirement);
+        continue;
+      }
+      if (!baseline.has(item)) {
+        const path = referenceFilePath(projectId, item.file_name);
+        baseline.set(item, await optionalSourceFileInfo(root, path));
+      }
+      const info = baseline.get(item);
+      if (!info) {
+        missingAtSource.push(requirement);
+        continue;
+      }
+      assertReferenceDigest(item, requirement);
+      selected.set(item, info);
     }
-    const indexPath = referenceIndexPath(projectId);
-    const output = await prepareCopyDestination(destination, indexPath, directories);
-    await writeFile(output, `${JSON.stringify([...selected], null, 2)}\n`, { flag: "wx" });
-    copied.push(indexPath);
+    // A prune that finishes while we sample the files must not look like a
+    // dangling reference that already existed when the index was read.
+    const currentIndex = await optionalSourceFileInfo(root, referenceIndexPath(projectId));
+    if (initialIndex && currentIndex ? !sameFileState(initialIndex, currentIndex) : initialIndex !== currentIndex) {
+      throw new Error(`Reference attachment index changed during backup: ${projectId}`);
+    }
+    if (selected.size) plans.push({ projectId, selected });
   }
-  return copied;
+  return { plans, missingAtSource };
 }
 
-async function verifySnapshotAttachments(root: string, requirements: Map<string, AttachmentRequirement[]>, files: Map<string, BackupFile>) {
+async function copySnapshotAttachments(source: string, destination: string, plans: AttachmentPlan[], directories: CopiedDirectories) {
+  for (const { projectId, selected } of plans) {
+    for (const [item, baseline] of selected) {
+      const path = referenceFilePath(projectId, item.file_name);
+      try {
+        await copyBackupFile(source, destination, path, directories, { librarySource: true, baseline });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        throw new Error(`Reference attachment is missing: ${projectId}/${item.file_name}`, { cause: error });
+      }
+    }
+    const output = await prepareCopyDestination(destination, referenceIndexPath(projectId), directories);
+    await writeFile(output, `${JSON.stringify([...selected.keys()], null, 2)}\n`, { flag: "wx" });
+  }
+  // A selection is pinned to the initial index and file state even if a
+  // writer finishes and removes its lock before the next lock check.
+  for (const { projectId, selected } of plans) {
+    const { items } = await readReferenceIndex(source, projectId);
+    const { byId } = indexAttachments(projectId, items);
+    for (const [item, baseline] of selected) {
+      const current = byId.get(item.id);
+      const path = referenceFilePath(projectId, item.file_name);
+      if (current?.file_name !== item.file_name || current.content_sha256 !== item.content_sha256
+        || !sameFileState(await regularFileInfo(source, path, true), baseline)) {
+        throw new Error(`Reference attachment changed during backup: ${projectId}/${item.id}`);
+      }
+    }
+  }
+}
+
+async function verifySnapshotAttachments(
+  root: string, requirements: ReturnType<typeof snapshotAttachmentRequirements>["requirements"],
+  files: Map<string, BackupFile>, declaredMissing: unknown,
+) {
   const projects = new Set(requirements.keys());
   for (const path of files.keys()) {
     const match = /^reference-attachments\/([^/]+)\/index\.json$/.exec(path);
     if (match) projects.add(match[1]);
   }
+  const missing: AttachmentRequirement[] = [];
   for (const projectId of projects) {
-    if (!files.has(referenceIndexPath(projectId))) throw new Error(`Missing reference attachment index for ${projectId}.`);
-    const items = await readReferenceIndex(root, projectId);
-    selectAttachments(projectId, items, requirements.get(projectId) ?? []);
-    // V1 backups may also carry unreferenced attachments. Verify and restore
-    // those entries as written. Only new backups filter the index.
+    const { items } = files.has(referenceIndexPath(projectId)) ? await readReferenceIndex(root, projectId) : { items: [] };
+    const index = indexAttachments(projectId, items);
+    for (const requirement of requirements.get(projectId)?.values() ?? []) {
+      const item = findAttachment(index, requirement);
+      if (item) assertReferenceDigest(item, requirement);
+      else missing.push(requirement);
+    }
+    // Old backups can include unused attachments. Verify every indexed file.
     for (const item of items) {
       const entry = files.get(referenceFilePath(projectId, item.file_name));
-      if (!entry || (item.content_sha256 && entry.sha256 !== item.content_sha256)) {
-        throw new Error(`Reference attachment is missing or has a digest mismatch: ${projectId}/${item.file_name}`);
+      if (!entry) throw new Error(`Reference attachment is missing: ${projectId}/${item.file_name}`);
+      if (item.content_sha256 && entry.sha256 !== item.content_sha256) {
+        throw new Error(`Reference attachment hash mismatch: ${projectId}/${item.file_name}`);
       }
     }
   }
+  if (!isDeepStrictEqual(declaredMissing, missing)) {
+    throw new Error("Backup manifest missingAtSource does not match the missing snapshot reference attachments.");
+  }
+  return missing;
 }
 
 async function assertReferenceStoreQuiescent(root: string): Promise<void> {
@@ -432,7 +618,8 @@ async function assertReferenceStoreQuiescent(root: string): Promise<void> {
     throw error;
   });
   if (!info) return;
-  if (!info.isDirectory()) throw new Error("Reference attachment root is not a regular directory.");
+  if (info.isSymbolicLink()) throw new Error(`Refusing symlink in backup root: ${REFERENCES_ROOT}`);
+  if (!info.isDirectory()) throw new Error(`Unsupported backup entry: ${REFERENCES_ROOT}`);
   for (const project of await readdir(referencesRoot, { withFileTypes: true })) {
     if (!project.isDirectory()) continue;
     try {
@@ -444,13 +631,31 @@ async function assertReferenceStoreQuiescent(root: string): Promise<void> {
   }
 }
 
+function caseInsensitiveConflicts(paths: Iterable<string>): string[][] {
+  const spellings = new Map<string, Set<string>>();
+  for (const path of paths) {
+    // Check directory spellings as well: two differently cased directories
+    // can collide on restore even when they hold different files.
+    for (let prefix = path; prefix; ) {
+      const folded = prefix.toLowerCase();
+      const names = spellings.get(folded) ?? new Set<string>();
+      if (names.has(prefix)) break;
+      names.add(prefix);
+      spellings.set(folded, names);
+      prefix = prefix.slice(0, Math.max(0, prefix.lastIndexOf("/")));
+    }
+  }
+  return [...spellings.values()].filter((names) => names.size > 1).map((names) => [...names]);
+}
+
+function assertPortableBackupPaths(paths: string[]): void {
+  const nonPortable = paths.find((path) => path.includes("\\")) ?? caseInsensitiveConflicts(paths)[0]?.[1];
+  if (nonPortable !== undefined) throw new Error(`Non-portable backup path: ${nonPortable}`);
+}
+
 async function describeBackupFiles(root: string, paths: string[]): Promise<Map<string, BackupFile>> {
   const files = new Map<string, BackupFile>();
-  const portableNames = new Set<string>();
   for (const path of paths.sort()) {
-    const folded = path.toLowerCase();
-    if (path.includes("\\") || portableNames.has(folded)) throw new Error(`Non-portable backup path: ${path}`);
-    portableNames.add(folded);
     const info = await regularFileInfo(root, path);
     files.set(path, { path, size: info.size, sha256: await sha256File(join(root, path)) });
   }
@@ -474,17 +679,31 @@ function pathSegment(value: string): string {
   return manifestPath(value);
 }
 
-async function regularFileInfo(root: string, path: string): Promise<Stats> {
+async function regularFileInfo(root: string, path: string, librarySource = false): Promise<Stats> {
   let current = root;
+  let prefix = "";
   const segments = path.split("/");
   for (const part of segments.slice(0, -1)) {
-    if (!(await lstat(current)).isDirectory()) throw new Error(`Backup path has a non-directory or symlink parent: ${path}`);
+    const info = await lstat(current);
+    if (!info.isDirectory()) throw backupParentError(path, prefix, info, librarySource);
     current = join(current, part);
+    prefix = prefix ? `${prefix}/${part}` : part;
   }
-  if (!(await lstat(current)).isDirectory()) throw new Error(`Backup path has a non-directory or symlink parent: ${path}`);
+  const parent = await lstat(current);
+  if (!parent.isDirectory()) throw backupParentError(path, prefix, parent, librarySource);
   const info = await lstat(join(current, segments.at(-1)!));
-  if (!info.isFile()) throw new Error(`Backup path is not a regular file: ${path}`);
+  if (!info.isFile()) {
+    if (!librarySource) throw new Error("not a regular file");
+    if (info.isSymbolicLink()) throw new Error(`Refusing symlink in backup tree: ${path}`);
+    throw new Error(`Unsupported filesystem entry in backup tree: ${path}`);
+  }
   return info;
+}
+
+function backupParentError(path: string, prefix: string, info: Stats, librarySource: boolean): Error {
+  if (librarySource && prefix === "assets") return new Error("Refusing non-directory backup root: assets");
+  if (librarySource && info.isSymbolicLink()) return new Error(`Refusing symlink in backup tree: ${prefix}`);
+  return new Error(`Backup path has a non-directory or symlink parent: ${path}`);
 }
 
 async function prepareCopyDestination(root: string, path: string, directories: CopiedDirectories): Promise<string> {
@@ -503,15 +722,22 @@ async function prepareCopyDestination(root: string, path: string, directories: C
   return join(root, path);
 }
 
-async function copyBackupFile(source: string, destination: string, path: string, directories: CopiedDirectories): Promise<void> {
-  const before = await regularFileInfo(source, path);
+async function copyBackupFile(
+  source: string, destination: string, path: string, directories: CopiedDirectories,
+  { librarySource, baseline }: { librarySource?: boolean; baseline?: Stats } = {},
+): Promise<void> {
+  const before = await regularFileInfo(source, path, librarySource);
+  if (baseline && !sameFileState(before, baseline)) throw new Error(`Reference attachment changed during backup: ${path}`);
   const output = await prepareCopyDestination(destination, path, directories);
   await copyFile(join(source, path), output, constants.COPYFILE_EXCL);
-  const after = await regularFileInfo(source, path);
-  if (!sameFile(before, after) || before.size !== after.size || before.mtimeMs !== after.mtimeMs || before.ctimeMs !== after.ctimeMs
-    || (await regularFileInfo(destination, path)).size !== before.size) {
+  const after = await regularFileInfo(source, path, librarySource);
+  if (!sameFileState(before, after) || (await regularFileInfo(destination, path)).size !== before.size) {
     throw new Error(`Managed file changed while copying: ${path}`);
   }
+}
+
+function sameFileState(left: Stats, right: Stats): boolean {
+  return sameFile(left, right) && left.size === right.size && left.mtimeMs === right.mtimeMs && left.ctimeMs === right.ctimeMs;
 }
 
 function sameFile(left: Stats, right: Stats): boolean {
@@ -520,8 +746,8 @@ function sameFile(left: Stats, right: Stats): boolean {
 
 async function stageLibrary<T>(destination: string, prepare: (staging: string) => Promise<T>): Promise<T> {
   try {
-    if (!(await lstat(destination)).isDirectory()) throw new Error("Destination already exists and is not a normal directory.");
-    if ((await readdir(destination)).length) throw new Error("Destination directory must be empty.");
+    if (!(await lstat(destination)).isDirectory()) throw new Error("destination already exists and is not a normal directory");
+    if ((await readdir(destination)).length) throw new Error("destination directory must be empty");
     await rmdir(destination);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
