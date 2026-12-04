@@ -4,8 +4,11 @@
 //   1. Right-click A, then pick B (or press Esc, or switch view) before the
 //      late menu opens: the menu never acts on B. Either it is void, or it
 //      acts on A alone — B is never written.
+//      A menu that is still on its way never opens over a confirmation either.
 //   2. The move-to-trash confirmation names the file (one card) or the number
-//      of assets (several), and cancelling it touches nothing.
+//      of assets (several), and cancelling it touches nothing. It is bound to
+//      the card it was opened for: when the background moves that card away,
+//      confirming still moves it alone and no other card (the twin) is touched.
 //   3. Group -> 收藏 while the new list is held back, and again while the read
 //      fails with a 503: the old cards refuse click, multi-select, menu and
 //      shortcuts, show a loading or error state with 重试, and the server's
@@ -63,7 +66,7 @@ export async function run(ctx) {
     const list = async (query) => (await ctx.api(server.origin, "GET", `/api/assets?project=default&limit=250${query}`)).assets || [];
     const favorites = new Map();
     for (const id of [a, b, solo, other, c, d, e, f]) {
-      favorites.set(id, Boolean((await ctx.api(server.origin, "GET", `/api/assets/default/${encodeURIComponent(id)}`)).asset?.favorite));
+      favorites.set(id, Boolean((await ctx.api(server.origin, "GET", `/api/assets/default/${encodeURIComponent(id)}`).catch(() => null))?.asset?.favorite));
     }
     const favoriteOf = (id) => favorites.get(id) === true;
     // 1) the late menu never wrote the card it was not opened on (B); if it
@@ -73,9 +76,13 @@ export async function run(ctx) {
       if (favoriteOf(id)) throw new Error(`asset ${id} was favorited by a stray gesture`);
     }
     if (!favoriteOf(f)) throw new Error("the one real favorite lost its flag");
-    // 2) cancelled confirmations moved nothing to the trash.
+    // 2) cancelled confirmations moved nothing; the one confirmed dialog moved
+    //    the card it was opened for (A, trashed twice over: by the background
+    //    and by the confirmation) and never its twin B or any other card.
     const trashed = (await list("&trash=1")).map((asset) => asset.id);
-    if (trashed.length) throw new Error(`nothing may be in the trash, found ${JSON.stringify(trashed)}`);
+    if (JSON.stringify(trashed) !== JSON.stringify([a])) {
+      throw new Error(`only A may be in the trash, found ${JSON.stringify(trashed)} (A=${a}, twin B=${b})`);
+    }
     // 3) the target group never gained a member; the old cards kept their group.
     const targetMembers = (await list(`&group=${encodeURIComponent(TARGET_GROUP)}`)).map((asset) => asset.id);
     if (targetMembers.length) throw new Error(`the target group gained ${JSON.stringify(targetMembers)} through stale cards`);
@@ -135,15 +142,62 @@ function flowSource(config) {
     const clickCard = (card, modifiers) => card.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, ...(modifiers || {}) }));
     const rightClick = (card) => card.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 640, clientY: 400 }));
     const press = (key, init) => document.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...(init || {}) }));
-    // True as soon as the selector matches, false once the window ran out.
-    async function appears(selector, windowMs) {
-      const deadline = Date.now() + windowMs;
+    // Lets React commit between two steps of a gesture sequence.
+    const flush = async () => { await sleep(0); await sleep(0); };
+    // True as soon as the check holds, false when the bound ran out. A bound
+    // for an event that has to happen, not a pause.
+    async function until(check, boundMs) {
+      const deadline = Date.now() + boundMs;
       while (Date.now() < deadline) {
-        if (document.querySelector(selector)) return true;
-        await sleep(40);
+        if (check()) return true;
+        await sleep(50);
       }
-      return Boolean(document.querySelector(selector));
+      return Boolean(check());
     }
+    // Every write the page sends is counted, so "the write landed" is a condition.
+    const writes = (() => {
+      const original = window.fetch.bind(window);
+      let total = 0;
+      let inflight = 0;
+      window.fetch = async (input, init) => {
+        const method = String((init && init.method) || (input && input.method) || 'GET').toUpperCase();
+        if (method === 'GET') return original(input, init);
+        total += 1;
+        inflight += 1;
+        try { return await original(input, init); } finally { inflight -= 1; }
+      };
+      return { total: () => total, idle: () => inflight === 0 };
+    })();
+    // Keeps every matching request pending until release().
+    function holdRequest(matches) {
+      const original = window.fetch.bind(window);
+      let release = () => {};
+      const gate = new Promise((resolve) => { release = resolve; });
+      window.fetch = async (input, init) => {
+        const url = typeof input === 'string' ? input : String(input.url || '');
+        if (!matches(url)) return original(input, init);
+        await gate;
+        return original(input, init);
+      };
+      return { release, restore: () => { window.fetch = original; } };
+    }
+    // A card menu opens only after the app's own version-tree probe, which
+    // gives up on a held request after 400 ms. quietUntil(since) waits out
+    // that probe, measured from the right-click, so "no menu on screen" is
+    // asserted at a moment the menu would have been there. The control menu
+    // in part 0 measures the real latency on this machine.
+    let menuWindowMs = 1200;
+    const quietUntil = async (since) => {
+      const remaining = since + menuWindowMs - Date.now();
+      if (remaining > 0) await sleep(remaining); /* e2e-sleep: wait out the 400 ms version-tree probe, then assert that no menu opened */
+    };
+    const dialogEl = () => document.querySelector('[role="alertdialog"]');
+    const dialogText = () => (dialogEl()?.textContent || '').replace(/\\s+/g, ' ').trim();
+    const cancelDialog = async () => {
+      const button = dialogEl() && Array.from(dialogEl().querySelectorAll('button')).find((entry) => entry.textContent.trim() === '取消');
+      if (button) button.click();
+      await waitFor(() => !dialogEl(), 'the confirmation is cancelled');
+    };
     const menuButton = (label) => Array.from(document.querySelectorAll('.context-menu button'))
       .find((button) => Array.from(button.querySelectorAll(':scope > span')).some((span) => span.textContent.trim() === label)) || null;
     const submenuButton = (label) => Array.from(document.querySelectorAll('.context-submenu button'))
@@ -175,29 +229,51 @@ function flowSource(config) {
     // The sidebar group rows arrive with the navigation stats.
     await waitFor(() => groupRow(config.sourceGroup) && groupRow(config.targetGroup), 'both seeded groups in the sidebar');
 
-    // ── 1) The late menu on A must never write B ──
-    // The version-tree probe is what makes the menu late: hold A's history
-    // until the late menu has had its chance to open.
+    // ── 0) Control: a menu nobody interferes with does open ──
+    // The version-tree probe is what makes a menu late: holding A's history
+    // request leaves the probe to its own 400 ms limit. The control proves the
+    // late menu really shows up, and when, so the checks below that assert
+    // "no menu" are made at a moment the menu would have been on screen.
     const isHistoryOfA = (url) => url.includes('/api/assets/default/' + config.a + '/generation-history');
+    {
+      const gate = holdRequest(isHistoryOfA);
+      const since = Date.now();
+      rightClick(cardById(config.a));
+      await waitFor(() => document.querySelector('.context-menu'), 'the control menu opens after the probe');
+      notes.controlMenuLatencyMs = Date.now() - since;
+      menuWindowMs = Math.max(900, notes.controlMenuLatencyMs + 500);
+      checks.controlMenuOpensWhenNothingChanges = true;
+      gate.release();
+      gate.restore();
+      press('Escape');
+      await waitFor(() => !document.querySelector('.context-menu'), 'the control menu is closed');
+    }
+
+    // ── 1) The late menu on A must never write B ──
     const lateMenuOutcomes = [];
     for (let round = 1; round <= 3; round += 1) {
       await unfavorite([config.a, config.b]);
-      let releaseHistory = () => {};
-      const historyGate = new Promise((resolve) => { releaseHistory = resolve; });
-      const history = hook(isHistoryOfA, async () => { await historyGate; return null; });
+      const gate = holdRequest(isHistoryOfA);
+      const since = Date.now();
       rightClick(cardById(config.a));
       clickCard(cardById(config.b));
-      const shown = await appears('.context-menu', 1600);
-      releaseHistory();
-      history.restore();
+      await quietUntil(since);
+      const shown = Boolean(document.querySelector('.context-menu'));
+      gate.release();
+      gate.restore();
       let clicked = false;
+      let wrote = false;
       if (shown) {
         const item = menuButton('收藏') || menuButton('取消收藏');
-        if (item) { item.click(); clicked = true; }
+        if (item) {
+          const before = writes.total();
+          item.click();
+          clicked = true;
+          wrote = await until(() => writes.total() > before && writes.idle(), 3000);
+        }
       }
-      await sleep(250);
       const bFavorite = await favoriteOf(config.b);
-      lateMenuOutcomes.push({ round, shown, clicked, bFavorite });
+      lateMenuOutcomes.push({ round, shown, clicked, wrote, bFavorite });
       if (bFavorite) await unfavorite([config.b]);
       press('Escape');
       await waitFor(() => !document.querySelector('.context-menu'), 'menu cleared after round ' + round);
@@ -208,23 +284,63 @@ function flowSource(config) {
     // Esc before the late menu is up: it must not open afterwards.
     await unfavorite([config.a, config.b]);
     clickCard(cardById(config.a));
-    rightClick(cardById(config.a));
-    press('Escape');
-    notes.menuAfterEscape = await appears('.context-menu', 1200);
-    checks.escapeVoidsPendingMenu = notes.menuAfterEscape === false;
-    if (notes.menuAfterEscape) press('Escape');
+    {
+      const gate = holdRequest(isHistoryOfA);
+      const since = Date.now();
+      rightClick(cardById(config.a));
+      press('Escape');
+      await quietUntil(since);
+      notes.menuAfterEscape = Boolean(document.querySelector('.context-menu'));
+      gate.release();
+      gate.restore();
+      checks.escapeVoidsPendingMenu = notes.menuAfterEscape === false;
+      if (notes.menuAfterEscape) press('Escape');
+    }
 
     // A view switch before the late menu is up: it must not open over the new view.
     await openView(() => navButton('所有素材'), '所有素材');
     clickCard(cardById(config.a));
-    rightClick(cardById(config.a));
-    groupRow(config.targetGroup).click();
-    notes.menuAfterViewSwitch = await appears('.context-menu', 1200);
-    checks.viewSwitchVoidsPendingMenu = notes.menuAfterViewSwitch === false;
-    if (notes.menuAfterViewSwitch) press('Escape');
+    {
+      const gate = holdRequest(isHistoryOfA);
+      const since = Date.now();
+      rightClick(cardById(config.a));
+      groupRow(config.targetGroup).click();
+      await quietUntil(since);
+      notes.menuAfterViewSwitch = Boolean(document.querySelector('.context-menu'));
+      gate.release();
+      gate.restore();
+      checks.viewSwitchVoidsPendingMenu = notes.menuAfterViewSwitch === false;
+      if (notes.menuAfterViewSwitch) press('Escape');
+    }
     await openView(() => navButton('所有素材'), '所有素材 again');
     await waitFor(() => cardById(config.a) && cardById(config.b), 'twins back in 所有素材');
     checks.noFavoriteLeftBehindByMenuRounds = !(await favoriteOf(config.a)) && !(await favoriteOf(config.b));
+
+    // A menu still on its way never opens over a confirmation dialog: Backspace
+    // opens the dialog for A while A's menu is pending, and the menu is withdrawn.
+    {
+      // Another card is the inspected one, so A's version history is not cached
+      // and A's menu really has to wait for the probe.
+      clickCard(cardById(config.other));
+      await flush();
+      const gate = holdRequest(isHistoryOfA);
+      const since = Date.now();
+      rightClick(cardById(config.a));
+      await flush();
+      press('Backspace');
+      await flush();
+      notes.dialogBesideThePendingMenu = Boolean(dialogEl());
+      await quietUntil(since);
+      notes.menuOverTheDialog = Boolean(document.querySelector('.context-menu'));
+      gate.release();
+      gate.restore();
+      checks.confirmationOpenedWhileMenuPending = notes.dialogBesideThePendingMenu === true;
+      checks.noMenuOpensOverTheConfirmation = notes.menuOverTheDialog === false;
+      if (notes.menuOverTheDialog) press('Escape');
+      await cancelDialog().catch(() => null);
+      if (document.querySelector('.context-menu')) press('Escape');
+      await waitFor(() => !dialogEl() && !document.querySelector('.context-menu'), 'dialog and menu cleared');
+    }
 
     // ── 2) The trash confirmation names its object ──
     // One card: right-click it, ask for the trash, read the dialog, cancel.
@@ -254,6 +370,24 @@ function flowSource(config) {
     Array.from(several.querySelectorAll('button')).find((button) => button.textContent.trim() === '取消').click();
     await waitFor(() => !document.querySelector('[role="alertdialog"]'), 'two-card confirmation cancelled');
 
+    // ── 2b) The confirmation is bound to the card it was opened for ──
+    // The background moves A to the trash while A's dialog is open; the grid
+    // follows through the live sync and the selection moves on. Confirming
+    // still moves A and only A, never its twin B (checked on the server).
+    const aName = nameOf(config.a);
+    clickCard(cardById(config.a));
+    await waitFor(() => selectedIds().length === 1 && selectedIds()[0] === config.a, 'A selected for the trash');
+    press('Backspace');
+    await waitFor(() => dialogEl(), 'the trash confirmation for A');
+    notes.boundBefore = dialogText();
+    await api('/api/assets/batch', 'POST', { action: 'trash', projectId: 'default', assetIds: [config.a] });
+    await waitFor(() => !cardById(config.a), 'A leaves the grid through the live sync');
+    notes.boundAfter = dialogText();
+    checks.confirmationKeepsItsSubject = Boolean(aName) && notes.boundBefore.includes(aName) && notes.boundAfter === notes.boundBefore;
+    Array.from(dialogEl().querySelectorAll('button')).find((button) => button.textContent.trim() === '移到回收站').click();
+    await waitFor(() => !dialogEl(), 'the bound confirmation is confirmed');
+    checks.twinBStillOnScreen = Boolean(cardById(config.b));
+
     // ── 3) Group -> 收藏: the old cards must not take gestures ──
     // The attempt walks the whole chain a user would: click, ctrl-click,
     // right-click, ⌘A and Delete, then — only if the menu offered it — the
@@ -265,10 +399,12 @@ function flowSource(config) {
       seen.hitTestable = Boolean(first && second && (hitsCard(first) || hitsCard(second)));
       clickCard(first);
       clickCard(second, { ctrlKey: true });
-      await sleep(150);
+      await flush();
       seen.ringsAfterClicks = selectedIds().filter((id) => id === config.c || id === config.d);
+      const since = Date.now();
       rightClick(second);
-      seen.menuOpened = await appears('.context-menu', 700);
+      await quietUntil(since);
+      seen.menuOpened = Boolean(document.querySelector('.context-menu'));
       if (seen.menuOpened) {
         const parent = menuButton('移到分组');
         if (parent) {
@@ -281,16 +417,12 @@ function flowSource(config) {
       }
       press('a', { metaKey: true });
       press('a', { ctrlKey: true });
-      await sleep(150);
+      await flush();
       seen.ringsAfterSelectAll = selectedIds().filter((id) => id === config.c || id === config.d || id === config.e);
       press('Delete');
-      await sleep(150);
-      seen.deleteDialog = Boolean(document.querySelector('[role="alertdialog"]'));
-      if (seen.deleteDialog) {
-        const cancel = Array.from(document.querySelectorAll('[role="alertdialog"] button')).find((button) => button.textContent.trim() === '取消');
-        if (cancel) cancel.click();
-      }
-      await sleep(250);
+      await flush();
+      seen.deleteDialog = Boolean(dialogEl());
+      if (seen.deleteDialog) await cancelDialog();
       return seen;
     }
     const staleVerdict = (seen) => seen.ringsAfterClicks.length === 0 && seen.menuOpened === false

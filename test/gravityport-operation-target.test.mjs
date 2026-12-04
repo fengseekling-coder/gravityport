@@ -152,3 +152,32 @@ describe("deleteSubject", () => {
     assert.deepEqual(mod.deleteSubject(["unloaded"], cards), { kind: "count", count: 1 });
   });
 });
+
+describe("expandDeleteTargets", () => {
+  const members = new Map([
+    ["stack-1", ["S1", "S2", "S3"]],
+    ["stack-2", ["T1", "T2"]],
+  ]);
+
+  it("keeps plain cards as they are", () => {
+    assert.deepEqual(mod.expandDeleteTargets(["A", "B"], [], members), ["A", "B"]);
+  });
+
+  it("replaces a stack card by every member the server lists", () => {
+    assert.deepEqual(mod.expandDeleteTargets([], ["stack-1"], members), ["S1", "S2", "S3"]);
+  });
+
+  it("counts plain cards and members together, so the dialog number is the moved number", () => {
+    const ids = mod.expandDeleteTargets(["A", "B"], ["stack-1", "stack-2"], members);
+    assert.equal(ids.length, 7);
+    assert.deepEqual(ids, ["A", "B", "S1", "S2", "S3", "T1", "T2"]);
+  });
+
+  it("collapses duplicates, e.g. a cover card that is also a member", () => {
+    assert.deepEqual(mod.expandDeleteTargets(["S1", "A"], ["stack-1"], members), ["S1", "A", "S2", "S3"]);
+  });
+
+  it("a stack the server lists nothing for adds nothing", () => {
+    assert.deepEqual(mod.expandDeleteTargets(["A"], ["gone"], members), ["A"]);
+  });
+});

@@ -24,7 +24,7 @@ import { importVisibleInActiveView, pasteImportDecision, renameSynthesizedPasteF
 import { trashRemainingDays } from "./trash-ui"
 import { desktopAPI, type UpdateReadyState } from "./desktop"
 import { focusSelection, logicalSelection, pruneSelection, replaceSelection, toggleModifierSelection } from "./selection"
-import { captureMenuTarget, deleteSubject, galleryViewKey, galleryViewState, menuTargetStillValid, type MenuTarget } from "./operation-target"
+import { captureMenuTarget, deleteSubject, expandDeleteTargets, galleryViewKey, galleryViewState, menuTargetStillValid, type DeleteSubject, type MenuTarget } from "./operation-target"
 import { boxFromPoints, boxesIntersect, marqueeAutoScrollDelta, marqueeAutoScrollStep, marqueeSelection, masonryCardBoxes, MARQUEE_AUTO_SCROLL_TICK_MS, MARQUEE_DRAG_THRESHOLD_PX, type Box } from "./marquee"
 import { resolvePromptSaveTarget, type PromptEditTarget } from "./prompt-edit"
 import { isEditableTarget } from "./keyboard"
@@ -439,6 +439,8 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   // The ids the move-to-trash confirmation was opened for. The dialog names
   // them and confirming moves exactly them, whatever is selected by then.
   const [deleteTargetIds, setDeleteTargetIds] = useState<string[]>([])
+  // What the open confirmation names, fixed together with its target.
+  const [deleteSubjectNow, setDeleteSubjectNow] = useState<DeleteSubject | null>(null)
   const [query, setQuery] = useState("")
   const [debouncedQuery, setDebouncedQuery] = useState("")
   const [columns, setColumns] = useState(() => resolveInitialColumns(readStoredColumns(columnsStorage()), window.innerWidth))
@@ -2157,6 +2159,28 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     if (!frozen) return
     if (!menuTargetStillValid(frozen.target, { viewKey: viewKeyRef.current, selectionRevision: selectionRevisionRef.current })) setMenu(null)
   }, [menu, requestedViewKey, selectedIds, selected])
+  // A confirmation names cards of the view it was opened in. When another
+  // view lands (search text, filter, group, project) it is void: it closes and
+  // is never re-pointed, so confirming can no longer move a card that has left
+  // the result on screen.
+  const confirmedViewKeyRef = useRef(requestedViewKey)
+  const deleteRequestRef = useRef(0)
+  useEffect(() => {
+    if (confirmedViewKeyRef.current === requestedViewKey) return
+    confirmedViewKeyRef.current = requestedViewKey
+    deleteRequestRef.current += 1
+    setDeleting(false)
+    setPermanentDeleteIds(null)
+  }, [requestedViewKey])
+  // Whichever confirmation is open, a card menu that was still on its way is
+  // withdrawn: it must not open on top of the dialog.
+  const confirmOpen = deleting || permanentDeleteIds !== null || emptyTrashConfirm || stackDissolveConfirm !== null
+    || stackTrashConfirm !== null || groupDeleteConfirm !== null || learningLibraryDeleteConfirm !== null
+  useEffect(() => {
+    if (!confirmOpen) return
+    menuRequestRef.current += 1
+    setMenu(null)
+  }, [confirmOpen])
   // ── Review 2-6: applying an incremental sync commit ──
   const refreshNavigationStatsRef = useRef<() => void>(() => {})
   const groupLivenessRef = useRef<((nav: MosaNavigation) => void) | null>(null)
@@ -3287,7 +3311,11 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         e.preventDefault()
         anchorIndexRef.current = assets.findIndex(a => a.id === next)
         applySelection([], next)
-        cards.find(card => card.id === next)?.element.scrollIntoView({ block: "nearest" })
+        // The ring and the keyboard focus move together: Space or Enter right
+        // after an arrow press acts on the card the ring shows.
+        const target = cards.find(card => card.id === next)?.element
+        target?.focus({ preventScroll: true })
+        target?.scrollIntoView({ block: "nearest" })
         return
       }
       if (plainKey && galleryIdle && e.key === "Enter") {
@@ -3870,11 +3898,12 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       scheduleSync()
     } catch (error) { notify(errorMessage(error, language)) }
   }
-  const remove = async (targetIds: string[]) => {
+  const remove = async (targetIds: string[], resolved = false) => {
     // The ids were fixed when the delete was requested (the menu's batch, the
     // selection a key press found, or the ones the dialog names). The
     // selection is bound to its view, so it is a legitimate batch target even
-    // when it spans pages that are not loaded into the grid.
+    // when it spans pages that are not loaded into the grid. `resolved` ids
+    // already hold every stack member: the dialog counted exactly these.
     const selection = targetIds
     if (!selection.length) return
     // The undo restores against the project the deletion ran in, even if the
@@ -3883,9 +3912,12 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     try {
       // A stack card in the selection stands for the whole stack: trash every
       // member (as the single-stack menu does), so undo restores all of them.
-      const { plainIds, stackIds } = splitSelectionStacks(selection)
-      const memberIds = (await Promise.all(stackIds.map(id => listStackMemberIds(originProject, id)))).flat()
-      const ids = [...new Set([...plainIds, ...memberIds])]
+      let ids = [...new Set(selection)]
+      if (!resolved) {
+        const { plainIds, stackIds } = splitSelectionStacks(selection)
+        const memberIds = (await Promise.all(stackIds.map(id => listStackMemberIds(originProject, id)))).flat()
+        ids = [...new Set([...plainIds, ...memberIds])]
+      }
       const outcome = await moveAssetsToTrash(originProject, ids)
       setDeleting(false)
       setPreview(false)
@@ -3928,13 +3960,41 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   }
   // 不再提醒 only skips plain moves: a selection holding a stack card takes
   // every member with it, so it always confirms.
+  // The confirmation counts what will really move. A stack card stands for
+  // every member the server lists for it — also when the card sits on a page
+  // that is not loaded — so a selection with stacks is resolved first and the
+  // dialog opens only with the exact number. Its target (ids and wording) is
+  // fixed here: later changes to the selection or the list do not move it.
+  const openDeleteConfirm = (ids: string[]) => {
+    const names = new Map(assets.map(card => [card.id, { name: card.name }]))
+    setDeleteTargetIds(ids)
+    setDeleteSubjectNow(deleteSubject(ids, names))
+    setDeleting(true)
+  }
   const requestDelete = (targetIds?: string[]) => {
     setMenu(null)
+    // A card menu that is still on its way must not open over the dialog.
+    menuRequestRef.current += 1
+    const request = ++deleteRequestRef.current
     if (!cardsLiveNow()) return
     const ids = targetIds?.length ? [...targetIds] : [...logicalSelection(selectionRef.current.selectedIds, selectionRef.current.selected)]
     if (!ids.length) return
-    if (skipConfirm && !splitSelectionStacks(ids).stackIds.length) void remove(ids)
-    else { setDeleteTargetIds(ids); setDeleting(true) }
+    const { plainIds, stackIds } = splitSelectionStacks(ids)
+    if (!stackIds.length) {
+      if (skipConfirm) void remove(ids)
+      else openDeleteConfirm(ids)
+      return
+    }
+    const moment = currentMenuMoment()
+    void (async () => {
+      try {
+        const members = new Map<string, string[]>()
+        await Promise.all(stackIds.map(async id => { members.set(id, await listStackMemberIds(project, id)) }))
+        // A newer request, another view or another selection voids this one.
+        if (request !== deleteRequestRef.current || !menuTargetStillValid(moment, currentMenuMoment())) return
+        openDeleteConfirm(expandDeleteTargets(plainIds, stackIds, members))
+      } catch (error) { notify(errorMessage(error, language)) }
+    })()
   }
   // Restore the selection (or just the focused asset when nothing else is
   // selected) back into the library; confirmed rows leave the trash view.
@@ -5748,8 +5808,8 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         setDeleting={setDeleting}
         skipConfirm={skipConfirm}
         setSkipConfirm={setSkipConfirm}
-        remove={() => remove(deleteTargetIds)}
-        deleteSubject={deleting ? deleteSubject(deleteTargetIds, new Map(assets.map(card => [card.id, { name: card.name, stackCount: card.stack?.count }]))) : null}
+        remove={() => remove(deleteTargetIds, true)}
+        deleteSubject={deleting ? deleteSubjectNow : null}
         permanentDeleteSubject={permanentDeleteIds ? deleteSubject(permanentDeleteIds, new Map(assets.map(card => [card.id, { name: card.name, stackCount: card.stack?.count }]))) : null}
         permanentDeleteIds={permanentDeleteIds}
         setPermanentDeleteIds={setPermanentDeleteIds}

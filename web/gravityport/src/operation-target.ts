@@ -104,3 +104,19 @@ export function deleteSubject(
   for (const id of ids) count += cards.get(id)?.stackCount || 1
   return { kind: "count", count }
 }
+
+/** The assets a move-to-trash really moves: plain cards as they are, each
+ * stack card replaced by every member the server lists for it, duplicates
+ * collapsed. The confirmation counts exactly these, and the move sends exactly
+ * these, so the number on screen is the number that leaves the library. */
+export function expandDeleteTargets(
+  plainIds: readonly string[],
+  stackIds: readonly string[],
+  membersOfStack: ReadonlyMap<string, readonly string[]>,
+): string[] {
+  const ids = new Set<string>(plainIds)
+  for (const stackId of stackIds) {
+    for (const member of membersOfStack.get(stackId) ?? []) ids.add(member)
+  }
+  return [...ids]
+}
