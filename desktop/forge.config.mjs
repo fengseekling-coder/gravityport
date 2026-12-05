@@ -310,7 +310,9 @@ export async function preparePackagedRuntime(buildPath, target = resolveDesktopP
  * while the old hand-kept list stayed at better-sqlite3 + sharp; the packaged
  * smoke still passed because out/ sits inside the repository and Node's module
  * lookup climbed into the repository's node_modules — an installed app would
- * have failed to start.
+ * have failed to start. The closure is generated, never hand-listed; to prove a
+ * packaged build really loads, run it from a copy outside the repository, where
+ * no outer node_modules can fill in a missing package.
  */
 export function runtimeDependencyClosure({ projectRoot = DESKTOP_PROJECT_ROOT } = {}) {
   const readManifest = (dir) => JSON.parse(readFileSync(join(dir, "package.json"), "utf8"));
