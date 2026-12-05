@@ -10,6 +10,10 @@
 //   canvas size the card picture copied for the first frame is never bigger than
 //               what the stage shows (device pixels), whatever the card loaded
 //   slow video  the previous frame stays until the video's first frame is up
+//   decode gap  a wider picture whose decode() comes back late never shows beside
+//               the narrower previous frame: no frame has both visible
+//   thin to slow after a sliver was on screen, a slow next picture still gets the
+//               placeholder block (nothing is held, nothing is left bare)
 //   bad file    a generic failure message is up the moment the file fails, the
 //               specific reason replaces the wording later without moving it
 import { copyFile, readFile } from "node:fs/promises";
@@ -27,7 +31,7 @@ const SPECS = [
   { key: "S2", kind: "image", color: [90, 90, 220], width: 8, height: 4000 },
   { key: "L", kind: "image", color: [220, 220, 90], width: 6000, height: 4000 },
   { key: "VID", kind: "video" },
-  { key: "B2", kind: "image", color: [90, 220, 220], width: 2400, height: 1600 },
+  { key: "B2", kind: "image", color: [90, 220, 220], width: 600, height: 1600 },
   { key: "M", kind: "image", color: [220, 90, 220], width: 2400, height: 1600 },
 ];
 const KEY_RIGHT = { key: "ArrowRight", code: "ArrowRight", windowsVirtualKeyCode: 39 };
@@ -199,13 +203,15 @@ async function drive({ cdp, origin }, assets, bigPng, ctx) {
   // ---- canvas size: the card holds a picture far bigger than the stage shows (the original's size class) ----
   {
     const scene = "canvas-size";
-    await setRules([...[byKey.L.thumbPath, ...byKey.L.mediumPaths].map((includes) => ({ includes, body: bigPng })), { includes: byKey.L.previewPath, delay: 3000 }]);
+    // The card takes whichever candidate fits its width (a narrower window picks the preview): every one of them is the big picture here.
+    await setRules([...[byKey.L.thumbPath, ...byKey.L.mediumPaths].map((includes) => ({ includes, body: bigPng })), { includes: byKey.L.previewPath, body: bigPng, delay: 3000 }]);
     await loadGrid(scene);
     await cdp.send("Network.clearBrowserCache");
     // The grid has its big pictures; now the viewer's own requests are slow, so the card picture stays up while it is sampled.
     await setRules([...[byKey.L.thumbPath, ...byKey.L.mediumPaths].map((includes) => ({ includes, body: bigPng, delay: 3000 })), { includes: byKey.L.previewPath, delay: 3000 }]);
+    // The size the page sees for the card's picture (a picture chosen from size candidates reports its size scaled
+    // by the candidate's declared width; this is also the size the viewer copies from).
     const natural = await cdp.evaluate(`Array.from(document.querySelector('.asset-card[data-asset-id="${byKey.L.id}"]').querySelectorAll('img')).map((img) => img.naturalWidth)`);
-    if (!natural.some((width) => width >= 1800)) fail(scene, `the card of L carries no picture far bigger than the stage shows (${JSON.stringify(natural)})`);
     await cdp.evaluate(`(() => { window.__cs = { samples: [], timer: setInterval(() => { const canvases = Array.from(document.querySelectorAll('.image-viewer canvas.viewer-card')).map((c) => { const r = c.getBoundingClientRect(); return { w: c.width, h: c.height, rw: r.width, rh: r.height }; }); const img = document.querySelector('.image-viewer img.viewer-image'); window.__cs.samples.push({ canvases, imageShown: Boolean(img) && getComputedStyle(img).visibility !== 'hidden', dpr: window.devicePixelRatio }); }, 25) }; return true; })()`);
     await openViewer(byKey.L, scene);
     await sleep(1200); /* e2e-sleep: the slow preview keeps the card picture on screen while it is sampled */
@@ -216,6 +222,11 @@ async function drive({ cdp, origin }, assets, bigPng, ctx) {
     const oversize = after.samples.flatMap((sample) => sample.canvases.filter((canvas) => canvas.rw > 0 && (canvas.w > Math.ceil(canvas.rw * sample.dpr) + 2 || canvas.h > Math.ceil(canvas.rh * sample.dpr) + 2)));
     report.canvasSize = { samples: after.samples.length, shown: shownSamples.length, oversize: oversize.length, first: oversize[0] || null, leftAfterSettle: after.left };
     if (shownSamples.length < 3) fail(scene, `only ${shownSamples.length} samples with the copied card picture on screen`);
+    // The scene only says something when the card's picture is well above what the stage shows, so the limit has to bind.
+    const shownDevicePixels = Math.max(0, ...shownSamples.flatMap((sample) => sample.canvases.map((canvas) => canvas.rw * sample.dpr)));
+    report.canvasSize.cardPicture = Math.max(0, ...natural);
+    report.canvasSize.shownDevicePixels = Math.round(shownDevicePixels);
+    if (!(Math.max(0, ...natural) >= shownDevicePixels * 1.3)) fail(scene, `the card of L carries no picture well above what the stage shows (card picture ${JSON.stringify(natural)}, stage shows ${Math.round(shownDevicePixels)} device pixels)`);
     if (oversize.length) fail(scene, `${oversize.length} sample(s) hold a card canvas bigger than its display size x device pixel ratio (first: ${JSON.stringify(oversize[0])})`);
     if (after.left) fail(scene, `${after.left} card canvas(es) remain after the real picture took over`);
     await closeViewer(scene);
@@ -241,6 +252,81 @@ async function drive({ cdp, origin }, assets, bigPng, ctx) {
     if (waiting.length < 15) fail(scene, `only ${waiting.length} samples between the flip and the first video frame`);
     if (bare.length) fail(scene, `${bare.length}/${waiting.length} sample(s) before the video's first frame show no previous frame`);
     await wait(`!${heldVisible}`, `${scene}: the held frame goes once the video is framed`, 5000);
+    await closeViewer(scene);
+  }
+
+  // ---- decode gap: the wider picture has loaded, its decode() is late; the narrower previous frame must not sit under it ----
+  {
+    const scene = "decode-gap";
+    await setRules([]);
+    await loadGrid(scene);
+    await cdp.send("Network.clearBrowserCache");
+    // B's thumbnails never come in time, so the only thing that can show B is its own picture; and that
+    // picture is not warmed ahead (a picture ready at mount shows at once): it arrives after the flip.
+    await setRules([{ includes: byKey.M.previewPath, delay: 1500 }, ...[byKey.M.thumbPath, ...byKey.M.mediumPaths].map((includes) => ({ includes, delay: 8000 }))]);
+    await openViewer(byKey.B2, scene);
+    await wait(settledOn(byKey.B2), `${scene}: B2 settled`, 40000);
+    // Test device: B's preview decodes late (the page's decode() of B's preview, and of an underlay that is the same file, resolves hundreds of ms after the real one).
+    await cdp.evaluate(`(() => {
+      const original = HTMLImageElement.prototype.decode;
+      window.__origDecode = original;
+      HTMLImageElement.prototype.decode = function () {
+        const result = original.call(this);
+        if ((this.classList.contains('viewer-image') || this.classList.contains('viewer-underlay')) && (this.currentSrc || this.getAttribute('src') || '').includes(${JSON.stringify(byKey.M.previewPath)})) return result.then((value) => new Promise((resolve) => setTimeout(() => resolve(value), 900)));
+        return result;
+      };
+      const visible = (el) => Boolean(el) && getComputedStyle(el).visibility !== 'hidden';
+      window.__dg = { samples: [], timer: setInterval(() => {
+        const img = document.querySelector('.image-viewer img.viewer-image');
+        const onB = Boolean(img) && (img.getAttribute('src') || '').includes(${JSON.stringify(byKey.M.previewPath)});
+        const held = document.querySelector('.image-viewer .viewer-held');
+        window.__dg.samples.push({ onB, bShown: onB && visible(img), held: visible(held), loaded: onB && img.complete && img.naturalWidth > 0 });
+      }, 10) };
+      return true;
+    })()`);
+    await press(KEY_RIGHT);
+    await wait(`(() => { const img = document.querySelector('.image-viewer img.viewer-image'); return Boolean(img) && (img.getAttribute('src') || '').includes(${JSON.stringify(byKey.M.previewPath)}) && img.complete && img.naturalWidth > 0 && getComputedStyle(img).visibility !== 'hidden'; })()`, `${scene}: M shown`, 40000);
+    await sleep(300); /* e2e-sleep: let the sampler see the frames right after the picture takes over */
+    const result = await cdp.evaluate(`(() => { clearInterval(window.__dg.timer); HTMLImageElement.prototype.decode = window.__origDecode; return { samples: window.__dg.samples.slice(), slotChildren: document.querySelector('.image-viewer .viewer-held-slot')?.children.length ?? -1, heldVisible: ${heldVisible} }; })()`);
+    const both = result.samples.filter((sample) => sample.held && sample.bShown);
+    const waitingHeld = result.samples.filter((sample) => sample.onB && sample.loaded && !sample.bShown && sample.held);
+    report.decodeGap = { samples: result.samples.length, both: both.length, loadedWaitingUnderHeld: waitingHeld.length, slotChildren: result.slotChildren };
+    if (waitingHeld.length < 15) fail(scene, `only ${waitingHeld.length} samples between M's load and its decode (the late decode was not exercised)`);
+    if (both.length) fail(scene, `${both.length} frame(s) show the new picture while the previous frame is still visible (it shows beside the narrower one)`);
+    if (result.heldVisible || result.slotChildren !== 0) fail(scene, `the held layer was not emptied once M took over (children ${result.slotChildren}, visible ${result.heldVisible})`);
+    await closeViewer(scene);
+  }
+
+  // ---- thin to slow: a sliver on screen is not held, so the next, slow picture shows the placeholder block ----
+  {
+    const scene = "thin-to-slow";
+    await setRules([]);
+    await loadGrid(scene);
+    await cdp.send("Network.clearBrowserCache");
+    await setRules([{ includes: byKey.L.previewPath, delay: 2500 }, ...[byKey.L.thumbPath, ...byKey.L.mediumPaths].map((includes) => ({ includes, delay: 8000 }))]);
+    // The sliver's own card is a column-tall block in the grid: open the viewer on A (S1 is in the trash by now) and step to S2.
+    await openViewer(byKey.A, scene);
+    await wait(settledOn(byKey.A), `${scene}: A settled`, 40000);
+    await press(KEY_RIGHT);
+    await wait(imageSettled(byKey.S2.previewPath), `${scene}: S2 shown`, 40000);
+    await cdp.evaluate(`(() => {
+      window.__ts = { samples: [], timer: setInterval(() => {
+        const img = document.querySelector('.image-viewer img.viewer-image');
+        const onB = Boolean(img) && (img.getAttribute('src') || '').includes(${JSON.stringify(byKey.L.previewPath)});
+        const rect = (el) => { if (!el) return false; const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== 'hidden'; };
+        window.__ts.samples.push({ onB, bShown: onB && rect(img), placeholder: rect(document.querySelector('.image-viewer .viewer-placeholder')), held: rect(document.querySelector('.image-viewer .viewer-held')), underlay: rect(document.querySelector('.image-viewer .viewer-underlay')) });
+      }, 20) };
+      return true;
+    })()`);
+    await press(KEY_RIGHT);
+    await wait(imageSettled(byKey.L.previewPath), `${scene}: L shown`, 40000);
+    const samples = await cdp.evaluate(`(() => { clearInterval(window.__ts.timer); return window.__ts.samples.slice(); })()`);
+    const waiting = samples.filter((sample) => sample.onB && !sample.bShown);
+    const bare = waiting.filter((sample) => !sample.placeholder && !sample.held && !sample.underlay);
+    report.thinToSlow = { samples: samples.length, waiting: waiting.length, withoutPlaceholder: bare.length };
+    if (waiting.length < 20) fail(scene, `only ${waiting.length} samples while L's picture was on its way`);
+    if (bare.length) fail(scene, `${bare.length}/${waiting.length} sample(s) while L loaded show no placeholder block (and no previous frame, no thumbnail) on the stage`);
+    if (!waiting.some((sample) => sample.placeholder)) fail(scene, "the placeholder block (.viewer-placeholder) was never on the stage while L loaded");
     await closeViewer(scene);
   }
 

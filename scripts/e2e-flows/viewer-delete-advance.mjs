@@ -1114,6 +1114,8 @@ export async function run(ctx) {
       await cdp.send("Network.enable");
       await cdp.send("Network.setCacheDisabled", { cacheDisabled: true });
       await cdp.send("Fetch.enable", { patterns: ["*/previews/*", "*/thumbnails/*", "*/mediums/*", "*/images/*"].map((urlPattern) => ({ urlPattern, requestStage: "Request" })) });
+      // Whether the probe that names the reason has been answered yet: the failure must be on screen (and a delete must act) before that.
+      let headAnswered = false;
       const stop = cdp.onEvent((message) => {
         if (message.method !== "Fetch.requestPaused") return;
         const { requestId, request } = message.params;
@@ -1121,7 +1123,7 @@ export async function run(ctx) {
         if (!hit) { cdp.send("Fetch.continueRequest", { requestId }).catch(() => {}); return; }
         notes.shownErrorRefused = (notes.shownErrorRefused || []).concat(`${request.method} ${request.url.slice(-60)}`);
         const answer = () => cdp.send("Fetch.fulfillRequest", { requestId, responseCode: 404, body: "" }).catch((error) => { notes.shownErrorFulfillFailed = String(error?.message || error).slice(0, 120); });
-        if (request.method === "HEAD") setTimeout(answer, 6000); /* e2e-sleep: fixture server answers the HEAD probe slowly on purpose */
+        if (request.method === "HEAD") setTimeout(() => { headAnswered = true; void answer(); }, 6000); /* e2e-sleep: fixture server answers the HEAD probe slowly on purpose */
         else if (/\/(previews|images)\//.test(request.url)) setTimeout(answer, 2500); /* e2e-sleep: the picture itself fails only after a while, so a delete before that is observable */
         else void answer();
       });
@@ -1138,12 +1140,16 @@ export async function run(ctx) {
         const early = await writesOf("trash");
         check("shown-error: before the failure is shown on the stage a delete does nothing", early.length === 1 && sameSet(early[0].ids, [order[0].id]), JSON.stringify(early.map((w) => w.ids)) + JSON.stringify(stageNow));
         const message = await waitUntil(`Boolean(document.querySelector('.viewer-missing'))`, 12000);
+        const headAnsweredAtMessage = headAnswered;
         await sleep(600); /* e2e-sleep: the viewer's render of the failure message; a press before it is ignored, not queued */
         // The failure is on screen with a general wording at once; the probe that names the reason is still out (6s).
         const probePending = await evaluate(`(document.querySelector('.viewer-missing p')?.textContent || '') !== ''`);
         check("shown-error: the failure is then shown", message && probePending);
+        check("shown-error: the failure was shown before the HEAD probe was answered", message && !headAnsweredAtMessage, `head answered at message: ${headAnsweredAtMessage}`);
         await press(KEY_DELETE);
         await waitUntil(`(window.__trashLog || []).length >= 2`, 4000);
+        const headAnsweredAtDelete = headAnswered;
+        check("shown-error: the delete took effect before the HEAD probe was answered", !headAnsweredAtDelete, `head answered at delete: ${headAnsweredAtDelete}`);
         const late = await writesOf("trash");
         check("shown-error: once the failure is on screen the delete takes that picture", late.length === 2 && sameSet(late[1].ids, [order[1].id]), JSON.stringify(late.map((w) => w.ids)));
         await closeViewer();

@@ -163,7 +163,7 @@ function ImageViewerInner({ viewerKey, holding, onDisplayed, onGone, width, heig
     // The real size is read in the same commit that may show the picture: it never appears in a provisional box.
     flushSync(() => {
       probeSize(element)
-      if (!underlayPendingRef.current) setLoadedBare(true)
+      if (!underlayPendingRef.current && !heldOver) setLoadedBare(true)
     })
     if (src && displaySrc === src) setPreviewMeasure({ src, edge: Math.max(element.naturalWidth, element.naturalHeight) })
     settleDecode(element)
@@ -177,11 +177,14 @@ function ImageViewerInner({ viewerKey, holding, onDisplayed, onGone, width, heig
   // size is known, and in that same commit every layer beneath it goes, so a
   // picture with transparency never shows another layer through its holes
   // (or darkens where two layers stack), and no frame is left empty.
-  // The one exception to "hidden until decoded": a picture that loads while no
-  // other layer of this asset is up (a flip behind the held frame, a warm
-  // cache) shows at once, as it always did; nothing is under it to double with,
-  // and the layers that could come later (thumbnail, block) stay off for good.
-  // It only counts as displayed (below) once decoded.
+  // The one exception to "hidden until decoded": a picture that is ready while
+  // no other layer of this asset is up shows at once (nothing is under it to
+  // double with, and the layers that could come later stay off for good). That
+  // is a picture already complete at mount (warmed ahead), or one that loads
+  // with nothing of the previous asset held over it. Behind a held frame a
+  // picture that arrives later waits for its decode, so it never shows around
+  // the held frame. Visible is displayed: the moment the picture shows it
+  // counts as on screen (below), and the held frame goes in that same commit.
   const [loadedBare, setLoadedBare] = useState(false)
   const imageDecoded = paintedSrc === src || paintedSrc === displaySrc
   const imageShown = (imageDecoded || loadedBare) && sizeKnown
@@ -190,7 +193,7 @@ function ImageViewerInner({ viewerKey, holding, onDisplayed, onGone, width, heig
   // The copied card picture counts as something to show: it is drawn in the
   // very first frame (when the size is known or provisional).
   const [cardFailed, setCardFailed] = useState(false)
-  const showCard = Boolean(captured?.source) && !cardFailed && !underlayDone && !imageShown
+  const showCard = Boolean(captured?.source) && !cardFailed && !mediaError && !underlayDone && !imageShown
   // With no picture to copy, a plain block marks the place once the size is known.
   const [heldOver] = useState(holding)
   const showPlaceholder = !heldOver && !captured && Boolean(src) && !isVideo && sizeKnown && !underlayDone && !imageShown
@@ -214,6 +217,8 @@ function ImageViewerInner({ viewerKey, holding, onDisplayed, onGone, width, heig
     const element = imageRef.current
     if (!element || !element.complete || element.naturalWidth <= 0) return
     probeSize(element)
+    // Ready at mount (warmed ahead, or seen before): it shows in this very
+    // frame, also over a held frame, which goes in the same commit.
     if (!underlayPendingRef.current) setLoadedBare(true)
     settleDecode(element)
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
@@ -229,14 +234,15 @@ function ImageViewerInner({ viewerKey, holding, onDisplayed, onGone, width, heig
   const layer: ViewerLayer = !src ? "empty"
     : mediaError ? "failure"
       : isVideo ? (videoFramed ? "video" : "none")
-        : imageDecoded && sizeKnown ? "image"
+        : imageShown ? "image"
           : showCard && sizeKnown ? "card"
             : showThumb && underlayDone && sizeKnown ? "thumb" : "none"
   const displayedReported = useRef(false)
-  useEffect(() => {
+  // A layout effect: the new asset appearing and the held frame going are one frame.
+  useLayoutEffect(() => {
     if (layer !== "none" && !displayedReported.current) {
       displayedReported.current = true
-      onDisplayed(viewerKey, layer !== "empty" && layer !== "failure")
+      onDisplayed(viewerKey, layer !== "empty" && layer !== "failure" && boxHoldable)
     }
   }, [layer]) // eslint-disable-line react-hooks/exhaustive-deps
   // What this viewer hands the wrapper as it unmounts: exactly the layer that
@@ -284,6 +290,8 @@ function ImageViewerInner({ viewerKey, holding, onDisplayed, onGone, width, heig
   const fitHeight = fitBox ? fitBox.height : size.height - FIT_PAD_TOP * 2
   const fitScale = Math.max(.01, Math.min((size.width - 48) / usedWidth, fitHeight / usedHeight, 1))
   const scale = manualScale ?? fitScale
+  // A sliver (2px or less on a side) is shown like any picture but is not worth handing on (see onGone).
+  const boxHoldable = usedWidth * scale > 2 && usedHeight * scale > 2
   // The copied card picture is drawn at the size the stage shows it (device
   // pixels, never above the source), again if that size changes while it is
   // up, and let go once another layer has taken over.
@@ -549,7 +557,12 @@ export default function ImageViewer({ assetKey, onShown, ...props }: ViewerProps
     if (key !== currentKey.current) return
     // Known before the next asset renders: its viewer is told a frame will be held for it.
     onScreenHoldable.current = holdable
-    if (layer.current) layer.current.style.visibility = "hidden"
+    // The new asset is up: whatever the layer held is of no further use (when
+    // this one leaves it hands over its own picture or empties the layer).
+    // `onScreenHoldable` stays: it says what the next asset will find under it.
+    slot.current?.replaceChildren()
+    layer.current = null
+    hasFrame.current = false
     onShownRef.current?.(key)
   })
   // Puts `element` (sized and placed like the thing it replaces, measured now,

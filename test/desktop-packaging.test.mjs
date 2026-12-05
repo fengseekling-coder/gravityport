@@ -835,8 +835,8 @@ test("keeps the desktop window single-instance and sandboxed", async () => {
   // The React viewer renders media internally: images and videos both mount
   // inside .viewer-stage as .viewer-image elements instead of external windows.
   const viewerSource = await readFile(resolve(import.meta.dirname, "..", "web", "gravityport", "src", "ImageViewer.tsx"), "utf8");
-  assert.match(viewerSource, /img className="viewer-image"/);
-  assert.match(viewerSource, /video className="viewer-image"/);
+  assert.match(viewerSource, /<img\b[^>]*className="viewer-image"/);
+  assert.match(viewerSource, /<video\b[^>]*className="viewer-image"/);
   const appSource = (await Promise.all([
     readFile(resolve(import.meta.dirname, "..", "web", "gravityport", "src", "App.tsx"), "utf8"),
     readFile(resolve(import.meta.dirname, "..", "web", "gravityport", "src", "InspectorDetails.tsx"), "utf8"),

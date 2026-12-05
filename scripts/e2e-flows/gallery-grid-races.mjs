@@ -7,6 +7,13 @@
 //                  delete confirmation: the selection never jumps to the new
 //                  page's first card, and the confirmation stays on the
 //                  picture it was opened for
+//   double press   two presses of "next" past the end of the loaded list while
+//                  the page is still on its way: the one on its way still
+//                  carries the selection to the new page's first card
+//                  (viewed in the trash, which holds enough pictures for two
+//                  more pages)
+//   permanent      the permanent-delete confirmation opened on the picture on
+//   delete         screen keeps the selection from jumping to a late page
 //   grid rebind    leaving the library for the Pinterest view and coming back
 //                  builds a new grid: its width observer and scroll listeners
 //                  work again (a windowed list scrolls onto real cards, a
@@ -20,8 +27,9 @@ import { pageWaitSource } from "./_shared.mjs";
 
 export const name = "gallery-grid-races";
 export const description =
-  "370 cards -> a late next-page reply never moves the selection (stepped back, viewer closed and reopened elsewhere, delete confirmation open: the confirmed picture is the one on screen) -> Pinterest and back: the new grid scrolls onto real cards and a narrower grid keeps the anchor -> an arrow key's pending focus never steals a field focused meanwhile, and a detail-pane edit hands focus back to a card outside the window without scrolling";
+  "370 cards -> a late next-page reply never moves the selection (stepped back, viewer closed and reopened elsewhere, delete confirmation open: the confirmed picture is the one on screen) -> Pinterest and back: the new grid scrolls onto real cards and a narrower grid keeps the anchor -> an arrow key's pending focus never steals a field focused meanwhile, and a detail-pane edit hands focus back to a card outside the window without scrolling -> in the trash view a late page never moves the selection under an open permanent-delete confirmation, and two presses of next past the end still land on the new page's first card";
 
+const TRASH_BULK = 240;
 const TOTAL = 370; // > GALLERY_MOUNT_ALL_THRESHOLD (320): windowing on
 const SHAPES = [[72, 24], [48, 24], [40, 24], [32, 24], [40, 34], [30, 30], [40, 46], [32, 40], [24, 32], [40, 58], [30, 48], [50, 20]];
 
@@ -65,13 +73,32 @@ export async function run(ctx) {
 
     const result = await ctx.runInPage(server, `${pageWaitSource(60000)}\n(${scenes.toString()})(${JSON.stringify({ total: TOTAL })})`, { windowSize: [1440, 940] });
     if (result?.pageError) throw new Error(`gallery-grid-races page error: ${result.pageError}`);
-    const trash = (await ctx.api(server.origin, "GET", "/api/assets?project=default&trash=1&limit=250")).assets || [];
-    const trashed = trash.map((entry) => entry.id);
+    const idsOfTrash = async () => ((await ctx.api(server.origin, "GET", "/api/assets?project=default&trash=1&limit=250")).assets || []).map((entry) => entry.id);
+    const trashed = await idsOfTrash();
     if (result?.confirmedId && (trashed.length !== 1 || trashed[0] !== result.confirmedId)) {
       result.problems = [...(result.problems || []), `the delete confirmation trashed ${JSON.stringify(trashed)}, want only ${result.confirmedId}`];
     }
     if (result?.problems?.length) throw new Error(`gallery-grid-races: ${result.problems.length} problem(s):\n- ${result.problems.join("\n- ")}\n${JSON.stringify(result)}`);
-    return result;
+
+    // The trash view: enough pictures there for two more pages (the viewer pulls them at its end).
+    const live = [];
+    let cursor = "";
+    do {
+      const data = await ctx.api(server.origin, "GET", `/api/assets?project=default&view=gallery&limit=250${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`);
+      live.push(...(data.assets || []).map((entry) => entry.id));
+      cursor = data.page?.nextCursor || "";
+    } while (cursor);
+    const bulk = live.slice(0, TRASH_BULK);
+    if (bulk.length !== TRASH_BULK) throw new Error(`only ${live.length} live assets to move to the trash, want ${TRASH_BULK}`);
+    await ctx.api(server.origin, "POST", "/api/assets/batch", { action: "trash", projectId: "default", assetIds: bulk });
+    const trashResult = await ctx.runInPage(server, `${pageWaitSource(60000)}\n(${trashScenes.toString()})(${JSON.stringify({ expected: TRASH_BULK + trashed.length })})`, { windowSize: [1440, 940] });
+    if (trashResult?.pageError) throw new Error(`gallery-grid-races (trash view) page error: ${trashResult.pageError}`);
+    const trashedAfter = await idsOfTrash();
+    const problems = [...(trashResult?.problems || [])];
+    if (trashedAfter.length !== TRASH_BULK + trashed.length) problems.push(`the trash holds ${trashedAfter.length} pictures after the scenes, want ${TRASH_BULK + trashed.length} (something was deleted for good)`);
+    const merged = { ...result, trashView: trashResult, problems };
+    if (problems.length) throw new Error(`gallery-grid-races: ${problems.length} problem(s):\n- ${problems.join("\n- ")}\n${JSON.stringify(merged)}`);
+    return merged;
   } finally {
     await server.stop();
   }
@@ -307,6 +334,98 @@ function scenes(config) {
       else if (!landed.ok) note(scene, "the card the layout anchors on did not hold its place when the grid got narrower (" + landed.why + ")");
       grid().style.marginRight = "";
       await frames(10);
+    }
+
+    return result;
+  })();
+}
+
+// Runs in a second driver window on the same library, with 241 pictures in the
+// trash (page size 100): the viewer there pages at 100 and at 200.
+function trashScenes(config) {
+  return (async () => {
+    const frames = async (count = 3) => { for (let i = 0; i < count; i += 1) await new Promise((resolve) => requestAnimationFrame(resolve)); };
+    const realCards = () => Array.from(document.querySelectorAll(".asset-card:not(.asset-card-virtual-placeholder)"));
+    const title = () => document.querySelector(".viewer-title span")?.textContent?.trim() || "";
+    const titleIndex = () => parseInt(title().split("/")[0], 10) || 0;
+    const titleTotal = () => parseInt((title().split("/")[1] || "").trim(), 10) || 0;
+    const key = (init) => window.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init }));
+    const problems = [];
+    const result = { problems };
+    const note = (scene, message) => problems.push("[" + scene + "] " + message);
+    const navButton = (label) => {
+      const button = Array.from(document.querySelectorAll("nav button"))
+        .find((candidate) => Array.from(candidate.querySelectorAll(":scope > span")).some((span) => span.textContent.trim() === label));
+      if (!button) throw new Error("nav button not found: " + label);
+      return button;
+    };
+    window.__pageDelay = 0;
+    const realFetch = window.fetch.bind(window);
+    window.fetch = (input, init) => {
+      const url = typeof input === "string" ? input : (input && input.url) || "";
+      if (window.__pageDelay > 0 && /\/api\/assets\?/.test(url) && url.includes("cursor=")) {
+        const delay = window.__pageDelay;
+        return new Promise((resolve) => setTimeout(resolve, delay)).then(() => realFetch(input, init));
+      }
+      return realFetch(input, init);
+    };
+    try { localStorage.setItem("gravityport.skip-trash-confirm", "0"); } catch (error) { /* session-only */ }
+
+    await waitFor(() => document.querySelector(".app") && document.querySelector(".asset-grid"), "the grid");
+    navButton("回收站").click();
+    await waitFor(() => navButton("回收站").getAttribute("aria-current") === "page" && document.querySelector(".asset-grid")?.getAttribute("data-loaded-assets") === "100" && realCards().length >= 100, "the trash's first page");
+    await frames(6);
+    const openCard = async (index, label) => {
+      const card = realCards()[index];
+      if (!card) throw new Error(label + ": no card at " + index);
+      card.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+      await waitFor(() => document.querySelector("img.viewer-image") && titleIndex() === index + 1, label + ": viewer opens on " + (index + 1));
+    };
+    const closeViewer = async (label) => {
+      key({ key: "Escape" });
+      await waitFor(() => !document.querySelector(".image-viewer"), label + ": viewer closes");
+    };
+
+    // ---- permanent delete confirmation open on the picture on screen ----
+    {
+      const scene = "late-page/permanent-delete";
+      await openCard(99, scene);
+      await waitFor(() => document.querySelector(".image-viewer img.viewer-image") && getComputedStyle(document.querySelector(".image-viewer img.viewer-image")).visibility !== "hidden", scene + ": the picture is on screen");
+      window.__pageDelay = 2500;
+      key({ key: "ArrowRight" });
+      await sleep(150);
+      const stage = document.querySelector(".viewer-stage");
+      stage.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 600, clientY: 400 }));
+      await waitFor(() => Array.from(document.querySelectorAll(".context-menu button")).some((item) => item.textContent.trim() === "永久删除"), scene + ": the viewer menu");
+      Array.from(document.querySelectorAll(".context-menu button")).find((item) => item.textContent.trim() === "永久删除").click();
+      await waitFor(() => document.querySelector('[role="alertdialog"]'), scene + ": the confirmation opens");
+      window.__pageDelay = 0;
+      await waitFor(() => titleTotal() >= 200, scene + ": the late page merged", 15000);
+      await frames(8);
+      result.permanent = title();
+      if (titleIndex() !== 100) note(scene, "with the permanent-delete confirmation open the viewer moved to " + title() + ", want 100 / N");
+      if (!document.querySelector('[role="alertdialog"]')) note(scene, "the confirmation closed by itself");
+      key({ key: "Escape" });
+      await waitFor(() => !document.querySelector('[role="alertdialog"]'), scene + ": the confirmation is dismissed");
+      await closeViewer(scene);
+    }
+
+    // ---- two presses of "next" past the end of the loaded list ----
+    {
+      const scene = "late-page/double-press";
+      await waitFor(() => realCards().length >= 200, scene + ": 200 cards in the grid");
+      await openCard(199, scene);
+      await waitFor(() => document.querySelector(".image-viewer img.viewer-image") && getComputedStyle(document.querySelector(".image-viewer img.viewer-image")).visibility !== "hidden", scene + ": the picture is on screen");
+      window.__pageDelay = 2500;
+      key({ key: "ArrowRight" });
+      await sleep(150);
+      key({ key: "ArrowRight" });
+      window.__pageDelay = 0;
+      await waitFor(() => titleTotal() >= config.expected, scene + ": the late page merged", 15000);
+      await frames(8);
+      result.doublePress = title();
+      if (titleIndex() !== 201) note(scene, "after two presses past the end the viewer shows " + title() + ", want 201 / N (the first card of the new page)");
+      await closeViewer(scene);
     }
 
     return result;
