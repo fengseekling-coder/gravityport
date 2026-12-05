@@ -312,3 +312,139 @@ describe("write-build-identity release-notes gate", () => {
     assert.match(result.stderr, /schema/);
   });
 });
+
+// ---------------------------------------------------------------------------
+// Wording gate. Mechanical part of the release-note style (formal verb-first
+// product prose, results only). "Starts with a verb" cannot be judged by a
+// machine and stays a review item.
+//
+// Scope: `unreleased` and every release from STYLE_ENFORCED_FROM on. The style
+// was fixed on 2026-11-23 (0.3.17); earlier published entries use "you", "一下"
+// and similar wording and stay untouched, since they are already shipped.
+// The rule set itself is checked against those older entries below so a rule
+// that stops catching anything is noticed.
+// ---------------------------------------------------------------------------
+
+const STYLE_ENFORCED_FROM = "0.3.17";
+const MAX_LINE_LENGTH = { zh: 120, en: 300 };
+
+// Colloquial or second-person wording that reads like a spoken explanation.
+const COLLOQUIAL_ZH = ["一眼", "一下", "搞定", "顺手", "就能", "啥", "咋", "贼", "超级", "秒懂", "小伙伴", "你", "您"];
+const FIRST_PERSON_ZH = ["我们", "咱"];
+const COLLOQUIAL_EN = [
+  /\byou(?:r|rs|rself)?\b/i, /\bjust\b/i, /\beasily\b/i, /\bsimply\b/i, /\bawesome\b/i, /\bsuper\b/i,
+  /\bgonna\b/i, /\bkinda\b/i, /\bstuff\b/i, /\ba bit\b/i, /\b\w+n't\b/i, /\b\w+'(?:ve|re|ll|d)\b/i,
+];
+const FIRST_PERSON_EN = [/\bwe\b/i, /\bour\b/i, /\bus\b/i, /\bI\b/, /\bmy\b/i];
+// Task numbers, issue numbers, task-sheet ids, branch names and file paths.
+const INTERNAL_TRACES = [
+  { label: "issue or PR number", pattern: /#\d+/ },
+  { label: "task number", pattern: /(?:任务|单号)\s*\d+|\b[Tt]ask\s*\d+/ },
+  { label: "task-sheet id", pattern: /\bN\d{2}[A-Za-z0-9]*\b/ },
+  { label: "branch name", pattern: /\b(?:batch|chore|feat|fix|release|hotfix)\/[\w./-]+/ },
+  { label: "file path", pattern: /(?:^|[\s(（「])(?:\.{0,2}\/)?[\w.-]+\/[\w./-]*[\w-]\.\w{1,5}\b|\b[\w-]+\.(?:mjs|cjs|ts|tsx|json|md|yml|yaml|sh)\b|\/Users\/|~\// },
+];
+
+/** Returns the wording problems of one release-note sentence (empty when clean). */
+function lintReleaseNote(line, lang) {
+  const problems = [];
+  const text = String(line);
+  if (lang === "zh") {
+    for (const word of COLLOQUIAL_ZH) if (text.includes(word)) problems.push(`colloquial or second-person wording "${word}"`);
+    for (const word of FIRST_PERSON_ZH) if (text.includes(word)) problems.push(`first person "${word}"`);
+    // Ends with 。, optionally closed by a quote/bracket or followed by a trailing "（...）" tag.
+    if (!/。[」）”"'’]?(?:（[^（）]*）)?$/.test(text)) problems.push("a Chinese sentence must end with 。");
+  } else {
+    for (const pattern of COLLOQUIAL_EN) { const m = text.match(pattern); if (m) problems.push(`colloquial or second-person wording "${m[0]}"`); }
+    for (const pattern of FIRST_PERSON_EN) { const m = text.match(pattern); if (m) problems.push(`first person "${m[0]}"`); }
+    if (!/\.[)"”']?(?:\s\([^()]*\))?$/.test(text)) problems.push("an English sentence must end with a period");
+  }
+  for (const { label, pattern } of INTERNAL_TRACES) { const m = text.match(pattern); if (m) problems.push(`internal trace (${label}) "${m[0].trim()}"`); }
+  if (text.length > MAX_LINE_LENGTH[lang]) problems.push(`longer than ${MAX_LINE_LENGTH[lang]} characters`);
+  return problems;
+}
+
+function noteLines(group) {
+  if (Array.isArray(group)) return group;
+  return Object.values(group || {}).flat();
+}
+
+function versionAtLeast(version, floor) {
+  const parse = (value) => String(value).split("-")[0].split(".").map((part) => Number.parseInt(part, 10) || 0);
+  const [a, b] = [parse(version), parse(floor)];
+  for (let i = 0; i < 3; i += 1) if ((a[i] ?? 0) !== (b[i] ?? 0)) return (a[i] ?? 0) > (b[i] ?? 0);
+  return !String(version).includes("-");
+}
+
+describe("release-note wording gate", () => {
+  const data = readReleaseNotes(repoNotesPath);
+  const scoped = [
+    { name: "unreleased", entry: data.unreleased || {} },
+    ...data.releases.filter((release) => versionAtLeast(release.version, STYLE_ENFORCED_FROM)).map((release) => ({ name: release.version, entry: release })),
+  ];
+
+  it("keeps unreleased and the releases since 0.3.17 free of colloquial wording, first person, internal traces and bad endings", () => {
+    const failures = [];
+    for (const { name, entry } of scoped) {
+      for (const lang of ["zh", "en"]) {
+        for (const line of noteLines(entry[lang])) {
+          for (const problem of lintReleaseNote(line, lang)) failures.push(`${name} ${lang}: ${problem} :: ${line.slice(0, 60)}`);
+        }
+      }
+    }
+    assert.deepEqual(failures, []);
+  });
+
+  it("covers at least the published releases from 0.3.17 on", () => {
+    assert.ok(scoped.length >= 3, "the gate must see unreleased plus 0.3.17 to the latest release");
+  });
+
+  it("rejects colloquial and second-person wording", () => {
+    assert.ok(lintReleaseNote("点一下就完成更新。", "zh").length > 0);
+    assert.ok(lintReleaseNote("你的指令会保留。", "zh").length > 0);
+    assert.ok(lintReleaseNote("Settings lets you pick a folder.", "en").length > 0);
+    assert.ok(lintReleaseNote("Just click Update.", "en").length > 0);
+    assert.ok(lintReleaseNote("It doesn't reload any more.", "en").length > 0);
+  });
+
+  it("rejects first person", () => {
+    assert.ok(lintReleaseNote("我们修复了导入问题。", "zh").length > 0);
+    assert.ok(lintReleaseNote("咱们的备份更快。", "zh").length > 0);
+    assert.ok(lintReleaseNote("We fixed the import.", "en").length > 0);
+  });
+
+  it("rejects internal traces", () => {
+    assert.ok(lintReleaseNote("修复导入失败的问题（#369）。", "zh").length > 0);
+    assert.ok(lintReleaseNote("修复 N06R7 提到的重复问题。", "zh").length > 0);
+    assert.ok(lintReleaseNote("按任务 437 调整发版。", "zh").length > 0);
+    assert.ok(lintReleaseNote("Fixed a bug on batch/2026-12-04b.", "en").length > 0);
+    assert.ok(lintReleaseNote("Fixed a crash in lib/sqlite-asset-store.mjs.", "en").length > 0);
+    assert.ok(lintReleaseNote("Fixed a crash in server.mjs.", "en").length > 0);
+    assert.ok(lintReleaseNote("修复 scripts/release-prepare.mjs 的问题。", "zh").length > 0);
+  });
+
+  it("rejects wrong sentence endings", () => {
+    assert.ok(lintReleaseNote("修复导入失败的问题", "zh").length > 0);
+    assert.ok(lintReleaseNote("修复导入失败的问题.", "zh").length > 0);
+    assert.ok(lintReleaseNote("Fixed the import", "en").length > 0);
+    assert.ok(lintReleaseNote("Fixed the import。", "en").length > 0);
+  });
+
+  it("rejects an over-long sentence", () => {
+    assert.ok(lintReleaseNote(`${"修复".repeat(70)}。`, "zh").length > 0);
+    assert.ok(lintReleaseNote(`${"Fixed ".repeat(60)}.`, "en").length > 0);
+  });
+
+  it("accepts the formal wording the style asks for", () => {
+    assert.deepEqual(lintReleaseNote("重新设计浏览器扩展设置页，集中展示与 GravityPort 的连接状态，并新增英文界面。", "zh"), []);
+    assert.deepEqual(lintReleaseNote("修复删除图片后，详情栏未落到第一张的问题。（浏览器扩展 0.15.44）", "zh"), []);
+    assert.deepEqual(lintReleaseNote("Redesigned the browser extension settings page to surface the connection status with GravityPort, and added an English interface.", "en"), []);
+    assert.deepEqual(lintReleaseNote("Requires Node.js 22 or newer.", "en"), []);
+  });
+
+  it("still catches wording in the older entries, which are exempt on purpose", () => {
+    const older = data.releases.filter((release) => !versionAtLeast(release.version, STYLE_ENFORCED_FROM));
+    const hits = older.flatMap((release) => ["zh", "en"].flatMap((lang) => noteLines(release[lang]).flatMap((line) => lintReleaseNote(line, lang))));
+    assert.ok(hits.length > 0, "the rules should still flag the pre-0.3.17 wording they were derived from");
+  });
+});
