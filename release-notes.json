@@ -24,7 +24,9 @@
         "修复查看大图时无法撤销删除的问题。",
         "修复查看大图时标为已整理或移出堆叠后跳到第一张的问题。",
         "修复素材较多时连续按方向键，选中位置停止移动的问题。",
-        "修复关闭大图、右键菜单或结束编辑后，键盘焦点未回到所选素材的问题。"
+        "修复关闭大图、右键菜单或结束编辑后，键盘焦点未回到所选素材的问题。",
+        "修复查看大图时翻到已加载的末尾后，稍后加载完成的下一页使画面跳到其他素材的问题。",
+        "修复离开图库再返回后，素材较多时滚动图库出现空白的问题。"
       ]
     },
     "en": {
@@ -50,7 +52,9 @@
         "Fixed deletions made in the viewer that could not be undone.",
         "Fixed the viewer jumping to the first asset after marking as organized or removing from a stack.",
         "Fixed the selection no longer moving when arrow keys are pressed repeatedly in a large library.",
-        "Fixed keyboard focus not returning to the selected asset after closing the viewer, a right-click menu, or an edit."
+        "Fixed keyboard focus not returning to the selected asset after closing the viewer, a right-click menu, or an edit.",
+        "Fixed the viewer jumping to another asset when the next page finished loading after paging past the last loaded asset.",
+        "Fixed blank areas when scrolling a large library after leaving the library and coming back."
       ]
     }
   },
