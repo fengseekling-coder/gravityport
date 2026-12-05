@@ -1,3 +1,6 @@
 #!/bin/sh
-# Repo hygiene gate. Enable once per clone: git config core.hooksPath .githooks
-exec node "$(git rev-parse --show-toplevel)/scripts/check-repo-hygiene.mjs" --staged
+# Commit gate: no commits in the main checkout (when local guards are on), then the repo hygiene check.
+# Installed automatically by `npm install` (scripts/install-git-hooks.mjs), or by hand: git config core.hooksPath .githooks
+ROOT="$(git rev-parse --show-toplevel)"
+node "$ROOT/scripts/guard-main-checkout-commit.mjs" || exit 1
+exec node "$ROOT/scripts/check-repo-hygiene.mjs" --staged
