@@ -16,13 +16,17 @@ const FIT_PAD_TOP = 16
 // UI 审查 11-16：「适合窗口」时画面下沿离缩放条 16px（原来 8px，实测只剩 6px 显挤）。
 const CONTROLS_GAP = 16
 
-function ImageViewerInner({ viewerKey, holding, onReady, onFrame, onGone, width, height, src, originalSrc, isVideo, animated, language, disabled, fullscreen, onNavigate, onToggleFullscreen, onContextMenu, onOpenLocation, message, openLocationLabel, thumbSrc, thumbSrcSet, thumbSizes, prefetchSrcs }: {
+function ImageViewerInner({ viewerKey, holding, onReady, onDisplayed, onFrame, onGone, width, height, src, originalSrc, isVideo, animated, language, disabled, fullscreen, onNavigate, onToggleFullscreen, onContextMenu, onOpenLocation, message, openLocationLabel, thumbSrc, thumbSrcSet, thumbSizes, prefetchSrcs }: {
   /** The previous asset's last frame, drawn over this viewer until its own picture has painted. */
   viewerKey: string | undefined
   /** A previous picture is being held over this viewer: no placeholder or loading hint is drawn under it. */
   holding: boolean
   /** This viewer has something to show (or failed): the held frame may go. */
   onReady: (key: string | undefined) => void
+  /** What this viewer shows is really on screen: its picture (or card frame, or
+   * thumbnail), a video's first frame, the failure message, or nothing for an
+   * asset without a file. Reported once per mount. */
+  onDisplayed: (key: string | undefined) => void
   onFrame: (key: string | undefined, element: HTMLImageElement) => void
   /** This viewer is going away: its painted picture may be handed on as the held frame. */
   onGone: (key: string | undefined) => void
@@ -168,6 +172,16 @@ function ImageViewerInner({ viewerKey, holding, onReady, onFrame, onGone, width,
   useEffect(() => {
     if (nothingToWait) onReady(viewerKey)
   }, [nothingToWait]) // eslint-disable-line react-hooks/exhaustive-deps
+  // "Shown" is stricter than "the held frame may go": a video counts with its
+  // first frame, a failed file only once the failure message is on the stage,
+  // a picture once something of it (card frame, thumbnail, the picture) is drawn.
+  const [videoFramed, setVideoFramed] = useState(false)
+  const failureShown = Boolean(src) && mediaError && errorProbe !== null && errorProbe.src === displaySrc
+  const displayed = !src
+    || (mediaError ? failureShown : isVideo ? videoFramed : nothingToWait || paintedSrc === src || paintedSrc === displaySrc)
+  useEffect(() => {
+    if (displayed) onDisplayed(viewerKey)
+  }, [displayed]) // eslint-disable-line react-hooks/exhaustive-deps
   // Once this picture is on screen, decode the neighbours' pictures ahead.
   const prefetchKey = JSON.stringify(prefetchSrcs ?? [])
   const currentReady = Boolean(src) && (isVideo || paintedSrc === src)
@@ -367,7 +381,7 @@ function ImageViewerInner({ viewerKey, holding, onReady, onFrame, onGone, width,
           </div>
           : null
         : src && isVideo
-          ? <video className="viewer-image" src={src} controls autoPlay loop controlsList="nofullscreen nodownload noremoteplayback" disablePictureInPicture onLoadedMetadata={event => probeSize(event.currentTarget)} onError={() => setMediaError(true)} style={{ width: usedWidth * scale, height: usedHeight * scale, transform: mediaTransform }} />
+          ? <video className="viewer-image" src={src} controls autoPlay loop controlsList="nofullscreen nodownload noremoteplayback" disablePictureInPicture onLoadedMetadata={event => probeSize(event.currentTarget)} onLoadedData={() => setVideoFramed(true)} onError={() => setMediaError(true)} style={{ width: usedWidth * scale, height: usedHeight * scale, transform: mediaTransform }} />
           : src
             ? <>
               {showCard && <canvas ref={drawCard} className="viewer-underlay viewer-card" aria-hidden="true" style={{ width: usedWidth * scale, height: usedHeight * scale, transform: mediaTransform, objectFit: "contain", visibility: sizeKnown ? "visible" : "hidden" }} />}
@@ -399,7 +413,7 @@ function ImageViewerInner({ viewerKey, holding, onReady, onFrame, onGone, width,
   </div>
 }
 
-type ViewerProps = Omit<Parameters<typeof ImageViewerInner>[0], "viewerKey" | "holding" | "onReady" | "onFrame" | "onGone">
+type ViewerProps = Omit<Parameters<typeof ImageViewerInner>[0], "viewerKey" | "holding" | "onReady" | "onDisplayed" | "onFrame" | "onGone">
 
 /** Pages through assets: each asset gets a fresh inner viewer (`assetKey`). The
  * last picture painted stays in one held layer of this wrapper: when a painted
@@ -411,7 +425,11 @@ type ViewerProps = Omit<Parameters<typeof ImageViewerInner>[0], "viewerKey" | "h
  * failed. It is driven straight on the element, not through state: a flip must
  * never depend on a render landing in time. Keys that never painted (held arrow
  * key) hand nothing over, so the layer keeps the last real picture. */
-export default function ImageViewer({ assetKey, onShown, ...props }: ViewerProps & { assetKey: string | undefined, onShown?: (assetKey: string | undefined) => void }) {
+export default function ImageViewer({ assetKey, onShown, ...props }: ViewerProps & {
+  assetKey: string | undefined
+  /** `null`: a new asset took the stage and nothing of it is shown yet; a key: that asset is now really on screen. */
+  onShown?: (assetKey: string | undefined | null) => void
+}) {
   const slot = useRef<HTMLDivElement>(null)
   const layer = useRef<HTMLImageElement | null>(null)
   const currentKey = useRef(assetKey)
@@ -419,24 +437,25 @@ export default function ImageViewer({ assetKey, onShown, ...props }: ViewerProps
   const hasFrame = useRef(false)
   currentKey.current = assetKey
   const hide = () => { if (layer.current) layer.current.style.visibility = "hidden" }
+  const onShownRef = useRef(onShown)
+  onShownRef.current = onShown
+  // Every new asset (and the first mount) starts as "nothing of it shown yet";
+  // its own viewer reports it once it really is (a fresh viewer per asset, so
+  // paging away and back reports again).
   useLayoutEffect(() => {
+    onShownRef.current?.(null)
     if (lastKey.current === assetKey) return
     lastKey.current = assetKey
     if (layer.current && hasFrame.current && !props.isVideo) layer.current.style.visibility = "visible"
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [assetKey])
-  // Told once per picture, at the very moment the held frame is released: the
-  // asset now has something on screen (the same test, not a second one).
-  const onShownRef = useRef(onShown)
-  onShownRef.current = onShown
-  const shownKey = useRef<string | undefined | null>(null)
   const release = useRef((key: string | undefined) => {
     if (key !== currentKey.current) return
     hide()
-    if (shownKey.current !== key) {
-      shownKey.current = key
-      onShownRef.current?.(key)
-    }
+  })
+  const displayed = useRef((key: string | undefined) => {
+    if (key !== currentKey.current) return
+    onShownRef.current?.(key)
   })
   const painted = useRef<{ key: string | undefined; element: HTMLImageElement } | null>(null)
   const onFrame = useRef((key: string | undefined, element: HTMLImageElement) => {
@@ -464,7 +483,7 @@ export default function ImageViewer({ assetKey, onShown, ...props }: ViewerProps
     hasFrame.current = true
   })
   return <div className="image-viewer">
-    <ImageViewerInner key={assetKey} viewerKey={assetKey} holding={hasFrame.current || painted.current !== null} {...props} onReady={release.current} onFrame={onFrame.current} onGone={onGone.current} />
+    <ImageViewerInner key={assetKey} viewerKey={assetKey} holding={hasFrame.current || painted.current !== null} {...props} onReady={release.current} onDisplayed={displayed.current} onFrame={onFrame.current} onGone={onGone.current} />
     <div ref={slot} className="viewer-held-slot" />
   </div>
 }

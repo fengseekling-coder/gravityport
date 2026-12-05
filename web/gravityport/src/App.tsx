@@ -52,7 +52,7 @@ import {
 import { deriveEmptyState } from "./empty-state"
 import { describeGroupStats } from "./group-stats"
 import { createLibrarySync, type LibrarySyncCommit, type LibrarySyncController, type LibrarySyncHooks, type LibrarySyncView } from "./library-sync"
-import { focusAfterRemoval, followedGroupRename, stackViewDead, viewerSuccessorAfterRemoval } from "./gallery-reconcile"
+import { focusAfterRemoval, followedGroupRename, mergeNextPage, stackViewDead, viewerSuccessorAfterRemoval } from "./gallery-reconcile"
 import {
   checkVersionConsistency,
   createReadyGate,
@@ -315,7 +315,10 @@ export default function App() {
   const [importReviewBusy, setImportReviewBusy] = useState(false)
 // 任务 359（S-03 / EMPTY-02）：loadError 存错误本身，渲染时再翻译——
 // version-mismatch 与 project-switch 各有固定句且前者不显示「重试」。
-const VIEWER_DELETE_PENDING = "\0pending"
+type NextPageResult =
+  | { status: "merged"; merged: MosaAsset[] }
+  | { status: "end" | "busy" | "stale" | "failed" }
+type ViewerOp = { id: number; project: string; viewKey: string; session: number; assetId: string }
 type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } | { kind: "load"; error: unknown } | null
   const [loadError, setLoadError] = useState<LoadErrorState>(null)
   // The view key of the list the grid holds (set when a load commits). The
@@ -428,12 +431,24 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   // picture to be on screen).
   const previewRef = useRef(false)
   previewRef.current = preview
-  // null: free. VIEWER_DELETE_PENDING: a request is in flight. Otherwise the id
-  // of the picture the viewer stepped to: free again once that one is drawn.
-  const viewerDeleteGateRef = useRef<string | null>(null)
-  // Rows a permanent delete is about to remove: the viewer has already stepped
-  // off them, so its counter and paging skip them while the request runs.
-  const [leavingIds, setLeavingIds] = useState<ReadonlySet<string>>(() => new Set())
+  // The one operation (delete, restore, permanent delete) the viewer has in
+  // flight. Everything an operation does when its request answers is judged by
+  // its own record: the project and view it started in, and the viewer
+  // session. Only the operation that holds this slot can free it.
+  const viewerOpRef = useRef<ViewerOp | null>(null)
+  const viewerOpSeqRef = useRef(0)
+  const viewerSessionRef = useRef(0)
+  // The asset the open viewer has really drawn (or whose failure it shows):
+  // null from the moment another asset takes the stage until it is on screen.
+  // Delete, restore and permanent delete in the viewer act on this one only.
+  const viewerShownIdRef = useRef<string | null>(null)
+  // Rows this client has removed from the view (trash, restore, permanent
+  // delete) since the list was last loaded: a page that was already on its way
+  // never puts them back.
+  const removedLocallyRef = useRef<Set<string>>(new Set())
+  // A video the viewer lets go of before its file is deleted (a playing video
+  // holds its file open, which blocks the delete on Windows).
+  const [releasedMediaId, setReleasedMediaId] = useState("")
   // Task 177: in-app viewer fullscreen (window stays a window — the OS
   // fullscreen API is deliberately untouched). Never persisted: it resets
   // whenever the viewer closes.
@@ -733,7 +748,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       fetchRows: (query, assetIds, boundaryCursor, stackIds) => fetchGalleryRows(query, assetIds, boundaryCursor, stackIds),
       readMutationState: () => readMutationState(),
       readView: () => syncViewProviderRef.current(),
-      isPaused: () => galleryLoadingRef.current || importingRef.current,
+      isPaused: () => galleryLoadingRef.current || importingRef.current || viewerOpRef.current !== null,
     })
   }
   // The view snapshot the controller reads at request and commit time; the
@@ -944,6 +959,9 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         setNextCursor(page.nextCursor)
         setPageTotal(page.total)
         loadGenerationRef.current += 1
+        // The list now comes straight from the server: nothing this client
+        // removed earlier can reappear in it, so the page filter starts over.
+        removedLocallyRef.current = new Set()
         // Keep only the selection entries the fresh view still contains; the
         // inspector re-lands on a member of the surviving selection, or —
         // when the view change emptied it — on the view's first card, the
@@ -1433,20 +1451,35 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     const list = assetsRef.current
     return list.find(item => item.id === selectionRef.current.selected) || list[0]
   }
-  // A delete started from the viewer is over once the picture that took its
-  // place is actually drawn (`onShown`), so a held key never deletes a picture
-  // nobody has seen. Every way out of the wait: the request ends without a step
-  // (finally in remove), the stepped-to picture is drawn (viewerPictureShown),
-  // the viewer closes, or the viewer leaves the stepped-to picture (arrows, the
-  // picture removed by a sync).
-  const viewerPictureShown = (key: string | undefined) => {
-    if (key !== undefined && viewerDeleteGateRef.current === key) viewerDeleteGateRef.current = null
+  // What the viewer reports about its stage (see ImageViewer): `null` while the
+  // asset that just took the stage has nothing on screen yet.
+  const viewerPictureShown = (key: string | undefined | null) => { viewerShownIdRef.current = key ?? null }
+  // The one rule behind the viewer's delete, restore and permanent delete: they
+  // act on the picture that is really on screen, never on one that is only
+  // selected and still loading behind the previous frame. A press or click
+  // that finds nothing on screen does nothing (it is not queued).
+  const viewerShownAsset = (): MosaAsset | null => {
+    if (!previewRef.current) return null
+    const current = shownAssetNow()
+    return current && viewerShownIdRef.current === current.id ? current : null
+  }
+  // ... and only while no other viewer operation is still waiting for its answer.
+  const viewerActionTarget = (): MosaAsset | null => viewerOpRef.current ? null : viewerShownAsset()
+  const beginViewerOp = (assetId: string): ViewerOp => {
+    const op: ViewerOp = { id: ++viewerOpSeqRef.current, project: projectRef.current, viewKey: viewKeyRef.current, session: viewerSessionRef.current, assetId }
+    viewerOpRef.current = op
+    return op
+  }
+  const endViewerOp = (op: ViewerOp | null) => {
+    if (!op || viewerOpRef.current !== op) return
+    viewerOpRef.current = null
+    // The sync was held back while the operation decided where the viewer goes.
+    librarySyncRef.current?.schedule()
   }
   useEffect(() => {
-    const gate = viewerDeleteGateRef.current
-    if (gate === null) return
-    if (!preview || (gate !== VIEWER_DELETE_PENDING && asset?.id !== gate)) viewerDeleteGateRef.current = null
-  }, [preview, asset?.id])
+    if (preview) viewerSessionRef.current += 1
+    else viewerShownIdRef.current = null
+  }, [preview])
   useEffect(() => {
     if (canvasOpen && !asset) setCanvasOpen(false)
   }, [canvasOpen, asset])
@@ -1467,9 +1500,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   const tagItemsKey = tagItems.join("\n")
   const collapsedTagCount = expandedTags ? tagItems.length : Math.max(1, Math.min(tagFitCount, tagItems.length))
   const visible = assets
-  // What the viewer pages through: the loaded rows minus the ones already on
-  // their way out.
-  const viewerList = leavingIds.size ? visible.filter(a => !leavingIds.has(a.id)) : visible
+  const viewerList = visible
   // Previews of the assets the arrow keys reach next, decoded ahead by the viewer.
   const shownModelRef = useRef<MasonryModel | null>(null)
   // The gallery card's own picture (same src, candidates and size hint), so the
@@ -1695,8 +1726,14 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   // same-tick re-entrancy (scroll listener + IntersectionObserver firing
   // together), which used to send duplicate page requests with one cursor.
   const loadingMoreRef = useRef(false)
-  const fetchNextPage = async (): Promise<MosaAsset[] | null> => {
-    if (!nextCursor || loadingMoreRef.current || loading) return null
+  // The next page, with an answer that says what happened: merged (the rows are
+  // in the list), end (no cursor left), busy (a page is already on its way),
+  // stale (the view changed under the request), failed (the request failed:
+  // that is not the end of the list).
+  const loadNextPage = async (): Promise<NextPageResult> => {
+    const requestCursor = nextCursorRef.current
+    if (!requestCursor) return { status: "end" }
+    if (loadingMoreRef.current || galleryLoadingRef.current) return { status: "busy" }
     // The request is pinned to the view it was issued for: a project, search,
     // filter or sort change (or a same-view window reload) aborts it outright
     // and the post-await checks discard anything that still slipped through,
@@ -1704,7 +1741,6 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     // no longer belongs to.
     const requestViewKey = viewKeyRef.current
     const requestGeneration = loadGenerationRef.current
-    const requestCursor = nextCursor
     const baselineAtStart = librarySyncRef.current?.getBaseline() ?? null
     const controller = new AbortController()
     paginationAbortRef.current = controller
@@ -1713,29 +1749,37 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     try {
       const page = await fetchAssetPage(buildQuery(requestCursor), { cursor: requestCursor, signal: controller.signal })
       if (controller.signal.aborted || viewKeyRef.current !== requestViewKey
-        || loadGenerationRef.current !== requestGeneration) return null
+        || loadGenerationRef.current !== requestGeneration) return { status: "stale" }
       // Compute outside setState: the updater runs at render time, long after
-      // the viewer needs the merged list to step across the boundary.
-      const seen = new Set(assetsRef.current.map(item => item.id))
-      const merged = [...assetsRef.current, ...page.assets.filter(item => !seen.has(item.id))]
+      // the viewer needs the merged list to step across the boundary. Rows this
+      // client has since removed never come back with a page that was already
+      // on its way.
+      const merged = mergeNextPage(assetsRef.current, page.assets, removedLocallyRef.current)
+      assetsRef.current = merged
+      nextCursorRef.current = page.nextCursor
       setAssets(merged)
       setNextCursor(page.nextCursor)
       // The window now covers the library up to this page's revision too.
       librarySyncRef.current?.notePageRevision(page.revision, baselineAtStart)
-      return merged
+      return { status: "merged", merged }
     } catch (error) {
-      if (!controller.signal.aborted) notify(errorMessage(error, language))
-      return null
+      if (controller.signal.aborted) return { status: "stale" }
+      notify(errorMessage(error, language))
+      return { status: "failed" }
     }
     finally {
       loadingMoreRef.current = false
       setLoadingMore(false)
     }
   }
+  const fetchNextPage = async (): Promise<MosaAsset[] | null> => {
+    const result = await loadNextPage()
+    return result.status === "merged" ? result.merged : null
+  }
   // Async work that outlives a render (a delete stepping the viewer onto the
   // next page) always calls the freshest closure, never the one it started in.
-  const fetchNextPageRef = useRef(fetchNextPage)
-  fetchNextPageRef.current = fetchNextPage
+  const loadNextPageRef = useRef(loadNextPage)
+  loadNextPageRef.current = loadNextPage
   // ── gallery windowing ──
   // Above the threshold only masonry items near the viewport stay mounted.
   const windowingActive = assets.length > GALLERY_MOUNT_ALL_THRESHOLD
@@ -2276,7 +2320,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   // pushing: a view that died under the user (stack dissolved, group deleted
   // or renamed elsewhere) rewrites itself into its exit target, so going back
   // never returns to the dead view (review 中10).
-  const goTo = (partial: Partial<NavSnapshot>, options?: { replace?: boolean }) => {
+  const goTo = (partial: Partial<NavSnapshot>, options?: { replace?: boolean; keepViewer?: boolean }) => {
     setNavHistory(old => {
       const next: NavSnapshot = { active, stackId, stackName, query: debouncedQuery, sortOrder, assetType, ...partial }
       if (options?.replace) {
@@ -2295,15 +2339,18 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     if (partial.query !== undefined) { setQuery(partial.query); setDebouncedQuery(partial.query) }
     if (partial.sortOrder !== undefined) setSortOrder(partial.sortOrder)
     if (partial.assetType !== undefined) setAssetType(partial.assetType)
-    setPreview(false)
+    if (!options?.keepViewer) setPreview(false)
     if (partial.active !== undefined || partial.stackId !== undefined || partial.query !== undefined) setCanvasOpen(false)
   }
   // The stack view is gone (dissolved, emptied, or was never there again):
   // back to the pre-stack view — same active/search/sort, stackId cleared —
   // replacing the current history entry.
-  const exitStackReplace = () => {
+  const exitStackReplace = (keepViewer = false) => {
     if (!stackId) return
-    goTo({ stackId: "", stackName: "" }, { replace: true })
+    // The viewer's picture is handed to the outer page as the one to show, so
+    // the view change does not reset the selection off it.
+    if (keepViewer && selectionRef.current.selected) pendingInspectRef.current = selectionRef.current.selected
+    goTo({ stackId: "", stackName: "" }, { replace: true, keepViewer })
   }
   // The viewed group no longer exists (deleted elsewhere, or renamed away by
   // a batch this client dropped): fall back to 所有素材, replacing the
@@ -2594,7 +2641,9 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     if (stackId) {
       const stackDead = stackViewDead(commit.stack)
         || commit.classify.dissolvedStacks.includes(stackId)
-      if (stackDead) exitStackReplace()
+      // The stack page is gone, the picture the viewer shows is not: it stays
+      // open on that picture while the view behind it moves to the outer page.
+      if (stackDead) exitStackReplace(previewRef.current)
     } else if (active.startsWith("group:")) {
       const name = active.slice("group:".length)
       if (commit.classify.deletedGroups.includes(name)) {
@@ -4278,20 +4327,41 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   // restored out of the trash, permanently deleted). Resolves to the picture
   // that takes its place: the old next one, the previous one after the last
   // loaded card, and — when the loaded list ends but the server has another
-  // page — the first card of that page. Empty means nothing is left to show.
-  const viewerSuccessor = async (viewedId: string, leaving: ReadonlySet<string>): Promise<string> => {
-    let ids = assetsRef.current.map(item => item.id)
-    let pick = viewerSuccessorAfterRemoval(ids, viewedId, leaving)
-    if (pick.needsMore && nextCursorRef.current) {
-      // A page that is already on its way is waited for, never raced.
-      const giveUp = Date.now() + 4000
-      while (loadingMoreRef.current && Date.now() < giveUp) await new Promise(resolve => window.setTimeout(resolve, 40))
-      ids = assetsRef.current.map(item => item.id)
-      if (nextCursorRef.current && !loadingMoreRef.current) {
-        const merged = await fetchNextPageRef.current()
-        if (merged) ids = merged.map(item => item.id)
+  // page — the first card of that page. Empty means nothing is left to show;
+  // null means the view this belongs to is gone. `startIds` is the list as it
+  // was when the operation began, so the order never depends on what a sync
+  // did to the list since. A page that is already on its way is waited for
+  // (however long it takes); a failed page is retried, and only a request that
+  // keeps failing falls back to the previous picture.
+  const viewerSuccessor = async (viewedId: string, leaving: ReadonlySet<string>, startIds: readonly string[], intact: () => boolean): Promise<string | null> => {
+    const ids = [...startIds]
+    const known = new Set(ids)
+    const absorb = (list: readonly MosaAsset[]) => {
+      for (const item of list) {
+        if (known.has(item.id) || removedLocallyRef.current.has(item.id)) continue
+        known.add(item.id)
+        ids.push(item.id)
       }
-      pick = viewerSuccessorAfterRemoval(ids, viewedId, leaving)
+    }
+    const pause = (ms: number) => new Promise(resolve => window.setTimeout(resolve, ms))
+    absorb(assetsRef.current)
+    let pick = viewerSuccessorAfterRemoval(ids, viewedId, leaving)
+    let failures = 0
+    while (pick.needsMore && nextCursorRef.current) {
+      if (!intact()) return null
+      if (loadingMoreRef.current || galleryLoadingRef.current) { await pause(40); continue }
+      const result = await loadNextPageRef.current()
+      if (!intact()) return null
+      if (result.status === "merged") { absorb(result.merged); pick = viewerSuccessorAfterRemoval(ids, viewedId, leaving); continue }
+      if (result.status === "busy") { await pause(40); continue }
+      if (result.status === "failed") {
+        failures += 1
+        if (failures >= 3) break
+        await pause(400 * failures)
+        continue
+      }
+      if (result.status === "stale") return null
+      break
     }
     return pick.id
   }
@@ -4300,6 +4370,35 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   // picture, so no batch picked earlier (⌘A inside the viewer, say) stays
   // armed for the next Delete.
   const selectViewerPicture = (successor: string) => applySelection([], successor)
+  // What an operation's answer may touch: only the project and view it began
+  // in. Once either has changed, the answer leaves the list, the selection and
+  // the viewer alone (the live sync owns the new view).
+  const removalScope = () => ({ project: projectRef.current, viewKey: viewKeyRef.current })
+  const scopeIntact = (scope: { project: string; viewKey: string }) => projectRef.current === scope.project && viewKeyRef.current === scope.viewKey
+  // The server confirmed `gone` leaving the view: drop the rows and, when the
+  // viewer shows one of them, step it to the picture that takes its place (it
+  // closes only when nothing is left). While this waits for a page, the live
+  // sync is held back (isPaused), so the decision is made here, once.
+  const settleRemoval = async (gone: ReadonlySet<string>, startIds: readonly string[], scope: { project: string; viewKey: string }): Promise<{ applied: boolean; closed: boolean }> => {
+    if (!scopeIntact(scope)) return { applied: false, closed: false }
+    for (const id of gone) removedLocallyRef.current.add(id)
+    const shownBefore = previewRef.current ? shownAssetNow() : undefined
+    let successor: string | null = ""
+    if (shownBefore && gone.has(shownBefore.id)) successor = await viewerSuccessor(shownBefore.id, gone, startIds, () => scopeIntact(scope))
+    if (successor === null || !scopeIntact(scope)) return { applied: false, closed: false }
+    setAssets(old => old.filter(a => !gone.has(a.id)))
+    let closed = false
+    const shownNow = previewRef.current ? shownAssetNow() : undefined
+    if (shownNow) {
+      if (gone.has(shownNow.id)) {
+        // The viewer paged onto another removed picture meanwhile: step from there.
+        const target = shownNow.id === shownBefore?.id ? successor : viewerSuccessorAfterRemoval(startIds, shownNow.id, gone).id
+        if (target) selectViewerPicture(target)
+        else { applySelection([], ""); setPreview(false); closed = true }
+      }
+    } else applySelection([], gone.has(selectionRef.current.selected) ? "" : selectionRef.current.selected)
+    return { applied: true, closed }
+  }
   const remove = async (targetIds: string[], resolved = false) => {
     // The ids were fixed when the delete was requested (the menu's batch, the
     // selection a key press found, or the ones the dialog names). The
@@ -4308,13 +4407,17 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     // already hold every stack member: the dialog counted exactly these.
     const selection = targetIds
     if (!selection.length) return
-    // One delete from the viewer at a time: until the picture that takes its
-    // place is on screen, another press has nothing valid to act on.
+    // From the viewer, a delete starts only on a picture that is on screen and
+    // only while no other viewer operation is waiting for its answer; the
+    // operation then holds the viewer until it has decided where it goes.
+    let op: ViewerOp | null = null
     if (previewRef.current) {
-      if (viewerDeleteGateRef.current !== null) return
-      viewerDeleteGateRef.current = VIEWER_DELETE_PENDING
+      const target = viewerActionTarget()
+      if (!target) return
+      op = beginViewerOp(target.id)
     }
-    let stepped = false
+    const scope = removalScope()
+    const startIds = assetsRef.current.map(item => item.id)
     let closedViewer = false
     // The undo restores against the project the deletion ran in, even if the
     // user has switched projects by the time the button is pressed.
@@ -4345,16 +4448,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       // that just left, it steps to the card that takes its place instead of
       // closing (the gallery never sees the in-between state, the rows and the
       // new picture change in one batch).
-      const shownBefore = previewRef.current ? shownAssetNow() : undefined
-      const successor = shownBefore && moved.has(shownBefore.id) ? await viewerSuccessor(shownBefore.id, moved) : ""
-      setAssets(old => old.filter(a => !moved.has(a.id)))
-      const shownNow = previewRef.current ? shownAssetNow() : undefined
-      if (shownNow) {
-        if (moved.has(shownNow.id)) {
-          if (successor) { viewerDeleteGateRef.current = successor; selectViewerPicture(successor); stepped = true }
-          else { applySelection([], ""); setPreview(false); closedViewer = true }
-        }
-      } else applySelection([], moved.has(selectionRef.current.selected) ? "" : selectionRef.current.selected)
+      closedViewer = (await settleRemoval(moved, startIds, scope)).closed
       // A partial failure still offers undo for the rows that did move. The
       // toast rides over the viewer when it stays open, so undo stays in reach.
       notifyWithAction(outcome.failed
@@ -4367,7 +4461,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       }, 6000, previewRef.current && !closedViewer)
       scheduleSync()
     } catch (error) { notify(errorMessage(error, language)) }
-    finally { if (!stepped) viewerDeleteGateRef.current = null }
+    finally { endViewerOp(op) }
   }
   // Undo for a move-to-trash: restore exactly the ids the server confirmed
   // moving, then reload whatever view is current (the user may have navigated
@@ -4376,7 +4470,12 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     if (!ids.length) return
     try {
       const outcome = await restoreAssets(originProject, ids)
-      refreshCurrentView()
+      for (const id of ids) if (!outcome.failedIds.includes(id)) removedLocallyRef.current.delete(id)
+      // The viewer keeps its place: the restored rows come back through the
+      // live sync, which merges them into the window as it is (a full reload
+      // would cut the window back to what a first page holds).
+      if (previewRef.current) scheduleSync()
+      else refreshCurrentView()
       notifyBatchOutcome(ids.filter(id => !outcome.failedIds.includes(id)).length, outcome.failed, {
         single: "已恢复 1 个素材", multi: "已恢复 {count} 个素材",
         partialSingle: "已恢复 1 个素材，{failed} 个无法恢复", partialMulti: "已恢复 {count} 个素材，{failed} 个无法恢复",
@@ -4397,12 +4496,19 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     setDeleteSubjectNow(deleteSubject(ids, names))
     setDeleting(true)
   }
+  // In the viewer the three entries (toolbar, Delete key, menu) belong to the
+  // picture on screen. A menu opened on a picture that is no longer the one on
+  // screen has no say: its frozen target must be that picture.
+  const viewerEntryTarget = (targetIds?: string[]): { asset: MosaAsset | null; blocked: boolean } => {
+    if (!previewRef.current) return { asset: null, blocked: false }
+    const target = viewerActionTarget()
+    if (!target) return { asset: null, blocked: true }
+    if (targetIds?.length && !(targetIds.length === 1 && targetIds[0] === target.id)) return { asset: null, blocked: true }
+    return { asset: target, blocked: false }
+  }
   const requestDelete = (targetIds?: string[]) => {
-    // In the viewer the delete belongs to the picture on screen, whatever was
-    // selected before the viewer opened, and never starts while the previous
-    // one is still on its way out.
-    const viewerShown = previewRef.current ? shownAssetNow() : undefined
-    if (previewRef.current && (!viewerShown || viewerDeleteGateRef.current !== null)) return
+    const { asset: viewerShown, blocked } = viewerEntryTarget(targetIds)
+    if (blocked) return
     setMenu(null)
     // A card menu that is still on its way must not open over the dialog.
     menuRequestRef.current += 1
@@ -4436,27 +4542,22 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   // selected) back into the library; confirmed rows leave the trash view.
   const restoreSelection = async (targetIds?: string[], clicked?: MosaAsset) => {
     // The viewer restores the picture it shows, not the batch picked before it opened.
-    const viewerShown = previewRef.current ? shownAssetNow() : undefined
+    const { asset: viewerShown, blocked } = viewerEntryTarget(targetIds)
+    if (blocked) return
     const ids = viewerShown ? [viewerShown.id]
       : targetIds?.length ? [...targetIds] : selectionIds.length ? [...selectionIds] : asset ? [asset.id] : []
     if (!ids.length) return
+    const op = viewerShown ? beginViewerOp(viewerShown.id) : null
+    const scope = removalScope()
+    const startIds = assetsRef.current.map(item => item.id)
     try {
       const outcome = await restoreAssets(clicked?.project_id ?? asset?.project_id ?? project, ids)
       setMenu(null)
       const restored = new Set(ids.filter(id => !outcome.failedIds.includes(id)))
-      const shownBefore = previewRef.current ? shownAssetNow() : undefined
-      if (shownBefore) {
-        // Restored out of the trash view: the viewer steps to the picture that
-        // takes its place, like a delete does.
-        if (restored.has(shownBefore.id)) {
-          const successor = await viewerSuccessor(shownBefore.id, restored)
-          setAssets(old => old.filter(a => !restored.has(a.id)))
-          if (previewRef.current && shownAssetNow()?.id === shownBefore.id) {
-            if (successor) selectViewerPicture(successor)
-            else { applySelection([], ""); setPreview(false) }
-          }
-        }
-      } else applySelection([], "")
+      // Restored out of the trash view: the viewer steps to the picture that
+      // takes its place, like a delete does.
+      if (viewerShown) { if (restored.size) await settleRemoval(restored, startIds, scope) }
+      else applySelection([], "")
       notifyBatchOutcome(restored.size, outcome.failed, {
         single: "已恢复 1 个素材", multi: "已恢复 {count} 个素材",
         partialSingle: "已恢复 1 个素材，{failed} 个无法恢复", partialMulti: "已恢复 {count} 个素材，{failed} 个无法恢复",
@@ -4464,33 +4565,41 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       })
       scheduleSync()
     } catch (error) { notify(errorMessage(error, language)) }
+    finally { endViewerOp(op) }
   }
-  // Permanent delete from trash: the viewer closes first when it is showing a
-  // victim, so a playing video file cannot hold the media open mid-delete.
+  // A video the viewer is playing holds its file open, which blocks deleting
+  // it (Windows refuses). Before the request the viewer lets go of the media:
+  // the player is taken off the stage and its source cleared. A picture needs
+  // none of this, so the viewer stays on it until the server has answered.
+  const releaseViewerMedia = async (assetId: string) => {
+    flushSync(() => setReleasedMediaId(assetId))
+    document.querySelectorAll<HTMLVideoElement>(".image-viewer video").forEach(video => { video.pause(); video.removeAttribute("src"); video.load() })
+    await new Promise(resolve => window.setTimeout(resolve, 0))
+  }
+  // Permanent delete from trash. The viewer steps off a victim only once the
+  // server has confirmed it (a refusal leaves it where it was); a playing
+  // video is released first.
   const confirmPermanentDelete = async () => {
     const ids = permanentDeleteIds || []
     setPermanentDeleteIds(null)
     if (!ids.length) return
+    let viewerShown: MosaAsset | null = null
+    if (previewRef.current) {
+      const entry = viewerEntryTarget(ids)
+      if (entry.blocked || !entry.asset) return
+      viewerShown = entry.asset
+    }
+    const op = viewerShown ? beginViewerOp(viewerShown.id) : null
+    const scope = removalScope()
+    const startIds = assetsRef.current.map(item => item.id)
+    let released = false
     try {
-      // The viewer leaves a victim before its file goes (a playing video must
-      // not hold the media open mid-delete): it steps to the picture that
-      // takes its place, and only an empty view closes it.
-      const shownBefore = previewRef.current ? shownAssetNow() : undefined
-      const victims = new Set(ids)
-      if (shownBefore && victims.has(shownBefore.id)) {
-        const successor = await viewerSuccessor(shownBefore.id, victims)
-        if (previewRef.current && shownAssetNow()?.id === shownBefore.id) {
-          setLeavingIds(victims)
-          if (successor) selectViewerPicture(successor)
-          else setPreview(false)
-        }
-      }
-      const outcome = await permanentlyDeleteAssets(project, ids)
+      if (viewerShown?.mediaKind === "video") { released = true; await releaseViewerMedia(viewerShown.id) }
+      const outcome = await permanentlyDeleteAssets(scope.project, ids)
       if (!outcome.succeeded) { notify("无法永久删除素材"); return }
       const deleted = new Set(ids.filter(id => !outcome.failedIds.includes(id)))
-      for (const id of deleted) assetNoteDrafts.forget(project, id)
-      setAssets(old => old.filter(a => !deleted.has(a.id)))
-      applySelection([], deleted.has(selectionRef.current.selected) ? "" : selectionRef.current.selected)
+      for (const id of deleted) assetNoteDrafts.forget(scope.project, id)
+      await settleRemoval(deleted, startIds, scope)
       notifyBatchOutcome(deleted.size, outcome.failed, {
         single: "已永久删除 1 个素材", multi: "已永久删除 {count} 个素材",
         partialSingle: "已永久删除 1 个素材，{failed} 个无法删除", partialMulti: "已永久删除 {count} 个素材，{failed} 个无法删除",
@@ -4498,7 +4607,10 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       })
       scheduleSync()
     } catch (error) { notify(errorMessage(error, language)) }
-    finally { setLeavingIds(old => old.size ? new Set() : old) }
+    finally {
+      if (released) setReleasedMediaId("")
+      endViewerOp(op)
+    }
   }
   const confirmEmptyTrash = async () => {
     setEmptyTrashConfirm(false)
@@ -5203,7 +5315,10 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     }
     else if (id === "export") exportAsset(clicked)
     else if (id === "restore-selection") void restoreSelection(ids, clicked)
-    else if (id === "permanent-delete") setPermanentDeleteIds(ids)
+    else if (id === "permanent-delete") {
+      if (previewRef.current && !viewerEntryTarget(ids).asset) return
+      setPermanentDeleteIds(ids)
+    }
     else if (id === "empty-trash") {
       if ((navigation?.trash ?? 0) > 0) setEmptyTrashConfirm(true)
     }
@@ -5915,7 +6030,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
           </div>
         </header>
         {preview ? (
-          <ImageViewer assetKey={asset?.id} width={asset?.width || 768} height={asset?.height || 1170} src={asset?.preview_url || asset?.image_url} originalSrc={asset?.mediaKind === "video" ? undefined : asset?.image_url} isVideo={asset?.mediaKind === "video"} animated={asset?.animated} language={language} disabled={settings || deleting || !!menu} fullscreen={viewerFullscreen} onNavigate={navigateAsset} onToggleFullscreen={() => setViewerFullscreen(v => !v)} onShown={viewerPictureShown} onContextMenu={(x, y) => { if (asset) openAssetMenu(asset, x, y) }} onOpenLocation={() => void revealAssetPath()} message={toast && !(toast.overViewer && toast.action) ? toast.text : ""} openLocationLabel={isMacPlatform() ? tr("在访达中显示") : tr("在文件资源管理器中显示")} thumbSrc={viewerUnderlay?.src} thumbSrcSet={viewerUnderlay?.srcSet} thumbSizes={viewerUnderlay?.sizes} prefetchSrcs={viewerPrefetchSrcs} />
+          <ImageViewer assetKey={asset?.id} width={asset?.width || 768} height={asset?.height || 1170} src={asset && asset.id === releasedMediaId ? undefined : asset?.preview_url || asset?.image_url} originalSrc={asset?.mediaKind === "video" ? undefined : asset?.image_url} isVideo={asset?.mediaKind === "video"} animated={asset?.animated} language={language} disabled={settings || deleting || !!menu} fullscreen={viewerFullscreen} onNavigate={navigateAsset} onToggleFullscreen={() => setViewerFullscreen(v => !v)} onShown={viewerPictureShown} onContextMenu={(x, y) => { const shown = viewerShownAsset(); if (shown) void openAssetMenu(shown, x, y) }} onOpenLocation={() => void revealAssetPath()} message={toast && !(toast.overViewer && toast.action) ? toast.text : ""} openLocationLabel={isMacPlatform() ? tr("在访达中显示") : tr("在文件资源管理器中显示")} thumbSrc={viewerUnderlay?.src} thumbSrcSet={viewerUnderlay?.srcSet} thumbSizes={viewerUnderlay?.sizes} prefetchSrcs={viewerPrefetchSrcs} />
         ) : pinterestActive ? (
           <PinterestView
             key={pinterestViewKey}

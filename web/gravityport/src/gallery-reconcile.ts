@@ -480,3 +480,16 @@ export function viewerSuccessorAfterRemoval(
   }
   return { id: "", needsMore: true }
 }
+
+/** The loaded list with a freshly fetched page appended. A row already in the
+ * list is not added twice, and a row this client has removed since the page
+ * was requested (`removed`) is not added back: a slow page that was read before
+ * the removal must not bring it back to life. */
+export function mergeNextPage<T extends { id: string }>(
+  current: readonly T[],
+  pageRows: readonly T[],
+  removed: ReadonlySet<string>,
+): T[] {
+  const seen = new Set(current.map(item => item.id))
+  return [...current, ...pageRows.filter(item => !seen.has(item.id) && !removed.has(item.id))]
+}

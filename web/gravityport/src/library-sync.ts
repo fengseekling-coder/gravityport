@@ -162,6 +162,10 @@ const snapshotIsStale = (view: LibrarySyncView, fresh: LibrarySyncView, mutation
   if (fresh.generation !== view.generation) return true
   if (fresh.nextCursor !== view.nextCursor) return true
   if (freshEpoch !== mutationEpoch) return true
+  // The picture the viewer is on decides where a merge may move it: when the
+  // user paged on while the rows were being read, the answer was computed for
+  // a place the viewer has already left.
+  if ((view.viewerOpen || fresh.viewerOpen) && fresh.viewedId !== view.viewedId) return true
   if (fresh.cards.length !== view.cards.length) return true
   for (let index = 0; index < view.cards.length; index += 1) {
     if (fresh.cards[index] !== view.cards[index]) return true
@@ -420,6 +424,13 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
         }
         if (freshMutation.pending > 0) {
           waitForMutationsToSettle()
+          break
+        }
+        // A local operation (the viewer's delete deciding where to go) took the
+        // stage while the rows were read: it decides first; this merge runs
+        // again once it is done.
+        if (deps.isPaused()) {
+          pendingAfterPause = true
           break
         }
 

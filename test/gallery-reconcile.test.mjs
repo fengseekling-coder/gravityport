@@ -345,4 +345,11 @@ describe("viewerSuccessorAfterRemoval", () => {
   it("falls back to the first surviving card when the viewed one is not in the list", () => {
     assert.deepEqual(reconcile.viewerSuccessorAfterRemoval(["a", "b"], "x", gone("x", "a")), { id: "b", needsMore: false });
   });
+
+  it("mergeNextPage appends only rows that are new and not removed since the page was asked for", () => {
+    const rows = (...ids) => ids.map(id => ({ id }));
+    assert.deepEqual(reconcile.mergeNextPage(rows("a", "b"), rows("b", "c", "d"), new Set(["c"])).map(row => row.id), ["a", "b", "d"]);
+    assert.deepEqual(reconcile.mergeNextPage(rows("a"), rows("b"), new Set()).map(row => row.id), ["a", "b"]);
+    assert.deepEqual(reconcile.mergeNextPage(rows("a"), rows("x"), new Set(["x"])).map(row => row.id), ["a"]);
+  });
 });

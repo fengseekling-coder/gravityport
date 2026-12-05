@@ -492,6 +492,54 @@ describe("library-sync controller", () => {
     }
   });
 
+  it("a merge read for a picture the viewer has since left is discarded and run again for the picture it is on", async () => {
+    const h = createHarness();
+    h.library.addAsset("a1");
+    h.library.addAsset("a2");
+    h.library.addAsset("a3");
+    await h.sync.ensureBaseline("default");
+    await h.loadPage(["a3", "a2", "a1"]);
+    h.currentView.viewedId = "a2";
+    const gate = deferred();
+    const original = h.library.fetchRows;
+    h.library.fetchRows = async (...args) => { await gate.promise; return original(...args) };
+    h.library.assets.delete("a2");
+    h.library.addAsset("a4"); // a journaled change of any kind keeps the sync reading rows
+    h.sync.schedule();
+    await h.settle();
+    // The user pages on to a3 while the rows are still being read.
+    h.currentView.viewedId = "a3";
+    gate.resolve();
+    await h.settle();
+    await h.settle();
+    await h.settle();
+    assert.ok(h.commits.every(commit => commit.viewer.action !== "move" || commit.viewer.id === "a3" || commit.viewer.id === "a4"), JSON.stringify(h.commits.map(commit => commit.viewer)));
+    assert.ok(h.commits.length >= 1, "the change is merged in the end");
+  });
+
+  it("a merge that finishes while a local operation holds the stage waits for it", async () => {
+    let held = false;
+    const h = createHarness({ paused: () => held });
+    h.library.addAsset("a1");
+    await h.sync.ensureBaseline("default");
+    await h.loadPage(["a1"]);
+    const gate = deferred();
+    const original = h.library.fetchRows;
+    h.library.fetchRows = async (...args) => { await gate.promise; return original(...args) };
+    h.library.addAsset("a2");
+    h.sync.schedule();
+    await h.settle();
+    held = true; // the operation starts while the rows are in flight
+    gate.resolve();
+    await h.settle();
+    assert.equal(h.commits.length, 0, "nothing lands while the operation decides");
+    held = false;
+    h.sync.schedule();
+    await h.settle();
+    assert.equal(h.commits.length, 1);
+    assert.deepEqual(ids(h.commits[0].cards), ["a2", "a1"]);
+  });
+
   it("waits for in-flight mutations before merging, then runs once", async () => {
     const h = createHarness();
     h.library.addAsset("a1");
