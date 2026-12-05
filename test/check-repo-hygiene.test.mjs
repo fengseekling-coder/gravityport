@@ -144,6 +144,31 @@ test("working documents: ordinary source, env templates and look-alike names pas
   for (const path of clean) assert.deepEqual(checkPath(path), [], path);
 });
 
+test("working documents: private archives, AI tool folders and local notes are flagged", () => {
+  const flagged = [
+    "文档/00-索引.md",
+    "素材/日志/run.txt",
+    ".claude/settings.local.json",
+    "web/.impeccable/state.json",
+    ".oil-ui/notes.md",
+    "CLAUDE.local.md",
+    "packages/x/CLAUDE.local.md",
+  ];
+  for (const path of flagged) assert.deepEqual(rules(checkPath(path)), ["work-doc"], path);
+  for (const path of ["CLAUDE.md", "docs/claude-notes.md", "lib/文档.mjs"]) assert.deepEqual(checkPath(path), [], path);
+});
+
+test("key files: certificates and provisioning files are flagged, public keys pass", () => {
+  for (const path of ["signing/id.p12", "AuthKey_ABC.p8", "a/b/login.keychain-db", "x/App.mobileprovision", "UP.P12"]) {
+    assert.deepEqual(rules(checkPath(path)), ["key-file"], path);
+  }
+  for (const path of ["scripts/release-keys/release-manifest-backup-public.pem", "docs/p12-notes.md", "lib/p8.mjs"]) {
+    assert.deepEqual(checkPath(path), [], path);
+  }
+  assert.deepEqual(rules(scanText(`x\n${privateKeyHeader()}\n`)), ["secret"]);
+  assert.deepEqual(rules(scanText(["-----BEGIN ", "EC PRIVATE KEY", "-----"].join(""))), ["secret"]);
+});
+
 test("big files: only files above the limit are flagged", () => {
   assert.equal(MAX_FILE_BYTES, 5 * 1024 * 1024);
   assert.deepEqual(rules(checkPath("data/blob.bin", MAX_FILE_BYTES + 1)), ["big-file"]);

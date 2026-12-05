@@ -27,16 +27,21 @@ export const MEDIA_ALLOWED_PATHS = [
   "web/gravityport/public/",
 ];
 
-export const RULES = ["secret", "private-path", "work-doc", "big-file", "media"];
+export const RULES = ["secret", "private-path", "work-doc", "key-file", "big-file", "media"];
 
 const MEDIA_EXTENSION = /\.(?:png|jpe?g|webp|gif|mp4|mov)$/i;
 // Never worth reading as text.
 const BINARY_EXTENSION = /\.(?:png|jpe?g|webp|gif|mp4|mov|ico|icns|pdf|zip|gz|woff2?|ttf|otf|mp3|wav|webm)$/i;
 
 // Segments or words that mark a working document. Chinese words match anywhere
-// in the path; "tasks" and "宣传" must be a whole directory name.
+// in the path; the directory names must be a whole directory name. The last
+// group is private archives (文档, 素材) and AI tool state that must stay outside the repo.
 const WORK_DOC_WORDS = ["交接", "任务单", "任务书"];
-const WORK_DOC_DIRECTORIES = new Set(["tasks", "宣传"]);
+const WORK_DOC_DIRECTORIES = new Set(["tasks", "宣传", "文档", "素材", ".claude", ".impeccable", ".oil-ui"]);
+const WORK_DOC_FILES = new Set(["CLAUDE.local.md"]);
+// Signing material that never belongs in git, whatever its content. Public keys
+// (.pem) are fine and are covered by the private-key block content rule instead.
+const KEY_FILE_EXTENSION = /\.(?:p12|p8|keychain-db|mobileprovision)$/i;
 const ENV_TEMPLATE = /^\.env\.(?:example|sample|template)$/i;
 
 const SECRET_PATTERNS = [
@@ -126,9 +131,13 @@ export function checkPath(path, size = 0) {
   const directory = directories.find((segment) => WORK_DOC_DIRECTORIES.has(segment));
   if (word) findings.push({ rule: "work-doc", detail: `path contains "${word}"` });
   else if (directory) findings.push({ rule: "work-doc", detail: `path is inside a "${directory}/" folder` });
+  else if (WORK_DOC_FILES.has(name)) findings.push({ rule: "work-doc", detail: `"${name}" is a local AI notes file` });
   else if (isEnvFile(name)) findings.push({ rule: "work-doc", detail: "environment file" });
   else if (/\.log$/i.test(name)) findings.push({ rule: "work-doc", detail: "log file" });
 
+  if (KEY_FILE_EXTENSION.test(name)) {
+    findings.push({ rule: "key-file", detail: "signing certificate, key or provisioning file" });
+  }
   if (size > MAX_FILE_BYTES) {
     findings.push({ rule: "big-file", detail: `${(size / 1024 / 1024).toFixed(1)} MB, limit is ${MAX_FILE_BYTES / 1024 / 1024} MB` });
   }
@@ -253,7 +262,8 @@ const HOW_TO_FIX = [
   "How to fix / 怎么处理:",
   "  secret        replace it with a placeholder or an env var, and rotate the real one / 换成占位符或环境变量，真密钥要作废重发",
   "  private-path  write /Users/<name>/..., $HOME or ~ instead / 改成 /Users/<name>/...、$HOME 或 ~",
-  "  work-doc      move it out of the repo (handover notes, tasks, promo, logs, .env belong elsewhere) / 挪到仓库外",
+  "  work-doc      move it out of the repo (handover notes, tasks, promo, private archives, AI tool folders, logs, .env belong elsewhere) / 挪到仓库外",
+  "  key-file      certificates and signing keys stay outside the repo; rotate them if they were ever pushed / 证书和签名钥匙留在仓库外，推送过的要作废重发",
   "  big-file      keep it out of git (release assets live in R2/GitHub Releases) / 不要放进仓库",
   "  media         put it in one of the allowed folders (MEDIA_ALLOWED_PATHS at the top of this script) / 放进允许的目录",
   `  If a hit is genuinely needed, add a line to ${ALLOW_FILE}: path | rule | reason / 确实需要才加例外，并写明原因`,
