@@ -411,7 +411,7 @@ type ViewerProps = Omit<Parameters<typeof ImageViewerInner>[0], "viewerKey" | "h
  * failed. It is driven straight on the element, not through state: a flip must
  * never depend on a render landing in time. Keys that never painted (held arrow
  * key) hand nothing over, so the layer keeps the last real picture. */
-export default function ImageViewer({ assetKey, ...props }: ViewerProps & { assetKey: string | undefined }) {
+export default function ImageViewer({ assetKey, onShown, ...props }: ViewerProps & { assetKey: string | undefined, onShown?: (assetKey: string | undefined) => void }) {
   const slot = useRef<HTMLDivElement>(null)
   const layer = useRef<HTMLImageElement | null>(null)
   const currentKey = useRef(assetKey)
@@ -425,7 +425,19 @@ export default function ImageViewer({ assetKey, ...props }: ViewerProps & { asse
     if (layer.current && hasFrame.current && !props.isVideo) layer.current.style.visibility = "visible"
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [assetKey])
-  const release = useRef((key: string | undefined) => { if (key === currentKey.current) hide() })
+  // Told once per picture, at the very moment the held frame is released: the
+  // asset now has something on screen (the same test, not a second one).
+  const onShownRef = useRef(onShown)
+  onShownRef.current = onShown
+  const shownKey = useRef<string | undefined | null>(null)
+  const release = useRef((key: string | undefined) => {
+    if (key !== currentKey.current) return
+    hide()
+    if (shownKey.current !== key) {
+      shownKey.current = key
+      onShownRef.current?.(key)
+    }
+  })
   const painted = useRef<{ key: string | undefined; element: HTMLImageElement } | null>(null)
   const onFrame = useRef((key: string | undefined, element: HTMLImageElement) => {
     if (key === currentKey.current) painted.current = { key, element }

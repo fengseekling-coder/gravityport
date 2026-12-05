@@ -315,6 +315,7 @@ export default function App() {
   const [importReviewBusy, setImportReviewBusy] = useState(false)
 // 任务 359（S-03 / EMPTY-02）：loadError 存错误本身，渲染时再翻译——
 // version-mismatch 与 project-switch 各有固定句且前者不显示「重试」。
+const VIEWER_DELETE_PENDING = "\0pending"
 type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } | { kind: "load"; error: unknown } | null
   const [loadError, setLoadError] = useState<LoadErrorState>(null)
   // The view key of the list the grid holds (set when a load commits). The
@@ -427,6 +428,8 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   // picture to be on screen).
   const previewRef = useRef(false)
   previewRef.current = preview
+  // null: free. VIEWER_DELETE_PENDING: a request is in flight. Otherwise the id
+  // of the picture the viewer stepped to: free again once that one is drawn.
   const viewerDeleteGateRef = useRef<string | null>(null)
   // Rows a permanent delete is about to remove: the viewer has already stepped
   // off them, so its counter and paging skip them while the request runs.
@@ -1430,11 +1433,19 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     const list = assetsRef.current
     return list.find(item => item.id === selectionRef.current.selected) || list[0]
   }
-  // A delete started from the viewer is over once the viewer shows another
-  // picture (or is gone): only then may the next delete begin.
+  // A delete started from the viewer is over once the picture that took its
+  // place is actually drawn (`onShown`), so a held key never deletes a picture
+  // nobody has seen. Every way out of the wait: the request ends without a step
+  // (finally in remove), the stepped-to picture is drawn (viewerPictureShown),
+  // the viewer closes, or the viewer leaves the stepped-to picture (arrows, the
+  // picture removed by a sync).
+  const viewerPictureShown = (key: string | undefined) => {
+    if (key !== undefined && viewerDeleteGateRef.current === key) viewerDeleteGateRef.current = null
+  }
   useEffect(() => {
     const gate = viewerDeleteGateRef.current
-    if (gate !== null && (!preview || asset?.id !== gate)) viewerDeleteGateRef.current = null
+    if (gate === null) return
+    if (!preview || (gate !== VIEWER_DELETE_PENDING && asset?.id !== gate)) viewerDeleteGateRef.current = null
   }, [preview, asset?.id])
   useEffect(() => {
     if (canvasOpen && !asset) setCanvasOpen(false)
@@ -4301,7 +4312,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     // place is on screen, another press has nothing valid to act on.
     if (previewRef.current) {
       if (viewerDeleteGateRef.current !== null) return
-      viewerDeleteGateRef.current = shownAssetNow()?.id ?? ""
+      viewerDeleteGateRef.current = VIEWER_DELETE_PENDING
     }
     let stepped = false
     let closedViewer = false
@@ -4340,7 +4351,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       const shownNow = previewRef.current ? shownAssetNow() : undefined
       if (shownNow) {
         if (moved.has(shownNow.id)) {
-          if (successor) { selectViewerPicture(successor); stepped = true }
+          if (successor) { viewerDeleteGateRef.current = successor; selectViewerPicture(successor); stepped = true }
           else { applySelection([], ""); setPreview(false); closedViewer = true }
         }
       } else applySelection([], moved.has(selectionRef.current.selected) ? "" : selectionRef.current.selected)
@@ -5904,7 +5915,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
           </div>
         </header>
         {preview ? (
-          <ImageViewer assetKey={asset?.id} width={asset?.width || 768} height={asset?.height || 1170} src={asset?.preview_url || asset?.image_url} originalSrc={asset?.mediaKind === "video" ? undefined : asset?.image_url} isVideo={asset?.mediaKind === "video"} animated={asset?.animated} language={language} disabled={settings || deleting || !!menu} fullscreen={viewerFullscreen} onNavigate={navigateAsset} onToggleFullscreen={() => setViewerFullscreen(v => !v)} onContextMenu={(x, y) => { if (asset) openAssetMenu(asset, x, y) }} onOpenLocation={() => void revealAssetPath()} message={toast && !(toast.overViewer && toast.action) ? toast.text : ""} openLocationLabel={isMacPlatform() ? tr("在访达中显示") : tr("在文件资源管理器中显示")} thumbSrc={viewerUnderlay?.src} thumbSrcSet={viewerUnderlay?.srcSet} thumbSizes={viewerUnderlay?.sizes} prefetchSrcs={viewerPrefetchSrcs} />
+          <ImageViewer assetKey={asset?.id} width={asset?.width || 768} height={asset?.height || 1170} src={asset?.preview_url || asset?.image_url} originalSrc={asset?.mediaKind === "video" ? undefined : asset?.image_url} isVideo={asset?.mediaKind === "video"} animated={asset?.animated} language={language} disabled={settings || deleting || !!menu} fullscreen={viewerFullscreen} onNavigate={navigateAsset} onToggleFullscreen={() => setViewerFullscreen(v => !v)} onShown={viewerPictureShown} onContextMenu={(x, y) => { if (asset) openAssetMenu(asset, x, y) }} onOpenLocation={() => void revealAssetPath()} message={toast && !(toast.overViewer && toast.action) ? toast.text : ""} openLocationLabel={isMacPlatform() ? tr("在访达中显示") : tr("在文件资源管理器中显示")} thumbSrc={viewerUnderlay?.src} thumbSrcSet={viewerUnderlay?.srcSet} thumbSizes={viewerUnderlay?.sizes} prefetchSrcs={viewerPrefetchSrcs} />
         ) : pinterestActive ? (
           <PinterestView
             key={pinterestViewKey}
@@ -6321,7 +6332,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
           readable while the viewer is open — that is the moment it fires.
           Gallery toasts keep the historical viewer-exclusion. */}
       {toast && (!preview || toast.overViewer) && (
-        <div className="toast" role="status" aria-live="polite">
+        <div className={preview ? "toast toast-over-viewer" : "toast"} role="status" aria-live="polite">
           <Icon name="info" size={16} />
           {toast.text}
           {toast.action && (

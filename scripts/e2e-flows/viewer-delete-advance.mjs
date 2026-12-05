@@ -25,12 +25,18 @@
 //   leave-view  five operations that only take a picture out of the current
 //               view (mark organized, unfavorite, leave group, leave stack,
 //               remove the searched tag) keep the viewer on that picture
+//   slow-image  previews and thumbnails are held back (Fetch.enable) while Delete
+//               is held down: every picture the delete request names was
+//               already drawn in the viewer (an underlay or the picture, never
+//               just the held previous frame)
+//   slow-burst  presses that land while the picture that took the deleted one's
+//               place is still loading delete nothing
 //   page-end    the last loaded picture with another page still on the server
 //               steps into the next page instead of closing
 //
 // Every check is recorded; the flow fails at the end listing all of them.
 // VDA_ONLY=<scenario,...> narrows a debugging run to the named scenarios.
-import { copyFile, mkdir } from "node:fs/promises";
+import { copyFile, mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { clickCenter, doubleClick, reloadCdpAndWaitForApp } from "./_cdp.mjs";
 import { runDesktopShell } from "./_animated-desktop.mjs";
@@ -107,6 +113,15 @@ export async function run(ctx) {
       window.fetch = async (input, init) => {
         const url = typeof input === 'string' ? input : String(input.url || '');
         const method = String((init && init.method) || (input && input.method) || 'GET').toUpperCase();
+        if (method === 'POST' && url.includes('/api/assets/batch') && /trash/.test(String((init && init.body) || ''))) {
+          const visible = (node) => node.isConnected && getComputedStyle(node).visibility !== 'hidden';
+          const drawn = (node) => node.tagName === 'CANVAS' ? node.width > 1 : node.complete && node.naturalWidth > 1;
+          const parts = Array.from(document.querySelectorAll('.image-viewer .viewer-stage .viewer-image, .image-viewer .viewer-stage .viewer-underlay'));
+          (window.__trashLog = window.__trashLog || []).push({
+            name: document.querySelector('.viewer-title strong')?.textContent || '',
+            shown: parts.some((node) => visible(node) && drawn(node)),
+          });
+        }
         if (method === 'POST' && url.includes('/api/assets/batch') && window.__batchDelay > 0) {
           await new Promise((resolve) => setTimeout(resolve, window.__batchDelay));
         }
@@ -538,6 +553,147 @@ export async function run(ctx) {
         check("leave-tag: the card leaves the search once the viewer is closed", (await evaluate(`document.querySelectorAll('.asset-card[data-asset-id]').length`)) === 3);
       }
     });
+
+    // ───────────────────────────────── slow images ─────────────────────────────────
+    // Previews and thumbnails are held back by the shell's network layer.
+    const slow = { delay: 0, paused: 0 };
+    const slowImages = async () => {
+      await cdp.send("Network.enable");
+      await cdp.send("Network.setCacheDisabled", { cacheDisabled: true });
+      await cdp.send("Fetch.enable", { patterns: ["*/previews/*", "*/thumbnails/*", "*/mediums/*", "*/images/*"].map((urlPattern) => ({ urlPattern, requestStage: "Request" })) });
+      return cdp.onEvent((message) => {
+        if (message.method !== "Fetch.requestPaused") return;
+        const requestId = message.params.requestId;
+        const proceed = () => cdp.send("Fetch.continueRequest", { requestId }).catch(() => {});
+        if (slow.delay > 0) { slow.paused += 1; setTimeout(proceed, slow.delay); } else void proceed();
+      });
+    };
+    const drawnExpression = `(() => { const img = document.querySelector('.image-viewer .viewer-image'); return Boolean(img && img.complete && img.naturalWidth > 1 && getComputedStyle(img).visibility !== 'hidden'); })()`;
+    const trashLog = () => evaluate(`window.__trashLog || []`);
+    await scenario("slow-image", async () => {
+      const created = await seed("slw", 16);
+      await fresh({ expectCards: 16 });
+      const order = await galleryOrder(created);
+      const stop = await slowImages();
+      try {
+        // Every picture takes 1 s. The opened one is waited for, then the
+        // key goes down before the viewer's look-ahead has fetched the next.
+        slow.delay = 1000;
+        await openViewerOn(order[0]);
+        await waitUntil(drawnExpression, 8000);
+        await evaluate(`(window.__trashLog = [], true)`);
+        // Phase 1: the key stays down for 3 s.
+        await keyDown(KEY_DELETE);
+        const holdUntil = Date.now() + 3000;
+        while (Date.now() < holdUntil) {
+          await sleep(30); /* e2e-sleep: auto-repeat cadence of a held key */
+          await keyDown(KEY_DELETE, { autoRepeat: true });
+        }
+        await keyUp(KEY_DELETE);
+        await sleep(1800); /* e2e-sleep: let the last in-flight delete and its picture land */
+        const log = await trashLog();
+        const trashed = new Set(await trashIds());
+        const prefix = order.filter((item) => trashed.has(item.id));
+        notes.slowDeleted = prefix.length;
+        notes.slowPaused = slow.paused;
+        check("slow-image: requests were really held back", slow.paused > 0, String(slow.paused));
+        check("slow-image: the held key deleted several pictures", prefix.length >= 3 && log.length === prefix.length, JSON.stringify({ trashed: prefix.length, requests: log.length }));
+        check("slow-image: every deleted picture had been drawn first", log.length > 0 && log.every((entry) => entry.shown), JSON.stringify(log));
+        check("slow-image: the trash is an unbroken run from the first picture", prefix.every((item, index) => item.id === order[index].id) && prefix.length === trashed.size, JSON.stringify(prefix.map((item) => item.stem)));
+        await closeViewer();
+      } finally {
+        slow.delay = 0;
+        stop();
+        await cdp.send("Fetch.disable").catch(() => {});
+        await cdp.send("Network.setCacheDisabled", { cacheDisabled: false }).catch(() => {});
+      }
+    });
+    // Presses while the picture that took the deleted one's place is still
+    // loading delete nothing; once it is drawn the next one works. A fresh page
+    // so no picture is warm in the browser's memory.
+    await scenario("slow-burst", async () => {
+      const created = await seed("slb", 8);
+      await fresh({ expectCards: 8 });
+      const rest = await galleryOrder(created);
+      const stop = await slowImages();
+      try {
+        slow.delay = 1500;
+        await openViewerOn(rest[0]);
+        await waitUntil(drawnExpression, 8000);
+        await evaluate(`(window.__trashLog = [], true)`);
+        await press(KEY_DELETE);
+        const stepped = await waitStem(rest, rest[1].stem, 5000);
+        for (let index = 0; index < 6; index += 1) { await sleep(60); /* e2e-sleep: burst cadence */ await press(KEY_DELETE); }
+        await sleep(300); /* e2e-sleep: a queued delete would be on the wire by now */
+        const during = await trashLog();
+        check("slow-burst: the viewer stepped to the next picture", stepped);
+        check("slow-burst: a burst while it loads deletes nothing", during.length === 1, JSON.stringify(during));
+        const settled = await waitUntil(drawnExpression, 8000);
+        slow.delay = 0;
+        await press(KEY_DELETE);
+        const secondGone = await waitStem(rest, rest[2].stem, 5000);
+        check("slow-burst: once drawn, the next press deletes it", settled && secondGone, JSON.stringify(await viewerState()));
+        const finalLog = await trashLog();
+        check("slow-burst: exactly two requests in all, each of a drawn picture", finalLog.length === 2 && finalLog.every((entry) => entry.shown), JSON.stringify(finalLog));
+        await closeViewer();
+      } finally {
+        slow.delay = 0;
+        stop();
+        await cdp.send("Fetch.disable").catch(() => {});
+        await cdp.send("Network.setCacheDisabled", { cacheDisabled: false }).catch(() => {});
+      }
+    });
+
+    // ───────────────────────────────── toast layout ─────────────────────────────────
+    // The undo notice rides over the open viewer: it must not touch the zoom
+    // bar or the page buttons, and its coming and going must not move the picture.
+    const boxOf = (selector) => evaluate(`(() => { const node = document.querySelector(${JSON.stringify(selector)}); if (!node) return null; const r = node.getBoundingClientRect(); return { left: r.left, top: r.top, right: r.right, bottom: r.bottom }; })()`);
+    const apart = (a, b) => !a || !b || a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top;
+    const sameBox = (a, b) => Boolean(a && b) && ["left", "top", "right", "bottom"].every((side) => Math.abs(a[side] - b[side]) < 0.6);
+    for (const [label, width] of [["wide", 0], ["narrow", 1000]]) {
+      await scenario(`toast-${label}`, async () => {
+        const created = await seed(`tl${label[0]}`, 5);
+        await fresh({ expectCards: 5 });
+        const order = await galleryOrder(created);
+        const viewport = await evaluate(`({ w: innerWidth, h: innerHeight })`);
+        if (width) await cdp.send("Emulation.setDeviceMetricsOverride", { width, height: viewport.h, deviceScaleFactor: 0, mobile: false });
+        try {
+          await sleep(400); /* e2e-sleep: layout settles after the viewport override */
+          await openViewerOn(order[1]);
+          await waitUntil(drawnExpression, 8000);
+          await press(KEY_DELETE);
+          await waitStem(order, order[2].stem, 5000);
+          const shownToast = await waitUntil(`Boolean(document.querySelector('.toast'))`, 3000);
+          await sleep(500); /* e2e-sleep: the toast's entrance animation (280 ms) ends */
+          const toast = await boxOf(".toast");
+          const controls = await boxOf(".viewer-controls");
+          const previous = await boxOf(".viewer-previous");
+          const next = await boxOf(".viewer-next");
+          const pictureWith = await boxOf(".viewer-stage .viewer-image");
+          const gap = toast && controls ? controls.top - toast.bottom : null;
+          notes[`toast-${label}`] = { toast, controls, previous, next, gap };
+          check(`toast-${label}: the notice is on screen`, shownToast && Boolean(toast), JSON.stringify(toast));
+          check(`toast-${label}: clear of the zoom bar`, apart(toast, controls), JSON.stringify({ toast, controls }));
+          check(`toast-${label}: at least 8px above the zoom bar`, gap !== null && gap >= 8, String(gap));
+          check(`toast-${label}: clear of the previous page button`, apart(toast, previous), JSON.stringify({ toast, previous }));
+          check(`toast-${label}: clear of the next page button`, apart(toast, next), JSON.stringify({ toast, next }));
+          check(`toast-${label}: inside the window`, Boolean(toast) && toast.left >= 0 && toast.right <= (width || viewport.w) && toast.top >= 0, JSON.stringify(toast));
+          if (process.env.VDA_SHOTS) {
+            const shot = await cdp.send("Page.captureScreenshot", { format: "png" });
+            await mkdir(process.env.VDA_SHOTS, { recursive: true });
+            await writeFile(join(process.env.VDA_SHOTS, `undo-toast-${label}.png`), Buffer.from(shot.data, "base64"));
+          }
+          const gone = await waitUntil(`!document.querySelector('.toast')`, 9000);
+          await sleep(300); /* e2e-sleep: the layout after the notice left */
+          const pictureWithout = await boxOf(".viewer-stage .viewer-image");
+          check(`toast-${label}: the notice leaves`, gone);
+          check(`toast-${label}: the picture does not move when it leaves`, sameBox(pictureWith, pictureWithout), JSON.stringify({ pictureWith, pictureWithout }));
+          await closeViewer();
+        } finally {
+          if (width) await cdp.send("Emulation.clearDeviceMetricsOverride").catch(() => {});
+        }
+      });
+    }
 
     // ───────────────────────────────── page end ─────────────────────────────────
     await scenario("page-end", async () => {

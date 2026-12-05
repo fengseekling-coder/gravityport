@@ -152,7 +152,12 @@
   width: 1px;
   margin: 0 var(--space-1);
   background: var(--ui-line);
-}.app .viewer-event {
+}/* The notice over an open viewer sits one step above the zoom bar (its bottom
+   edge + height) instead of on top of it. */
+.app .toast.toast-over-viewer {
+  bottom: calc(var(--space-3) + var(--space-10) + var(--space-3));
+}
+.app .viewer-event {
   position: absolute;
   z-index: 3;
   bottom: 64px;
