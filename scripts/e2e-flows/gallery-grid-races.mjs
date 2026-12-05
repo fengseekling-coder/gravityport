@@ -110,7 +110,9 @@ function scenes(config) {
   return (async () => {
     const frames = async (count = 3) => { for (let i = 0; i < count; i += 1) await new Promise((resolve) => requestAnimationFrame(resolve)); };
     const grid = () => document.querySelector(".asset-grid");
-    const loaded = () => Number(grid()?.getAttribute("data-loaded-assets") || 0);
+    // How many cards are loaded: the grid says so, and the viewer's title while
+    // the viewer has taken the grid's place.
+    const loaded = () => Number((grid() || document.querySelector(".viewer-title"))?.getAttribute("data-loaded-assets") || 0);
     const realCards = () => Array.from(document.querySelectorAll(".asset-card:not(.asset-card-virtual-placeholder)"));
     const realCard = (id) => document.querySelector('.asset-card:not(.asset-card-virtual-placeholder)[data-asset-id="' + id + '"]');
     const title = () => document.querySelector(".viewer-title span")?.textContent?.trim() || "";
@@ -158,13 +160,17 @@ function scenes(config) {
     {
       const scene = "late-page/step-back";
       await openCard(99, scene);
+      // The position counts the whole view, not just the pages loaded so far.
+      result.positionTotal = { title: title(), loaded: loaded() };
+      if (loaded() >= config.total) note(scene, "the whole view is loaded already (" + loaded() + "), so the count proves nothing");
+      if (titleTotal() !== config.total) note(scene, "with " + loaded() + " of " + config.total + " cards loaded the viewer shows " + title() + ", want 100 / " + config.total);
       window.__pageDelay = 2500;
       key({ key: "ArrowRight" });
       await sleep(150);
       key({ key: "ArrowLeft" });
       await waitFor(() => titleIndex() === 99, scene + ": stepped back to 99");
       window.__pageDelay = 0;
-      await waitFor(() => titleTotal() >= 200, scene + ": the late page merged", 15000);
+      await waitFor(() => loaded() >= 200, scene + ": the late page merged", 15000);
       await frames(8);
       result.stepBack = title();
       if (titleIndex() !== 99) note(scene, "after the late page landed the viewer shows " + title() + ", want 99 / N");
@@ -183,7 +189,7 @@ function scenes(config) {
       await waitFor(() => realCards().length >= 5, scene + ": grid back");
       await openCard(4, scene);
       window.__pageDelay = 0;
-      await waitFor(() => titleTotal() >= 300, scene + ": the late page merged", 15000);
+      await waitFor(() => loaded() >= 300, scene + ": the late page merged", 15000);
       await frames(8);
       result.reopen = title();
       if (titleIndex() !== 5) note(scene, "after the late page landed the viewer shows " + title() + ", want 5 / N");
@@ -201,7 +207,7 @@ function scenes(config) {
       key({ key: "Delete" });
       await waitFor(() => document.querySelector(".delete-modal"), scene + ": the confirmation opens");
       window.__pageDelay = 0;
-      await waitFor(() => titleTotal() >= 370, scene + ": the late page merged", 15000);
+      await waitFor(() => loaded() >= 370, scene + ": the late page merged", 15000);
       await frames(8);
       result.confirm = title();
       if (titleIndex() !== 300) note(scene, "with the confirmation open the viewer moved to " + title() + ", want 300 / N");
@@ -345,6 +351,7 @@ function scenes(config) {
 function trashScenes(config) {
   return (async () => {
     const frames = async (count = 3) => { for (let i = 0; i < count; i += 1) await new Promise((resolve) => requestAnimationFrame(resolve)); };
+    const loaded = () => Number((document.querySelector(".asset-grid") || document.querySelector(".viewer-title"))?.getAttribute("data-loaded-assets") || 0);
     const realCards = () => Array.from(document.querySelectorAll(".asset-card:not(.asset-card-virtual-placeholder)"));
     const title = () => document.querySelector(".viewer-title span")?.textContent?.trim() || "";
     const titleIndex = () => parseInt(title().split("/")[0], 10) || 0;
@@ -390,6 +397,10 @@ function trashScenes(config) {
     {
       const scene = "late-page/permanent-delete";
       await openCard(99, scene);
+      // The trash counts its whole view too.
+      result.positionTotal = { title: title(), loaded: loaded() };
+      if (loaded() >= config.expected) note(scene, "the whole trash is loaded already (" + loaded() + "), so the count proves nothing");
+      if (titleTotal() !== config.expected) note(scene, "with " + loaded() + " of " + config.expected + " cards loaded the viewer shows " + title() + ", want 100 / " + config.expected);
       await waitFor(() => document.querySelector(".image-viewer img.viewer-image") && getComputedStyle(document.querySelector(".image-viewer img.viewer-image")).visibility !== "hidden", scene + ": the picture is on screen");
       window.__pageDelay = 2500;
       key({ key: "ArrowRight" });
@@ -400,7 +411,7 @@ function trashScenes(config) {
       Array.from(document.querySelectorAll(".context-menu button")).find((item) => item.textContent.trim() === "永久删除").click();
       await waitFor(() => document.querySelector('[role="alertdialog"]'), scene + ": the confirmation opens");
       window.__pageDelay = 0;
-      await waitFor(() => titleTotal() >= 200, scene + ": the late page merged", 15000);
+      await waitFor(() => loaded() >= 200, scene + ": the late page merged", 15000);
       await frames(8);
       result.permanent = title();
       if (titleIndex() !== 100) note(scene, "with the permanent-delete confirmation open the viewer moved to " + title() + ", want 100 / N");
@@ -421,7 +432,7 @@ function trashScenes(config) {
       await sleep(150);
       key({ key: "ArrowRight" });
       window.__pageDelay = 0;
-      await waitFor(() => titleTotal() >= config.expected, scene + ": the late page merged", 15000);
+      await waitFor(() => loaded() >= config.expected, scene + ": the late page merged", 15000);
       await frames(8);
       result.doublePress = title();
       if (titleIndex() !== 201) note(scene, "after two presses past the end the viewer shows " + title() + ", want 201 / N (the first card of the new page)");

@@ -52,7 +52,7 @@ import {
 import { deriveEmptyState } from "./empty-state"
 import { describeGroupStats } from "./group-stats"
 import { createLibrarySync, type LibrarySyncCommit, type LibrarySyncController, type LibrarySyncHooks, type LibrarySyncView } from "./library-sync"
-import { focusAfterRemoval, followedGroupRename, mergeNextPage, stackViewDead, viewerSuccessorAfterRemoval } from "./gallery-reconcile"
+import { focusAfterRemoval, followedGroupRename, mergeNextPage, stackViewDead, viewCardTotal, viewerSuccessorAfterRemoval } from "./gallery-reconcile"
 import {
   checkVersionConsistency,
   createReadyGate,
@@ -1519,6 +1519,9 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   const collapsedTagCount = expandedTags ? tagItems.length : Math.max(1, Math.min(tagFitCount, tagItems.length))
   const visible = assets
   const viewerList = visible
+  // What "3 / N" and "N 个素材" count: the whole view, not just the pages
+  // loaded so far.
+  const viewTotal = viewCardTotal(visible.length, Boolean(nextCursor), pageTotal)
   // Previews of the assets the arrow keys reach next, decoded ahead by the viewer.
   const shownModelRef = useRef<MasonryModel | null>(null)
   // The gallery card's own picture (same src, candidates and size hint), so the
@@ -4480,7 +4483,11 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     let successor: string | null = ""
     if (shownBefore && gone.has(shownBefore.id)) successor = await viewerSuccessor(shownBefore.id, gone, startIds, () => scopeIntact(scope))
     if (successor === null || !scopeIntact(scope)) return { applied: false, closed: false }
+    // The view's count drops together with its rows, so "3 / N" never shows the
+    // old N next to the new picture; the live sync's own count follows.
+    const droppedCards = assetsRef.current.reduce((count, a) => count + (gone.has(a.id) ? 1 : 0), 0)
     setAssets(old => old.filter(a => !gone.has(a.id)))
+    if (droppedCards) setPageTotal(total => total == null ? total : Math.max(0, total - droppedCards))
     let closed = false
     const shownNow = previewRef.current ? shownAssetNow() : undefined
     if (shownNow) {
@@ -6047,10 +6054,10 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
               </button>
             )}
           </div>
-          {preview && <div className="viewer-title"><strong>{asset?.name}</strong><span>{Math.max(1, viewerList.findIndex(a => a.id === asset?.id) + 1)} / {viewerList.length}</span></div>}
+          {preview && <div className="viewer-title" data-loaded-assets={viewerList.length}><strong>{asset?.name}</strong><span>{Math.max(1, viewerList.findIndex(a => a.id === asset?.id) + 1)} / {viewTotal}</span></div>}
           {pinterestActive && !preview && pinterestChrome.viewing && pinterestChrome.pin && <div className="viewer-title"><strong>{pinterestChrome.pin.title || pinterestChrome.boardName}</strong><span>{pinterestChrome.viewerIndex} / {pinterestChrome.viewerTotal}</span></div>}
           {pinterestActive && !preview && !pinterestChrome.viewing && pinterestChrome.boardName !== null && <div className="viewer-title"><strong>{pinterestChrome.boardName}</strong><span>{pinterestChrome.pinCount === 1 ? pinterestText("1 个 Pin", language) : pinterestFormat("{count} 个 Pin", { count: pinterestChrome.pinCount }, language)}</span></div>}
-          {!preview && stackId && <div className="viewer-title"><strong>{stackName}</strong><span>{visible.length === 1 ? tr("1 个素材") : fillNamed("{count} 个素材", { count: visible.length })}</span></div>}
+          {!preview && stackId && <div className="viewer-title"><strong>{stackName}</strong><span>{viewTotal === 1 ? tr("1 个素材") : fillNamed("{count} 个素材", { count: viewTotal })}</span></div>}
           {/* 任务 459：学习库页顶栏——名字点一下就地改名，右边一行「{n} 张 · 来自 {m} 个分组」（m 为 0 只写张数）。 */}
           {!preview && learningLibraryId && (() => {
             const navLibrary = (navigation?.learningLibraries || []).find(entry => entry.id === learningLibraryId)

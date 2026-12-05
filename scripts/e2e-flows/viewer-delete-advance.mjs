@@ -797,13 +797,14 @@ export async function run(ctx) {
       const created = await seed("pge", 102);
       await fresh({ expectCards: 100 });
       const order = await galleryOrder(created);
-      // The first picture, then ArrowLeft wraps to the last LOADED one (100 of
-      // 100) while two more still wait on the server's next page.
+      // The first picture, then ArrowLeft wraps to the last LOADED one (the
+      // 100th of the view's 102) while two more still wait on the server's
+      // next page.
       await openViewerOn(order[0]);
       await press(KEY_ARROW_LEFT);
       const atEnd = await waitStem(order, order[99].stem);
       const endState = await viewerState();
-      check("page-end: the viewer is on the last loaded picture", atEnd && endState.counter === "100 / 100", JSON.stringify(endState));
+      check("page-end: the viewer is on the last loaded picture", atEnd && endState.counter === "100 / 102", JSON.stringify(endState));
       // The next page is held back for a moment: the viewer waits for it
       // where it is instead of stepping back or closing.
       await holdRule("page", pageRequest, "hold-before");

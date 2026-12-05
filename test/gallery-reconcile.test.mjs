@@ -346,6 +346,20 @@ describe("viewerSuccessorAfterRemoval", () => {
     assert.deepEqual(reconcile.viewerSuccessorAfterRemoval(["a", "b"], "x", gone("x", "a")), { id: "b", needsMore: false });
   });
 
+  it("viewCardTotal counts the whole view while pages are pending and the loaded window once they are not", () => {
+    // 100 of 370 loaded: the position reads "4 / 370", not "4 / 100".
+    assert.equal(reconcile.viewCardTotal(100, true, 370), 370);
+    // Everything is loaded: the window is exact, whatever an older count said.
+    assert.equal(reconcile.viewCardTotal(99, false, 100), 99);
+    assert.equal(reconcile.viewCardTotal(5, false, null), 5);
+    // A count that lags behind the window never shrinks the denominator below it.
+    assert.equal(reconcile.viewCardTotal(200, true, 150), 200);
+    // No count to go by: the loaded window is all there is to show.
+    assert.equal(reconcile.viewCardTotal(100, true, null), 100);
+    assert.equal(reconcile.viewCardTotal(100, true, undefined), 100);
+    assert.equal(reconcile.viewCardTotal(100, true, Number.NaN), 100);
+  });
+
   it("mergeNextPage appends only rows that are new and not removed since the page was asked for", () => {
     const rows = (...ids) => ids.map(id => ({ id }));
     assert.deepEqual(reconcile.mergeNextPage(rows("a", "b"), rows("b", "c", "d"), new Set(["c"])).map(row => row.id), ["a", "b", "d"]);

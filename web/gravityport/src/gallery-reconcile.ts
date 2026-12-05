@@ -481,6 +481,15 @@ export function viewerSuccessorAfterRemoval(
   return { id: "", needsMore: true }
 }
 
+/** How many cards the current view holds, for a "3 / N" position. The loaded
+ * window is the whole view once no page is pending; until then the server's
+ * count of the view stands in for the part not loaded yet, and never falls
+ * below what is already on hand. */
+export function viewCardTotal(loaded: number, hasMore: boolean, serverTotal: number | null | undefined): number {
+  if (!hasMore || serverTotal == null || !Number.isFinite(serverTotal)) return loaded
+  return Math.max(loaded, Math.floor(serverTotal))
+}
+
 /** The loaded list with a freshly fetched page appended. A row already in the
  * list is not added twice, and a row this client has removed since the page
  * was requested (`removed`) is not added back: a slow page that was read before
