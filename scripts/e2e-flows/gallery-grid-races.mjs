@@ -1,0 +1,314 @@
+// GravityPort React UI flow: three races around the gallery grid and the
+// viewer that used to act on stale state.
+//
+//   late page      the viewer pulls the next page at the end of the loaded
+//                  list; the reply arrives after the user has stepped back,
+//                  closed the viewer and opened another picture, or opened the
+//                  delete confirmation: the selection never jumps to the new
+//                  page's first card, and the confirmation stays on the
+//                  picture it was opened for
+//   grid rebind    leaving the library for the Pinterest view and coming back
+//                  builds a new grid: its width observer and scroll listeners
+//                  work again (a windowed list scrolls onto real cards, a
+//                  narrower grid keeps the card in view in place)
+//   focus          an arrow key whose target card is still unmounted never
+//                  takes focus back from a field the user moved to meanwhile;
+//                  ending an edit in the detail pane gives focus back to a
+//                  selected card that scrolled out of the window, without
+//                  moving the scroll position
+import { pageWaitSource } from "./_shared.mjs";
+
+export const name = "gallery-grid-races";
+export const description =
+  "370 cards -> a late next-page reply never moves the selection (stepped back, viewer closed and reopened elsewhere, delete confirmation open: the confirmed picture is the one on screen) -> Pinterest and back: the new grid scrolls onto real cards and a narrower grid keeps the anchor -> an arrow key's pending focus never steals a field focused meanwhile, and a detail-pane edit hands focus back to a card outside the window without scrolling";
+
+const TOTAL = 370; // > GALLERY_MOUNT_ALL_THRESHOLD (320): windowing on
+const SHAPES = [[72, 24], [48, 24], [40, 24], [32, 24], [40, 34], [30, 30], [40, 46], [32, 40], [24, 32], [40, 58], [30, 48], [50, 20]];
+
+export async function run(ctx) {
+  await ctx.prepare();
+  const server = await ctx.startServer();
+  try {
+    const paths = [];
+    for (let i = 0; i < SHAPES.length; i += 1) {
+      const [width, height] = SHAPES[i];
+      paths.push(await ctx.makePng(`grid-races-${i}.png`, [40 + i * 15, 127 - i * 6, 181 - i * 10], { width, height }));
+    }
+    const ids = [];
+    const workers = 6;
+    for (let created = 0; created < TOTAL; created += workers) {
+      const batch = Math.min(workers, TOTAL - created);
+      const made = await Promise.all(Array.from({ length: batch }, (_, offset) =>
+        ctx.api(server.origin, "POST", "/api/assets/create", {
+          projectId: "default", imagePath: paths[(created + offset) % paths.length], prompt: "grid races",
+        })));
+      ids.push(...made.map((entry) => entry.asset.id));
+    }
+    const allDimsSettled = async () => {
+      let cursor = "";
+      let count = 0;
+      do {
+        const data = await ctx.api(server.origin, "GET", `/api/assets?project=default&view=gallery&limit=250${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`);
+        for (const asset of data.assets || []) {
+          const fields = asset.business_fields || {};
+          if (!(Number(fields.width) > 0 && Number(fields.height) > 0)) return false;
+          count += 1;
+        }
+        cursor = data.page?.nextCursor || "";
+      } while (cursor);
+      return count >= TOTAL;
+    };
+    for (let i = 0; i < 120 && !(await allDimsSettled()); i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 500)); /* e2e-sleep: polling the server-side dimension backfill, no page event to wait on */
+    }
+    if (!(await allDimsSettled())) throw new Error("import dimension backfill never settled");
+
+    const result = await ctx.runInPage(server, `${pageWaitSource(60000)}\n(${scenes.toString()})(${JSON.stringify({ total: TOTAL })})`, { windowSize: [1440, 940] });
+    if (result?.pageError) throw new Error(`gallery-grid-races page error: ${result.pageError}`);
+    const trash = (await ctx.api(server.origin, "GET", "/api/assets?project=default&trash=1&limit=250")).assets || [];
+    const trashed = trash.map((entry) => entry.id);
+    if (result?.confirmedId && (trashed.length !== 1 || trashed[0] !== result.confirmedId)) {
+      result.problems = [...(result.problems || []), `the delete confirmation trashed ${JSON.stringify(trashed)}, want only ${result.confirmedId}`];
+    }
+    if (result?.problems?.length) throw new Error(`gallery-grid-races: ${result.problems.length} problem(s):\n- ${result.problems.join("\n- ")}\n${JSON.stringify(result)}`);
+    return result;
+  } finally {
+    await server.stop();
+  }
+}
+
+// Runs inside the web driver window. Serialized with Function#toString, so it
+// must stay self-contained (sleep and waitFor come from the shared fragment).
+function scenes(config) {
+  return (async () => {
+    const frames = async (count = 3) => { for (let i = 0; i < count; i += 1) await new Promise((resolve) => requestAnimationFrame(resolve)); };
+    const grid = () => document.querySelector(".asset-grid");
+    const loaded = () => Number(grid()?.getAttribute("data-loaded-assets") || 0);
+    const realCards = () => Array.from(document.querySelectorAll(".asset-card:not(.asset-card-virtual-placeholder)"));
+    const realCard = (id) => document.querySelector('.asset-card:not(.asset-card-virtual-placeholder)[data-asset-id="' + id + '"]');
+    const title = () => document.querySelector(".viewer-title span")?.textContent?.trim() || "";
+    const titleIndex = () => parseInt(title().split("/")[0], 10) || 0;
+    const titleTotal = () => parseInt((title().split("/")[1] || "").trim(), 10) || 0;
+    const key = (init) => window.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init }));
+    const problems = [];
+    const result = { problems };
+    const note = (scene, message) => problems.push("[" + scene + "] " + message);
+    const navButton = (label) => {
+      const button = Array.from(document.querySelectorAll("nav button"))
+        .find((candidate) => Array.from(candidate.querySelectorAll(":scope > span")).some((span) => span.textContent.trim() === label));
+      if (!button) throw new Error("nav button not found: " + label);
+      return button;
+    };
+
+    // A reply for the next page can be held back from the page.
+    window.__pageDelay = 0;
+    const realFetch = window.fetch.bind(window);
+    window.fetch = (input, init) => {
+      const url = typeof input === "string" ? input : (input && input.url) || "";
+      if (window.__pageDelay > 0 && /\/api\/assets\?/.test(url) && url.includes("cursor=")) {
+        const delay = window.__pageDelay;
+        return new Promise((resolve) => setTimeout(resolve, delay)).then(() => realFetch(input, init));
+      }
+      return realFetch(input, init);
+    };
+    try { localStorage.setItem("gravityport.skip-trash-confirm", "0"); } catch (error) { /* session-only */ }
+
+    await waitFor(() => document.querySelector(".app") && realCards().length >= 100, "the first page");
+    const openCard = async (index, label) => {
+      const card = realCards()[index];
+      if (!card) throw new Error(label + ": no card at " + index);
+      const id = card.getAttribute("data-asset-id");
+      card.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+      await waitFor(() => document.querySelector("img.viewer-image") && titleIndex() === index + 1, label + ": viewer opens on " + (index + 1));
+      return id;
+    };
+    const closeViewer = async (label) => {
+      key({ key: "Escape" });
+      await waitFor(() => !document.querySelector(".image-viewer"), label + ": viewer closes");
+    };
+
+    // ---- late page: stepped back ----
+    {
+      const scene = "late-page/step-back";
+      await openCard(99, scene);
+      window.__pageDelay = 2500;
+      key({ key: "ArrowRight" });
+      await sleep(150);
+      key({ key: "ArrowLeft" });
+      await waitFor(() => titleIndex() === 99, scene + ": stepped back to 99");
+      window.__pageDelay = 0;
+      await waitFor(() => titleTotal() >= 200, scene + ": the late page merged", 15000);
+      await frames(8);
+      result.stepBack = title();
+      if (titleIndex() !== 99) note(scene, "after the late page landed the viewer shows " + title() + ", want 99 / N");
+    }
+
+    // ---- late page: viewer closed, another picture opened ----
+    {
+      const scene = "late-page/reopen";
+      await closeViewer(scene);
+      await waitFor(() => realCards().length >= 200, scene + ": 200 cards back in the grid");
+      await openCard(199, scene);
+      window.__pageDelay = 2500;
+      key({ key: "ArrowRight" });
+      await sleep(150);
+      await closeViewer(scene);
+      await waitFor(() => realCards().length >= 5, scene + ": grid back");
+      await openCard(4, scene);
+      window.__pageDelay = 0;
+      await waitFor(() => titleTotal() >= 300, scene + ": the late page merged", 15000);
+      await frames(8);
+      result.reopen = title();
+      if (titleIndex() !== 5) note(scene, "after the late page landed the viewer shows " + title() + ", want 5 / N");
+    }
+
+    // ---- late page: delete confirmation open on the picture on screen ----
+    {
+      const scene = "late-page/confirm";
+      await closeViewer(scene);
+      await waitFor(() => realCards().length >= 300, scene + ": 300 cards back in the grid");
+      const shownId = await openCard(299, scene);
+      window.__pageDelay = 2500;
+      key({ key: "ArrowRight" });
+      await sleep(150);
+      key({ key: "Delete" });
+      await waitFor(() => document.querySelector(".delete-modal"), scene + ": the confirmation opens");
+      window.__pageDelay = 0;
+      await waitFor(() => titleTotal() >= 370, scene + ": the late page merged", 15000);
+      await frames(8);
+      result.confirm = title();
+      if (titleIndex() !== 300) note(scene, "with the confirmation open the viewer moved to " + title() + ", want 300 / N");
+      if (!document.querySelector(".delete-modal")) note(scene, "the confirmation closed by itself");
+      else {
+        document.querySelector(".delete-modal .primary-button").click();
+        await waitFor(() => !document.querySelector(".delete-modal"), scene + ": the confirmation closes");
+        result.confirmedId = shownId;
+      }
+      window.__pageDelay = 0;
+    }
+
+    // ---- everything loaded again, the grid back ----
+    await closeViewer("reload");
+    await waitFor(() => grid() && realCards().length > 0, "grid back after the viewer");
+    const loadAll = async (label) => {
+      for (let i = 0; i < 40 && loaded() < config.total - 1; i += 1) {
+        grid().scrollTop = grid().scrollHeight;
+        await sleep(250);
+      }
+      if (loaded() < config.total - 1) throw new Error(label + ": only " + loaded() + " cards loaded");
+    };
+    await loadAll("before Pinterest");
+
+    // ---- focus: an arrow key's pending focus never steals a field the user took ----
+    {
+      const scene = "focus/arrow";
+      const g = grid();
+      g.scrollTop = 0;
+      await frames(6);
+      const startCard = realCards()[2];
+      startCard.click();
+      startCard.focus({ preventScroll: true });
+      await frames(2);
+      // Far away from the selected card: the arrow key's reveal lands on a window that is not mounted.
+      g.scrollTop = g.scrollHeight;
+      await sleep(300); /* e2e-sleep: let the window follow the jump before the key press */
+      let captured = null;
+      const native = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop");
+      Object.defineProperty(g, "scrollTop", { configurable: true, get() { return native.get.call(this); }, set(value) { captured = value; } });
+      const search = document.querySelector(".search input");
+      key({ key: "ArrowDown" });
+      await frames(2);
+      search.focus();
+      await frames(2);
+      delete g.scrollTop;
+      if (captured !== null) g.scrollTop = captured;
+      await frames(20);
+      const active = document.activeElement;
+      result.arrowFocus = { reveal: captured, activeIsSearch: active === search, activeTag: active ? active.tagName + "." + (active.className || "") : null };
+      if (captured === null) note(scene, "the arrow key never asked for a reveal scroll, the scene did not run");
+      else if (active !== search) note(scene, "the arrow key's pending focus took the focus from the search field (active: " + result.arrowFocus.activeTag + ")");
+      search.blur();
+      g.scrollTop = 0;
+      await frames(6);
+    }
+
+    // ---- focus: ending an edit in the detail pane, selected card out of the window ----
+    {
+      const scene = "focus/restore";
+      const g = grid();
+      g.scrollTop = 0;
+      await frames(6);
+      const target = realCards()[3];
+      const id = target.getAttribute("data-asset-id");
+      target.click();
+      await frames(3);
+      if (!document.querySelector(".details")) {
+        document.querySelector(".detail-toggle")?.click();
+        await waitFor(() => document.querySelector(".details"), scene + ": details pane");
+      }
+      await waitFor(() => document.querySelector(".details button.add-tag:not([data-tag-measure-add])"), scene + ": add-tag button");
+      document.querySelector(".details button.add-tag:not([data-tag-measure-add])").click();
+      await waitFor(() => document.activeElement && document.activeElement.closest(".details") && document.activeElement.tagName === "INPUT", scene + ": tag field focused");
+      const field = document.activeElement;
+      g.scrollTop = g.scrollHeight;
+      await waitFor(() => !realCard(id), scene + ": the selected card left the window", 10000);
+      const scrollBefore = g.scrollTop;
+      field.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      let landed = false;
+      try { await waitFor(() => document.activeElement && document.activeElement.getAttribute && document.activeElement.getAttribute("data-asset-id") === id, scene + ": focus is back on the selected card", 3000); landed = true; } catch (error) { landed = false; }
+      const scrollAfter = g.scrollTop;
+      result.restoreFocus = { landed, scrollBefore: Math.round(scrollBefore), scrollAfter: Math.round(scrollAfter), active: document.activeElement ? document.activeElement.tagName : null };
+      if (!landed) note(scene, "focus did not come back to the selected card that sat outside the window (active: " + result.restoreFocus.active + ")");
+      if (Math.abs(scrollAfter - scrollBefore) > 2) note(scene, "handing focus back moved the scroll position " + Math.round(scrollAfter - scrollBefore) + "px");
+    }
+
+    // ---- grid rebind: Pinterest and back ----
+    {
+      const scene = "rebind";
+      grid().scrollTop = 0;
+      await frames(3);
+      navButton("Pinterest").click();
+      await waitFor(() => document.querySelector(".pinterest-guide") && !grid(), scene + ": Pinterest guide, no grid");
+      navButton("所有素材").click();
+      await waitFor(() => grid() && realCards().length > 0, scene + ": library grid back");
+      await loadAll(scene);
+      // 1. a scroll onto the middle of the windowed list mounts real cards there.
+      grid().scrollTop = Math.round((grid().scrollHeight - grid().clientHeight) / 2);
+      await sleep(400); /* e2e-sleep: a stale window listener shows as placeholders, give a working one time to mount */
+      const box = grid().getBoundingClientRect();
+      const inView = realCards().filter((card) => { const r = card.getBoundingClientRect(); return r.bottom > box.top && r.top < box.bottom; });
+      const placeholders = Array.from(document.querySelectorAll(".asset-card-virtual-placeholder")).filter((card) => { const r = card.getBoundingClientRect(); return r.bottom > box.top && r.top < box.bottom; });
+      result.rebindScroll = { realInView: inView.length, placeholdersInView: placeholders.length };
+      if (inView.length < 3) note(scene, "after returning from Pinterest a scroll onto the middle shows " + inView.length + " real card(s) and " + placeholders.length + " placeholder(s)");
+      // 2. a narrower grid holds the card the layout anchors on: the topmost one with a real share (48px) in view.
+      //    Resting inside the view it stays within 2px; hanging over the top edge it keeps at least 48px (or all of itself) in view.
+      const top = () => grid().getBoundingClientRect().top;
+      const shareOf = (card) => { const r = card.getBoundingClientRect(); return Math.min(r.bottom, box.bottom) - Math.max(r.top, box.top); };
+      const anchorCard = inView.filter((card) => shareOf(card) >= Math.min(48, card.getBoundingClientRect().height))
+        .sort((left, right) => left.getBoundingClientRect().top - right.getBoundingClientRect().top)[0];
+      const anchorId = anchorCard ? anchorCard.getAttribute("data-asset-id") : null;
+      const anchorBefore = anchorCard ? anchorCard.getBoundingClientRect().top - top() : 0;
+      grid().style.marginRight = "260px";
+      await frames(20);
+      const anchorState = () => {
+        const card = anchorId ? realCard(anchorId) : null;
+        if (!card) return { ok: false, why: "the anchor card is not in the window" };
+        const r = card.getBoundingClientRect();
+        const offset = r.top - top();
+        const visible = Math.min(r.bottom, grid().getBoundingClientRect().bottom) - Math.max(r.top, grid().getBoundingClientRect().top);
+        if (anchorBefore >= 0) return { ok: Math.abs(offset - anchorBefore) <= 2, why: "moved " + Math.round(offset - anchorBefore) + "px" };
+        return { ok: visible >= Math.min(48, r.height) - 1, why: "only " + Math.round(visible) + "px of it in view" };
+      };
+      // The width observer lands the anchor over a few frames (more under a throttled CPU).
+      try { await waitFor(() => anchorState().ok, scene + ": the anchor card is back in place", 5000); } catch (error) { /* judged below */ }
+      const landed = anchorState();
+      result.rebindWidth = { anchorBefore: Math.round(anchorBefore), ok: landed.ok, why: landed.why };
+      if (!anchorId) note(scene, "no card in view to anchor");
+      else if (!landed.ok) note(scene, "the card the layout anchors on did not hold its place when the grid got narrower (" + landed.why + ")");
+      grid().style.marginRight = "";
+      await frames(10);
+    }
+
+    return result;
+  })();
+}

@@ -62,7 +62,12 @@ export function warmViewerPreviews(items: readonly (string | ViewerWarmItem)[], 
     if (keys.has(key)) continue
     // The picture now on screen may still be the very request this image
     // started: let it finish, only drop the reference.
-    if (!image.complete && image.currentSrc !== inUse && !key.startsWith(`${inUse}|`)) image.src = ""
+    if (!image.complete && image.currentSrc !== inUse && !key.startsWith(`${inUse}|`)) {
+      // The candidates go first, so no source is left for the browser to pick when the address is cleared.
+      image.removeAttribute("srcset")
+      image.removeAttribute("sizes")
+      image.src = ""
+    }
     warmed.delete(key)
   }
   for (const item of wanted) {

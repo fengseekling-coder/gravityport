@@ -1121,7 +1121,9 @@ export async function run(ctx) {
         if (!hit) { cdp.send("Fetch.continueRequest", { requestId }).catch(() => {}); return; }
         notes.shownErrorRefused = (notes.shownErrorRefused || []).concat(`${request.method} ${request.url.slice(-60)}`);
         const answer = () => cdp.send("Fetch.fulfillRequest", { requestId, responseCode: 404, body: "" }).catch((error) => { notes.shownErrorFulfillFailed = String(error?.message || error).slice(0, 120); });
-        if (request.method === "HEAD") setTimeout(answer, 6000); else void answer();
+        if (request.method === "HEAD") setTimeout(answer, 6000); /* e2e-sleep: fixture server answers the HEAD probe slowly on purpose */
+        else if (/\/(previews|images)\//.test(request.url)) setTimeout(answer, 2500); /* e2e-sleep: the picture itself fails only after a while, so a delete before that is observable */
+        else void answer();
       });
       await fresh({ expectCards: 5 });
       try {
@@ -1129,7 +1131,7 @@ export async function run(ctx) {
         await evaluate(`(window.__writes = [], window.__trashLog = [], true)`);
         await press(KEY_DELETE);
         await waitUntil(titleHas(order[1].stem), 4000);
-        await sleep(1500); /* e2e-sleep: the failed load is known, the file probe that names the reason is still out */
+        await sleep(1200); /* e2e-sleep: the picture is still on its way, nothing of it is on screen yet */
         const stageNow = await evaluate(`(() => { const stage = document.querySelector('.image-viewer .viewer-stage'); return { html: stage ? stage.innerHTML.replace(/style="[^"]*"/g, '').slice(0, 400) : null, held: ${heldVisible} }; })()`);
         await press(KEY_DELETE);
         await sleep(300); /* e2e-sleep: a delete that slipped through is on the wire by now */
@@ -1137,7 +1139,9 @@ export async function run(ctx) {
         check("shown-error: before the failure is shown on the stage a delete does nothing", early.length === 1 && sameSet(early[0].ids, [order[0].id]), JSON.stringify(early.map((w) => w.ids)) + JSON.stringify(stageNow));
         const message = await waitUntil(`Boolean(document.querySelector('.viewer-missing'))`, 12000);
         await sleep(600); /* e2e-sleep: the viewer's render of the failure message; a press before it is ignored, not queued */
-        check("shown-error: the failure is then shown", message);
+        // The failure is on screen with a general wording at once; the probe that names the reason is still out (6s).
+        const probePending = await evaluate(`(document.querySelector('.viewer-missing p')?.textContent || '') !== ''`);
+        check("shown-error: the failure is then shown", message && probePending);
         await press(KEY_DELETE);
         await waitUntil(`(window.__trashLog || []).length >= 2`, 4000);
         const late = await writesOf("trash");

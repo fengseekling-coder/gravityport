@@ -557,7 +557,7 @@ function scenes(config) {
         await takeOver();
         const pick = await waitFor(() => middleCard(), "a card for the sliver case", 15000);
         const id = await selectCard(pick, "sliver card " + edgeName + " " + from);
-        await sleep(1700);
+        await sleep(1700); /* e2e-sleep: waits out the 1.5s anchor hold so the user takeover is a fresh gesture */
         await takeOver();
         // Leave 10px of the selected card in view, at the bottom or the top
         // edge; read again after each move (late size changes shift cards).

@@ -229,7 +229,7 @@ function scenes(config) {
       const summary = summarize(sampler.samples);
       log.warmNeighbour = { ...summary, framesOnNeighbour: shown.length, allSharp: shown.every((sample) => sample.ready), neighbours: neighbours.length };
       check(shown.length > 0, "no sample of the warmed neighbour");
-      check(shown.every((sample) => sample.ready), "warmed neighbour was not sharp on every frame (" + shown.filter((sample) => !sample.ready).length + " frame(s) without a decoded picture)");
+      check(shown.every((sample) => sample.ready), "warmed neighbour was not sharp on every frame (" + shown.filter((sample) => !sample.ready).length + " frame(s) without a decoded picture; first: " + JSON.stringify(shown.find((sample) => !sample.ready)) + ")");
       check(summary.blank === 0 && summary.missing === 0, "warm paging had blank/missing frames " + JSON.stringify(summary));
       check(summary.boxes === 1, "warm paging moved the picture box: " + summary.boxes + " boxes");
     }

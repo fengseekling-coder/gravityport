@@ -38,7 +38,7 @@ import { join } from "node:path";
 import sharp from "sharp";
 import { runDesktopShell } from "./_animated-desktop.mjs";
 import { writeFlowArtifact } from "./_artifacts.mjs";
-import { doubleClick, reloadCdpAndWaitForApp, waitFor } from "./_cdp.mjs";
+import { dispatchMouse, doubleClick, reloadCdpAndWaitForApp, waitFor } from "./_cdp.mjs";
 
 export const name = "viewer-real-input";
 export const description = "real desktop window, trusted ArrowRight/ArrowLeft (single presses and auto-repeat holds) through every asset under preview delays 300/700/1500ms, uncached thumbnails and unknown dimensions: pixel-sampled viewer area is never background-only, the picture box never moves, the hold ends on the last asset";
@@ -103,6 +103,7 @@ export async function run(ctx) {
       asset.previewPath = new URL(ready.preview_url, server.origin).pathname;
       asset.imagePath = new URL(ready.image_url, server.origin).pathname;
       asset.thumbPath = new URL(ready.thumbnail_url, server.origin).pathname;
+      asset.mediumPaths = [...new Set(JSON.stringify(ready).match(/\/mediums\/[^"\\]+/g) || [])];
       if (!asset.previewPath.includes("/previews/")) throw new Error(`asset ${asset.key} has no preview derivative: ${asset.previewPath}`);
     }
     // Assets for the layer checks at the end. They are created newest-last
@@ -162,7 +163,7 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 async function drive({ cdp, origin }, assets, ctx, extras) {
   await cdp.send("Page.enable");
   await cdp.send("Network.enable");
-  const state = { previewDelay: 0, thumbDelay: 0, zeroDims: false, failPaths: [] };
+  const state = { previewDelay: 0, thumbDelay: 0, zeroDims: false, failPaths: [], slowPaths: [] };
   installInterception(cdp, state);
   const netLog = [];
   cdp.onEvent((message) => {
@@ -388,7 +389,7 @@ async function drive({ cdp, origin }, assets, ctx, extras) {
       if (judge.foreign) passFail(`${judge.foreign} frame(s) show colours that belong to no asset (first: ${judge.firstForeign})`);
       if (judge.pixelBox) passFail(`${judge.pixelBox} frame(s) draw a picture outside or short of its settled box (first: ${judge.firstPixelBox})`);
       if (judge.domWrongBox) passFail(`${judge.domWrongBox} DOM sample(s) show a picture away from its settled box (first: ${judge.firstDomWrong})`);
-      if (judge.distinctBoxes > 1) passFail(`equal-aspect pictures were drawn in ${judge.distinctBoxes} distinct boxes`);
+      if (judge.distinctBoxes > 1) passFail(`equal-aspect pictures were drawn in ${judge.distinctBoxes} distinct boxes ${JSON.stringify(judge.equalBoxList)}`);
       if (pass === "hold") {
         const expected = new Set(Array.from({ length: COUNT }, (_, i) => i + 1));
         const missing = [...expected].filter((index) => !judge.visited.includes(index));
@@ -416,7 +417,7 @@ async function drive({ cdp, origin }, assets, ctx, extras) {
     const order = await loadGrid(label);
     await openViewer(order[0], label);
     await wait(settledExpr(1), `${label}: first asset settled`, 40000);
-    const mouse = (params) => cdp.send("Input.dispatchMouseEvent", { button: "left", clickCount: 1, ...params });
+    const mouse = (params) => dispatchMouse(cdp, { button: "left", clickCount: 1, ...params }, { reason: "zoomed-in drag of the picture (raw pointer path, not a click on an element)" });
     const key1 = { key: "1", code: "Digit1", windowsVirtualKeyCode: 49, text: "1" };
     const rectExpr = (selector) => `(() => { const r = document.querySelector('${selector}').getBoundingClientRect(); return [r.x, r.y, r.width, r.height]; })()`;
     const flipProbe = async (index, what) => {
@@ -461,9 +462,123 @@ async function drive({ cdp, origin }, assets, ctx, extras) {
     await zoomAndDrag();
     const viewport = await cdp.evaluate(`({ w: innerWidth, h: innerHeight })`);
     await cdp.send("Emulation.setDeviceMetricsOverride", { width: viewport.w - 220, height: viewport.h - 140, deviceScaleFactor: 0, mobile: false });
-    await sleep(500);
+    await sleep(500); /* e2e-sleep: the metrics override applies asynchronously, give the layout time to settle */
     await flipProbe(2, "window resized while zoomed");
     await cdp.send("Emulation.clearDeviceMetricsOverride");
+    await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+    await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+    await wait(`!document.querySelector('.image-viewer')`, `${label}: viewer closed`);
+  }
+
+
+  // ---- flipping past an asset that is never shown keeps the held picture ----
+  // A is on screen. B is slow all the way (its picture and its thumbnails never
+  // arrive while it is selected), C is quick. B is never really on screen, so
+  // the held layer keeps A until C takes over: every frame from the first flip
+  // on shows A or C, never an empty stage, never B, and A never after C.
+  {
+    const label = "flip-through";
+    state.previewDelay = 0; state.thumbDelay = 0; state.zeroDims = false; state.slowPaths = [];
+    await applyInterception(cdp, state);
+    const order = await loadGrid(label);
+    const [assetA, assetB, assetC] = [0, 1, 2].map((i) => assets.find((asset) => asset.id === order[i]));
+    // The slow files are set before A opens: A's own preview warms its
+    // neighbours' previews, and one that already sat decoded would skip the wait.
+    await cdp.send("Network.clearBrowserCache");
+    state.slowPaths = [assetB.previewPath, assetB.thumbPath, ...assetB.mediumPaths].map((path) => ({ path, delay: 4000 }));
+    await applyInterception(cdp, state);
+    await openViewer(assetA.id, label);
+    await wait(settledExpr(1), `${label}: A settled`, 40000);
+    const sampler = startSampler(cdp, clip);
+    sampler.phase = "a-to-b";
+    await press(KEYS.right);
+    await wait(`(document.querySelector('.viewer-title span')?.textContent || '').startsWith('2 /')`, `${label}: B selected`, 10000);
+    await sleep(600); /* e2e-sleep: B stays selected and slow while the held picture is sampled */
+    sampler.phase = "b-to-c";
+    await press(KEYS.right);
+    await wait(`(document.querySelector('.viewer-title span')?.textContent || '').startsWith('3 /')`, `${label}: C selected`, 10000);
+    await wait(settledExpr(3), `${label}: C settled`, 60000);
+    await sleep(300); /* e2e-sleep: let the sampler see the first frames after C settled */
+    const frames = await sampler.stop();
+    const sequence = [assetA.key, assetC.key];
+    let highest = -1;
+    let backward = 0;
+    let blank = 0;
+    let foreign = 0;
+    let firstBad = "";
+    const seen = new Set();
+    for (const frame of frames) {
+      const analysis = await analyzeFrame(frame.data, classifyOptions);
+      const rank = sequence.indexOf(analysis.dominant);
+      if (rank < 0) {
+        if (analysis.dominant === assetB.key) { foreign += 1; if (!firstBad) firstBad = `${frame.phase}: B on screen`; }
+        else { blank += 1; if (!firstBad) firstBad = `${frame.phase}: no picture`; }
+        continue;
+      }
+      seen.add(analysis.dominant);
+      if (rank < highest) { backward += 1; if (!firstBad) firstBad = `${frame.phase}: ${analysis.dominant} after ${sequence[highest]}`; }
+      highest = Math.max(highest, rank);
+    }
+    const detail = { frames: frames.length, seen: [...seen], blank, foreign, backward };
+    console.log(`[viewer-real-input] ${label}: ${JSON.stringify(detail)}`);
+    results[label] = detail;
+    if (frames.length < 15) failures.push(`[${label}] only ${frames.length} pixel frames were sampled`);
+    if (!seen.has(assetA.key) || !seen.has(assetC.key)) failures.push(`[${label}] the flip never showed ${!seen.has(assetA.key) ? assetA.key : assetC.key} (seen ${JSON.stringify([...seen])})`);
+    if (blank || foreign || backward) failures.push(`[${label}] ${blank} empty, ${foreign} wrong and ${backward} backward frame(s) while flipping past a slow asset (first: ${firstBad})`);
+    state.slowPaths = [];
+    await applyInterception(cdp, state);
+    await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+    await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+    await wait(`!document.querySelector('.image-viewer')`, `${label}: viewer closed`);
+  }
+
+  // ---- the picture that was really on screen is handed over, whichever layer it was ----
+  // A opens from its grid card and only gets as far as the copied card picture
+  // (its own files are slow). Flipping on to B, which is slow too, must keep
+  // that card picture on screen until B has something of its own: no frame
+  // shows the empty stage, and every frame shows A and then B.
+  {
+    const label = "card-handover";
+    state.previewDelay = 0; state.thumbDelay = 0; state.zeroDims = false; state.slowPaths = [];
+    await applyInterception(cdp, state);
+    const order = await loadGrid(label);
+    const [assetA, assetB] = [0, 1].map((i) => assets.find((asset) => asset.id === order[i]));
+    state.slowPaths = [assetA, assetB].flatMap((asset) => [asset.previewPath, asset.thumbPath, ...asset.mediumPaths]).map((path) => ({ path, delay: 3500 }));
+    await cdp.send("Network.clearBrowserCache");
+    await applyInterception(cdp, state);
+    const sampler = startSampler(cdp, clip);
+    sampler.phase = "open";
+    await openViewer(assetA.id, label);
+    await sleep(900); /* e2e-sleep: A shows only its copied card picture while its own files are slow */
+    sampler.phase = "flip";
+    await press(KEYS.right);
+    await wait(`(document.querySelector('.viewer-title span')?.textContent || '').startsWith('2 /')`, `${label}: B selected`, 10000);
+    await wait(settledExpr(2), `${label}: B settled`, 40000);
+    await sleep(300); /* e2e-sleep: let the sampler see the first frames after B settled */
+    const frames = await sampler.stop();
+    let blank = 0;
+    let backward = 0;
+    let firstBad = "";
+    let highest = -1;
+    const seen = new Set();
+    const sequence = [assetA.key, assetB.key];
+    for (const frame of frames) {
+      if (frame.phase === "open") continue;
+      const analysis = await analyzeFrame(frame.data, classifyOptions);
+      const rank = sequence.indexOf(analysis.dominant);
+      if (rank < 0) { blank += 1; if (!firstBad) firstBad = `${frame.phase}: ${analysis.dominant || "no picture"}`; continue; }
+      seen.add(analysis.dominant);
+      if (rank < highest) { backward += 1; if (!firstBad) firstBad = `${frame.phase}: ${analysis.dominant} after ${sequence[highest]}`; }
+      highest = Math.max(highest, rank);
+    }
+    const detail = { frames: frames.length, seen: [...seen], blank, backward };
+    console.log(`[viewer-real-input] ${label}: ${JSON.stringify(detail)}`);
+    results[label] = detail;
+    if (frames.length < 15) failures.push(`[${label}] only ${frames.length} pixel frames were sampled`);
+    if (!seen.has(assetA.key) || !seen.has(assetB.key)) failures.push(`[${label}] the flip never showed ${!seen.has(assetA.key) ? assetA.key : assetB.key} (seen ${JSON.stringify([...seen])})`);
+    if (blank || backward) failures.push(`[${label}] ${blank} empty and ${backward} backward frame(s) after A's card picture was on screen (first: ${firstBad})`);
+    state.slowPaths = [];
+    await applyInterception(cdp, state);
     await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
     await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
     await wait(`!document.querySelector('.image-viewer')`, `${label}: viewer closed`);
@@ -537,7 +652,7 @@ async function drive({ cdp, origin }, assets, ctx, extras) {
       await openViewer(alphaId, label);
       await wait(settledExpr(order.indexOf(alphaId) + 1), `${label}: picture settled`, 60000);
       sampler.phase = "settled";
-      await sleep(300);
+      await sleep(300); /* e2e-sleep: lets the sampler see the settled colour after the last late layer */
       const settledColour = await centrePixel(await capture(clip));
       const frames = await sampler.stop();
       await lxOn(false);
@@ -677,7 +792,8 @@ function installInterception(cdp, state) {
         void cdp.send("Fetch.fulfillRequest", { requestId, responseCode: 404, responseHeaders: [{ name: "content-type", value: "text/plain" }], body: "" }).catch(() => {});
         return;
       }
-      const heavy = /\/previews\//.test(url) ? state.previewDelay : /\/(thumbnails|mediums)\//.test(url) ? state.thumbDelay : 0;
+      const slow = state.slowPaths?.find((entry) => url.includes(entry.path));
+      const heavy = slow ? slow.delay : /\/previews\//.test(url) ? state.previewDelay : /\/(thumbnails|mediums)\//.test(url) ? state.thumbDelay : 0;
       if (heavy > 0) setTimeout(proceed, heavy);
       else void proceed();
       return;
@@ -720,7 +836,7 @@ function zeroDimensions(node) {
 
 async function applyInterception(cdp, state) {
   const patterns = [{ urlPattern: "*/previews/*", requestStage: "Request" }];
-  if (state.thumbDelay > 0) {
+  if (state.thumbDelay > 0 || state.slowPaths?.length) {
     patterns.push({ urlPattern: "*/thumbnails/*", requestStage: "Request" }, { urlPattern: "*/mediums/*", requestStage: "Request" });
   }
   if (state.zeroDims) patterns.push({ urlPattern: "*/api/assets*", requestStage: "Response" });
@@ -899,11 +1015,16 @@ async function judgeFrames(frames, dom, { ctx, scenarioName, assets, order, sett
   let domWrongBox = 0;
   let firstDomWrong = "";
   const equalBoxes = new Set();
+  const equalBoxSources = {};
   const visited = new Set();
   const check = (label, box, asset) => {
     const target = settled[asset.id]?.box;
     if (!target) return;
-    if (asset.kind === "E") equalBoxes.add(box.map((value) => Math.round(value * 2) / 2).join(","));
+    if (asset.kind === "E") {
+      const rounded = box.map((value) => Math.round(value * 2) / 2).join(",");
+      equalBoxes.add(rounded);
+      (equalBoxSources[rounded] ||= new Set()).add(label);
+    }
     if (!sameBox(box, target)) {
       domWrongBox += 1;
       if (!firstDomWrong) firstDomWrong = `${label} of ${asset.key} at ${JSON.stringify(box.map((v) => Math.round(v * 10) / 10))} want ${JSON.stringify(target.map((v) => Math.round(v * 10) / 10))}`;
@@ -919,7 +1040,7 @@ async function judgeFrames(frames, dom, { ctx, scenarioName, assets, order, sett
       if (heldAsset) check("held frame", sample.held.box, heldAsset);
     }
   }
-  return { firstBlankAt, blankUnder, blankTags, byPhase, blankByPhase, blank, foreign, firstForeign, pixelBox, firstPixelBox, domWrongBox, firstDomWrong, distinctBoxes: equalBoxes.size, visited: [...visited].sort((a, b) => a - b) };
+  return { firstBlankAt, blankUnder, blankTags, byPhase, blankByPhase, blank, foreign, firstForeign, pixelBox, firstPixelBox, domWrongBox, firstDomWrong, distinctBoxes: equalBoxes.size, equalBoxList: Object.entries(equalBoxSources).map(([box, labels]) => `${box} from ${[...labels].join("+")}`), visited: [...visited].sort((a, b) => a - b) };
 }
 
 // ---------------------------------------------------------------------------

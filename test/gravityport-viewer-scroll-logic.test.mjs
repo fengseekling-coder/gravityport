@@ -193,3 +193,29 @@ describe("neighborPreviewSources", () => {
     assert.deepEqual(preload.neighborPreviewSources(list, "missing"), []);
   });
 });
+
+describe("warmViewerPreviews cancellation", () => {
+  it("drops the responsive candidates before clearing the address of a request still loading", () => {
+    const calls = [];
+    const made = [];
+    class FakeImage {
+      constructor() {
+        this.complete = false; this.currentSrc = ""; made.push(this);
+        this.attrs = new Map();
+      }
+      set src(value) { calls.push(`src=${value}`); this._src = value; }
+      get src() { return this._src; }
+      set srcset(value) { this._srcset = value; }
+      removeAttribute(name) { calls.push(`remove:${name}`); this.attrs.delete(name); }
+      decode() { return Promise.resolve(); }
+    }
+    const saved = globalThis.Image;
+    globalThis.Image = FakeImage;
+    try {
+      preload.warmViewerPreviews([{ src: "/a.webp", srcSet: "/a.webp 1x", sizes: "100px" }]);
+      calls.length = 0;
+      preload.warmViewerPreviews([], "/other.webp");
+    } finally { globalThis.Image = saved; }
+    assert.deepEqual(calls, ["remove:srcset", "remove:sizes", "src="]);
+  });
+});
