@@ -17,7 +17,14 @@
         "修复切换分组或筛选的加载过程中，原视图的素材仍可被操作的问题。",
         "修复查看大图时切换上一张或下一张出现黑屏闪烁的问题。",
         "修复调整列数或窗口宽度后，正在浏览的素材离开视野的问题。",
-        "修复素材较多时返回顶部耗时过长的问题。"
+        "修复素材较多时返回顶部耗时过长的问题。",
+        "修复打开大图时画面短暂空白的问题。",
+        "修复查看大图时删除素材后退回图库、未继续显示下一张的问题。",
+        "修复查看大图时删除会作用于全部已选素材的问题。",
+        "修复查看大图时无法撤销删除的问题。",
+        "修复查看大图时标为已整理或移出堆叠后跳到第一张的问题。",
+        "修复素材较多时连续按方向键，选中位置停止移动的问题。",
+        "修复关闭大图、右键菜单或结束编辑后，键盘焦点未回到所选素材的问题。"
       ]
     },
     "en": {
@@ -36,7 +43,14 @@
         "Fixed assets of the previous view still being operable while a group or filter switch is loading.",
         "Fixed black flashes when moving to the previous or next picture in the viewer.",
         "Fixed the asset being browsed moving out of view after the column count or window width changes.",
-        "Fixed returning to the top taking too long when the library holds many assets."
+        "Fixed returning to the top taking too long when the library holds many assets.",
+        "Fixed the picture being briefly blank when the viewer opens.",
+        "Fixed the viewer returning to the gallery instead of showing the next asset after an asset is deleted.",
+        "Fixed deleting in the viewer acting on every selected asset.",
+        "Fixed deletions made in the viewer that could not be undone.",
+        "Fixed the viewer jumping to the first asset after marking as organized or removing from a stack.",
+        "Fixed the selection no longer moving when arrow keys are pressed repeatedly in a large library.",
+        "Fixed keyboard focus not returning to the selected asset after closing the viewer, a right-click menu, or an edit."
       ]
     }
   },
