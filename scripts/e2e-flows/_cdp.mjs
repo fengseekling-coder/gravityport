@@ -189,6 +189,10 @@ export async function waitForCdpExpression(cdp, expression, label, optionsOrTime
   throw new Error(`timed out waiting for ${label}${lastError ? `: ${lastError.message}` : ""}`);
 }
 
+// True once the document's load event has run to its end (the point after
+// which the page's own navigation is over for the browser as well).
+const PAGE_LOAD_ENDED_EXPRESSION = `document.readyState === 'complete' && ((performance.getEntriesByType('navigation')[0] || {}).loadEventEnd || 0) > 0`;
+
 /**
  * Arm Page/Runtime CDP navigation listeners and an old-window marker before
  * calling `location.reload()`, so `waitForApp()` cannot match the pre-reload DOM
@@ -202,6 +206,18 @@ export async function prepareCdpReload(cdp, options = {}) {
 
   await cdp.send("Page.enable");
   await cdp.send("Runtime.enable");
+  // The desktop main process is still awaiting loadURL() for this page until
+  // its load event has ended. A reload that starts earlier is a second
+  // main-frame navigation under that call: Electron rejects it with
+  // ERR_ABORTED, the app reports a failed start and quits, and the flow then
+  // times out waiting for a navigation that never comes. A flow that connects
+  // as soon as the service is healthy and reloads at once hits this whenever
+  // the first load is slow, so the reload waits for the load it would cut off.
+  await waitForCdpExpression(cdp, PAGE_LOAD_ENDED_EXPRESSION, "the current page's load to end before reloading", {
+    timeoutMs: 20000,
+    pollIntervalMs: 50,
+    evaluate,
+  });
   await evaluate(`window[${JSON.stringify(markerKey)}] = ${JSON.stringify(markerValue)}`);
 
   let triggered = false;
