@@ -210,7 +210,7 @@ async function drive({ cdp, origin }, assets, ctx, extras) {
     return { x: stage.x, y: stage.y, w: stage.width, h: stage.height, controlsTop: controls.top };
   })()`);
   const capture = async (clip) => {
-    const shot = await cdp.send("Page.captureScreenshot", { format: "png", clip: { ...clip, scale: CAPTURE_SCALE } });
+    const shot = await captureClip(cdp, clip);
     if (!shot?.data) throw new Error("Page.captureScreenshot returned no data");
     return shot.data;
   };
@@ -849,6 +849,20 @@ async function applyInterception(cdp, state) {
 // ---------------------------------------------------------------------------
 // Pixel sampler and classifier.
 
+// Every clipped screenshot of this flow goes through one queue. The browser
+// takes a clipped screenshot by moving the page's viewport to the clip for the
+// length of the call, and two such calls in flight at once disturb each other:
+// one of them comes back with the right size but cut from the page's top left
+// corner (the sidebar instead of the stage). The sampler loop runs while the
+// scenes take their own single shots, so without the queue a scene now and
+// then judged a picture by a screenshot of the sidebar.
+let captureQueue = Promise.resolve();
+function captureClip(cdp, clip) {
+  const shot = captureQueue.then(() => cdp.send("Page.captureScreenshot", { format: "png", clip: { ...clip, scale: CAPTURE_SCALE } }));
+  captureQueue = shot.catch(() => {});
+  return shot;
+}
+
 function startSampler(cdp, clip) {
   const frames = [];
   const handle = { phase: "open", running: true, frames };
@@ -867,7 +881,7 @@ function startSampler(cdp, clip) {
       const phase = handle.phase;
       try {
         const [shot, tag] = await Promise.all([
-          cdp.send("Page.captureScreenshot", { format: "png", clip: { ...clip, scale: CAPTURE_SCALE } }),
+          captureClip(cdp, clip),
           cdp.evaluate(probe),
         ]);
         if (shot?.data && tag?.viewer) frames.push({ phase, data: shot.data, tag, at: Date.now() });
