@@ -441,8 +441,8 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   // The latest page-turn of the viewer, and the picture and session a delete
   // confirmation was opened for (see navigateAsset and confirmDelete).
   const navigateSeqRef = useRef(0)
-  // The page-boundary fetch a press has on its way (viewer session and the picture it started from).
-  const crossingPageRef = useRef<{ session: number; fromId: string | undefined } | null>(null)
+  // The page-boundary fetch a press has on its way: the viewer session, the picture it started from and the list it saw.
+  const crossingPageRef = useRef<{ session: number; fromId: string | undefined; count: number; page: Promise<MosaAsset[] | null> } | null>(null)
   const deleteViewerRef = useRef<{ session: number; assetId: string } | null>(null)
   // The asset the open viewer has really drawn (or whose failure it shows):
   // null from the moment another asset takes the stage until it is on screen.
@@ -4377,21 +4377,26 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     const index = visible.findIndex(a => a.id === fromId)
     const nextIndex = index + direction
     const crossing = nextIndex >= visible.length && Boolean(nextCursor)
-    // A second press past the end while the first one's page is still on its
-    // way changes nothing: the one on its way carries the selection over.
-    const pending = crossingPageRef.current
-    if (crossing && pending && pending.session === session && pending.fromId === fromId) return
     const seq = ++navigateSeqRef.current
     if (crossing) {
       // Cross the pagination boundary: the viewer pulls the next page and
-      // steps straight into it. The page joins the list whatever happened
-      // meanwhile; the selection only follows when nothing else moved it: the
-      // same viewing session, the picture the press started from, no newer
-      // page-turn and no delete confirmation waiting on that picture.
-      const mark = { session, fromId }
-      crossingPageRef.current = mark
-      let merged: Awaited<ReturnType<typeof fetchNextPage>>
-      try { merged = await fetchNextPage() } finally { if (crossingPageRef.current === mark) crossingPageRef.current = null }
+      // steps straight into it. Presses past the end from the same picture
+      // while that page is on its way all wait for the same page, and the
+      // latest of them carries the selection over (an earlier one is outdated
+      // by its sequence, also after stepping back and forth meanwhile). The
+      // page joins the list whatever happened meanwhile; the selection only
+      // follows when nothing else moved it: the same viewing session, the
+      // picture the press started from, no newer page-turn and no delete
+      // confirmation waiting on that picture.
+      let crossingPage = crossingPageRef.current
+      if (!crossingPage || crossingPage.session !== session || crossingPage.fromId !== fromId || crossingPage.count !== visible.length) {
+        const mark = { session, fromId, count: visible.length, page: fetchNextPage() }
+        const clear = () => { if (crossingPageRef.current === mark) crossingPageRef.current = null }
+        mark.page.then(clear, clear)
+        crossingPageRef.current = mark
+        crossingPage = mark
+      }
+      const merged = await crossingPage.page
       if (merged && merged.length > visible.length
         && previewRef.current && viewerSessionRef.current === session && navigateSeqRef.current === seq
         && selectionRef.current.selected === fromId && !deletingRef.current && !permanentDeleteRef.current) {

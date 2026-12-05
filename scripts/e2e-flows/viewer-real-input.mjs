@@ -56,7 +56,10 @@ const SPECS = [
 const COUNT = SPECS.length;
 const EXTRAS = [
   // Created bottom to top; the grid shows the last one created first.
-  { key: "X-alpha", kind: "alpha", color: [0, 255, 0] },
+  // A mid-tone, not a pure primary: every size of the picture (card picture, preview, original) is a separate
+  // encoding, and a fully saturated colour comes out visibly different from one encoding to the next, which
+  // would read as "another layer" although only one is ever on screen.
+  { key: "X-alpha", kind: "alpha", color: [70, 170, 120] },
   { key: "X-miss-after", kind: "image", color: [230, 90, 150] },
   { key: "X-miss", kind: "missing", color: [60, 200, 220] },
   { key: "X-miss-before", kind: "image", color: [200, 220, 40] },
@@ -671,7 +674,7 @@ async function drive({ cdp, origin }, assets, ctx, extras) {
       console.log(`[viewer-real-input] ${label}: ${JSON.stringify(detail)}`);
       results[label] = detail;
       if (frames.length < 5) failExtra(`${label}: only ${frames.length} pixel frames were sampled`);
-      if (colorDistance(settledColour, [0, 255, 0]) < 40) failExtra(`${label}: the settled colour ${JSON.stringify(settledColour)} shows no transparency, the check is vacuous`);
+      if (colorDistance(settledColour, byKey["X-alpha"].color) < 40) failExtra(`${label}: the settled colour ${JSON.stringify(settledColour)} shows no transparency, the check is vacuous`);
       if (off) failExtra(`${label}: ${off} frame(s) show a colour that is not the picture's own (first: ${firstOff})`);
       if (lx.overlapCount) failExtra(`${label}: ${lx.overlapCount} sample(s) have two layers of the asset visible at once (${JSON.stringify([...new Set(lx.overlap)])})`);
       if (lx.samples < 10) failExtra(`${label}: only ${lx.samples} layer samples were taken`);

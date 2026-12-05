@@ -34,7 +34,7 @@ type ViewerLeaving =
  * frame, lets a delete act on the asset, and says what a flip hands on. */
 type ViewerLayer = "none" | "empty" | "failure" | "video" | "card" | "thumb" | "image"
 
-function ImageViewerInner({ viewerKey, holding, onDisplayed, onGone, width, height, src, originalSrc, isVideo, animated, language, disabled, fullscreen, onNavigate, onToggleFullscreen, onContextMenu, onOpenLocation, message, openLocationLabel, thumbSrc, thumbSrcSet, thumbSizes, prefetchSrcs }: {
+function ImageViewerInner({ viewerKey, holding, onDisplayed, onHoldable, onGone, width, height, src, originalSrc, isVideo, animated, language, disabled, fullscreen, onNavigate, onToggleFullscreen, onContextMenu, onOpenLocation, message, openLocationLabel, thumbSrc, thumbSrcSet, thumbSizes, prefetchSrcs }: {
   /** The previous asset's last frame, drawn over this viewer until its own picture has painted. */
   viewerKey: string | undefined
   /** A previous picture is being held over this viewer: no placeholder or loading hint is drawn under it. */
@@ -45,6 +45,7 @@ function ImageViewerInner({ viewerKey, holding, onDisplayed, onGone, width, heig
    * acted on. Reported once per mount. */
   /** `holdable`: what is on screen can be handed on as the next held frame (a picture or a video frame, not a message). */
   onDisplayed: (key: string | undefined, holdable: boolean) => void
+  onHoldable: (key: string | undefined, holdable: boolean) => void
   /** This viewer is going away; says what was on screen (see ViewerLeaving). */
   onGone: (key: string | undefined, leaving: ViewerLeaving | null) => void
   width: number; height: number; src?: string; originalSrc?: string; isVideo?: boolean; animated?: boolean; language: Language; disabled: boolean
@@ -292,6 +293,13 @@ function ImageViewerInner({ viewerKey, holding, onDisplayed, onGone, width, heig
   const scale = manualScale ?? fitScale
   // A sliver (2px or less on a side) is shown like any picture but is not worth handing on (see onGone).
   const boxHoldable = usedWidth * scale > 2 && usedHeight * scale > 2
+  // Zooming a shown sliver in (or a picture out) changes whether it is worth
+  // handing on: the wrapper is kept up to date, so the next asset knows
+  // whether a frame will really be held under it.
+  const holdableNow = layer !== "none" && layer !== "empty" && layer !== "failure" && boxHoldable
+  useLayoutEffect(() => {
+    if (displayedReported.current) onHoldable(viewerKey, holdableNow)
+  }, [holdableNow]) // eslint-disable-line react-hooks/exhaustive-deps
   // The copied card picture is drawn at the size the stage shows it (device
   // pixels, never above the source), again if that size changes while it is
   // up, and let go once another layer has taken over.
@@ -510,7 +518,7 @@ function ImageViewerInner({ viewerKey, holding, onDisplayed, onGone, width, heig
   </div>
 }
 
-type ViewerProps = Omit<Parameters<typeof ImageViewerInner>[0], "viewerKey" | "holding" | "onDisplayed" | "onGone">
+type ViewerProps = Omit<Parameters<typeof ImageViewerInner>[0], "viewerKey" | "holding" | "onDisplayed" | "onHoldable" | "onGone">
 
 /** Pages through assets: each asset gets a fresh inner viewer (`assetKey`). What
  * was on screen a moment ago stays in one held layer of this wrapper: when a
@@ -539,6 +547,8 @@ export default function ImageViewer({ assetKey, onShown, ...props }: ViewerProps
   const lastKey = useRef(assetKey)
   const hasFrame = useRef(false)
   const onScreenHoldable = useRef(false)
+  // The asset whose viewer has reported itself on screen (see `displayed`).
+  const reported = useRef<{ key: string | undefined } | null>(null)
   currentKey.current = assetKey
   const onShownRef = useRef(onShown)
   onShownRef.current = onShown
@@ -546,7 +556,13 @@ export default function ImageViewer({ assetKey, onShown, ...props }: ViewerProps
   // its own viewer reports it once it really is (a fresh viewer per asset, so
   // paging away and back reports again).
   useLayoutEffect(() => {
-    onShownRef.current?.(null)
+    // A viewer that has something up in its very first commit (an asset
+    // without a file) reports before this runs (a child's layout effect comes
+    // first): its report stands.
+    if (!(reported.current && reported.current.key === assetKey)) {
+      reported.current = null
+      onShownRef.current?.(null)
+    }
     if (lastKey.current === assetKey) return
     lastKey.current = assetKey
     if (layer.current && hasFrame.current) layer.current.style.visibility = "visible"
@@ -555,6 +571,7 @@ export default function ImageViewer({ assetKey, onShown, ...props }: ViewerProps
   // The new asset is really on screen: the held frame goes, the asset is acted on.
   const displayed = useRef((key: string | undefined, holdable: boolean) => {
     if (key !== currentKey.current) return
+    reported.current = { key }
     // Known before the next asset renders: its viewer is told a frame will be held for it.
     onScreenHoldable.current = holdable
     // The new asset is up: whatever the layer held is of no further use (when
@@ -564,6 +581,9 @@ export default function ImageViewer({ assetKey, onShown, ...props }: ViewerProps
     layer.current = null
     hasFrame.current = false
     onShownRef.current?.(key)
+  })
+  const holdable = useRef((key: string | undefined, value: boolean) => {
+    if (key === currentKey.current) onScreenHoldable.current = value
   })
   // Puts `element` (sized and placed like the thing it replaces, measured now,
   // while that is still laid out) into the held layer, hidden until the next flip.
@@ -612,7 +632,7 @@ export default function ImageViewer({ assetKey, onShown, ...props }: ViewerProps
     holdElement(frame, box, holder)
   })
   return <div className="image-viewer">
-    <ImageViewerInner key={assetKey} viewerKey={assetKey} holding={hasFrame.current || onScreenHoldable.current} {...props} onDisplayed={displayed.current} onGone={onGone.current} />
+    <ImageViewerInner key={assetKey} viewerKey={assetKey} holding={hasFrame.current || onScreenHoldable.current} {...props} onDisplayed={displayed.current} onHoldable={holdable.current} onGone={onGone.current} />
     <div ref={slot} className="viewer-held-slot" />
   </div>
 }
