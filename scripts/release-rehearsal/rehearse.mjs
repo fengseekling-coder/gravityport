@@ -27,7 +27,7 @@
 //                          it is rm -rf'd at startup, so it must be inside the
 //                          system temp directory and must not overlap the real
 //                          app, the build tree or $HOME/MOSA Library
-//   --port <n>             default 43617; 43517 (the user's own running app)
+//   --port <n>             default 43717; 43517 (the user's own running app)
 //                          is refused
 //   --private-key <pem>    local mode only: the PATH of the signing key file; or
 //                          the environment variable
@@ -54,7 +54,10 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { updateChannelForDistribution } from "../../desktop/update-service.mjs";
 
-const REHEARSAL_PORT_DEFAULT = 43617;
+// A fixed port, not a free one: the plan is printed by --dry-run and the same
+// number feeds the launch, health-check and stop steps. 43617 is not used here
+// on purpose: it belongs to the separate local Next development line.
+const REHEARSAL_PORT_DEFAULT = 43717;
 // The port the user's own running app listens on; rehearsals must never take it.
 const USER_APP_PORT = 43517;
 // x.y.z, or a development-channel build's x.y.z-dev.yyyymmddHHMM.
