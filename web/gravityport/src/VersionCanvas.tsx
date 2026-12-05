@@ -1169,7 +1169,7 @@ export default function VersionCanvas({
           </header>
           <section className={`vc-board-area vc-viewer ${viewerFullscreen ? "is-fullscreen" : ""}`}>
             <ImageViewer
-              key={viewingNode.id}
+              assetKey={viewingNode.id}
               width={viewingNode.width || 768}
               height={viewingNode.height || 1024}
               src={viewingAsset?.preview_url || viewingAsset?.image_url || viewingNode.image}

@@ -15,7 +15,7 @@
 import { PAGE_WAIT_SOURCE } from "./_shared.mjs";
 
 export const name = "operation-target-delete-count";
-export const description = "103 plain assets + a 3-member stack beyond the first page -> a dialog opened inside the search debounce window closes when the new list lands -> ⌘A then Backspace counts 106 -> confirming trashes exactly 106 (server truth)";
+export const description = "103 plain assets + a 3-member stack beyond the first page -> a dialog opened inside the search debounce window closes when the new list lands -> ⌘A then Backspace counts 106 -> confirming trashes exactly 106 (server truth) -> an emptied stack opens no dialog -> members picked inside a stack view count exactly -> a stack edited under an open dialog trashes exactly what was announced";
 
 const FILLER = 101;
 const MEMBERS = 3;
@@ -76,15 +76,69 @@ export async function run(ctx) {
       if (!trashed.includes(id)) throw new Error(`stack member ${id} was not moved with its stack card`);
     }
     if (live.length) throw new Error(`select-all + confirm must leave nothing behind, still live: ${live.length}`);
+
+    // ── Stack cases, on a library seeded after the first run emptied it ──
+    const originalTrash = new Set(trashed);
+    const seed = async (label, rgb) => (await ctx.api(server.origin, "POST", "/api/assets/create", {
+      projectId: "default", imagePath: await ctx.makePng(`stack-case-${label}.png`, rgb), prompt: `stack case ${label}`,
+    })).asset.id;
+    const seedStack = async (label, count, hue) => {
+      const members = [];
+      for (let index = 0; index < count; index += 1) members.push(await seed(`${label}-${index}`, [hue, 60 + index * 40, 200 - index * 30]));
+      const made = await ctx.api(server.origin, "POST", "/api/asset-stacks", { projectId: "default", assetIds: members, coverAssetId: members[0] });
+      if (!made.stack?.id) throw new Error(`stack seed failed: ${JSON.stringify(made)}`);
+      return { stackId: made.stack.id, coverId: members[0], members };
+    };
+    const cases = {
+      empty: await seedStack("empty", 2, 40),
+      partial: await seedStack("partial", 4, 90),
+      changing: await seedStack("changing", 3, 140),
+      plainId: await seed("plain", [180, 180, 60]),
+      joinerId: await seed("joiner", [60, 180, 180]),
+    };
+    const stackResult = await ctx.runInPage(server, stackFlowSource(cases), { windowSize: [1440, 940] });
+    const stackProblems = Object.entries(stackResult?.checks || {}).filter(([, ok]) => ok !== true).map(([key]) => key);
+    if (!stackResult?.checks || stackProblems.length) {
+      throw new Error(`operation-target-delete-count stack checks failed: ${stackProblems.join(", ") || "no result"} | ${JSON.stringify(stackResult)}`);
+    }
+    // Server truth for the stack cases.
+    const trashedAfter = (await ctx.api(server.origin, "GET", "/api/assets?project=default&trash=1&limit=250")).assets.map((asset) => asset.id);
+    const newlyTrashed = new Set(trashedAfter.filter((id) => !originalTrash.has(id)));
+    const sameSet = (actual, expected) => actual.size === expected.length && expected.every((id) => actual.has(id));
+    const truth = (ids) => new Set(ids.filter((id) => newlyTrashed.has(id)));
+    const notes2 = stackResult.notes || {};
+    if (truth(cases.empty.members).size) throw new Error(`the emptied stack's members were trashed: ${[...truth(cases.empty.members)]}`);
+    const partialPicked = [cases.partial.members[0], cases.partial.members[2]];
+    if (notes2.partialClaimed !== 2) throw new Error(`the stack view dialog counted ${notes2.partialClaimed}, 2 members were picked`);
+    if (!partialPicked.every((id) => newlyTrashed.has(id))) {
+      throw new Error(`the picked members were not in the Trash: ${JSON.stringify({ partialPicked, newlyTrashed: [...newlyTrashed] })}`);
+    }
+    // The root step took the plain card plus whatever the stack still listed.
+    const rootExpected = [cases.plainId, cases.partial.members[1], cases.partial.members[3]];
+    if (notes2.rootClaimed !== rootExpected.length || !rootExpected.every((id) => newlyTrashed.has(id))) {
+      throw new Error(`root selection of a plain card and the shrunken stack counted ${notes2.rootClaimed}, expected ${rootExpected.length} and all of them trashed: ${JSON.stringify({ trashed: [...newlyTrashed] })}`);
+    }
+    const changingNow = truth([...cases.changing.members, cases.joinerId]);
+    const announced = notes2.changingAnnounced;
+    if (announced === null || announced === undefined) {
+      if (changingNow.size) throw new Error(`the dialog went away but ${changingNow.size} asset(s) were trashed anyway`);
+    } else {
+      if (changingNow.size !== announced) {
+        throw new Error(`the dialog announced ${announced} when confirmed, the Trash received ${changingNow.size}: ${JSON.stringify({ trashed: [...changingNow], members: cases.changing.members, joiner: cases.joinerId })}`);
+      }
+      if (announced === 3 && !sameSet(changingNow, cases.changing.members)) {
+        throw new Error(`the dialog announced the 3 original members, the Trash received other assets: ${JSON.stringify([...changingNow])}`);
+      }
+    }
+    result.stackCases = stackResult;
     return result;
   } finally {
     await server.stop();
   }
 }
 
-function flowSource(config) {
-  return `(async () => {
-    const config = ${JSON.stringify(config)};
+// Helpers both page runs use.
+const PRELUDE = `
     ${PAGE_WAIT_SOURCE}
     const checks = {};
     const notes = {};
@@ -117,7 +171,12 @@ function flowSource(config) {
       });
       return (await response.json()).page?.total ?? -1;
     }
+`;
 
+function flowSource(config) {
+  return `(async () => {
+    const config = ${JSON.stringify(config)};
+    ${PRELUDE}
     await waitFor(() => loadedCount() === 100 && cardById(config.namedId) && cardById(config.keptId), 'the first page of 100 cards');
     // The premise: the stack card is on page two.
     checks.stackCardBeyondTheFirstPage = !cardById(config.coverId);
@@ -160,6 +219,135 @@ function flowSource(config) {
     buttonNamed(confirmation, '移到回收站').click();
     await waitFor(() => !dialog(), 'the confirmation closed');
     checks.everyCardLeftTheGrid = await until(() => loadedCount() === 0, 8000);
+    return { checks, notes };
+  })()
+  `;
+}
+
+// The stack cases. Library: an emptied-listing stack, a 4-member stack to pick
+// members from, a plain card, a 3-member stack that changes under its dialog,
+// and one asset that joins it meanwhile.
+function stackFlowSource(config) {
+  return `(async () => {
+    const config = ${JSON.stringify(config)};
+    ${PRELUDE}
+    const memberSelector = (id) => '.asset-card[data-asset-id="' + id + '"]';
+    const modClick = (card) => card.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, metaKey: true }));
+    const selectedCount = () => document.querySelectorAll('.asset-card.asset-selected').length;
+    const toastText = () => (document.querySelector('.toast')?.textContent || '').trim();
+    const claimed = () => Number((dialogText().match(/(\\d+) 个素材/) || [])[1] || 0);
+    const api = async (method, path, body) => {
+      const response = await fetch(path, {
+        method,
+        headers: { 'x-mosa-client-token': sessionStorage.getItem('mosa.client-token') || '', ...(body ? { 'content-type': 'application/json' } : {}) },
+        body: body ? JSON.stringify(body) : undefined,
+      });
+      return response.json();
+    };
+    await waitFor(() => loadedCount() === 5 && cardById(config.empty.coverId) && cardById(config.changing.coverId), 'five root cards (3 stacks and 2 plain)');
+    notes.trashBefore = await trashTotal();
+
+    // ── 3) A stack whose member listing is empty: no dialog, a toast, nothing trashed ──
+    const realFetch = window.fetch.bind(window);
+    let emptied = 0;
+    window.fetch = (input, init) => {
+      const url = typeof input === 'string' ? input : (input && input.url) || '';
+      const method = String((init && init.method) || (input && input.method) || 'GET').toUpperCase();
+      if (method === 'GET' && url.includes('/api/asset-stacks/' + config.empty.stackId + '/assets')) {
+        emptied += 1;
+        return Promise.resolve(new Response(JSON.stringify({ assets: [], page: { nextCursor: null } }), { status: 200, headers: { 'content-type': 'application/json' } }));
+      }
+      return realFetch(input, init);
+    };
+    try {
+      clickCard(cardById(config.empty.coverId));
+      await waitFor(() => cardById(config.empty.coverId).classList.contains('asset-selected'), 'the emptied stack card is selected');
+      press('Backspace');
+      await waitFor(() => toastText().includes('没有可删除的素材'), 'the nothing-to-delete toast');
+    } finally {
+      window.fetch = realFetch;
+    }
+    notes.emptyListingRequests = emptied;
+    checks.emptyStackListingWasRead = emptied >= 1;
+    checks.emptyStackOpensNoDialog = !dialog();
+    checks.emptyStackToastSaysNothingToDelete = toastText().includes('没有可删除的素材');
+    // The dialog would open as soon as the request resolved: give the app the
+    // frames it needs, then look again.
+    await sleep(0); await sleep(0);
+    checks.emptyStackStillNoDialog = !dialog();
+    checks.emptyStackTrashedNothing = (await trashTotal()) === notes.trashBefore;
+
+    // ── 4) Members picked one by one inside a stack view ──
+    cardById(config.partial.coverId).dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }));
+    await waitFor(() => loadedCount() === config.partial.members.length && document.querySelector(memberSelector(config.partial.members[0])), 'the stack view lists its 4 members');
+    clickCard(document.querySelector(memberSelector(config.partial.members[0])));
+    await waitFor(() => selectedCount() === 1, 'first member selected');
+    modClick(document.querySelector(memberSelector(config.partial.members[2])));
+    await waitFor(() => selectedCount() === 2, 'second, non-adjacent member added to the selection');
+    press('Backspace');
+    await waitFor(() => dialog(), 'the members confirmation');
+    notes.partialDialog = dialogText();
+    notes.partialClaimed = claimed();
+    checks.partialDialogCountsThePickedMembers = notes.partialClaimed === 2;
+    buttonNamed(dialog(), '移到回收站').click();
+    await waitFor(() => !dialog(), 'the members confirmation closed');
+    checks.partialTrashGrewByExactlyThePicked = false;
+    for (let attempt = 0; attempt < 80 && !checks.partialTrashGrewByExactlyThePicked; attempt += 1) {
+      checks.partialTrashGrewByExactlyThePicked = (await trashTotal()) === notes.trashBefore + 2;
+      if (!checks.partialTrashGrewByExactlyThePicked) await sleep(100);
+    }
+    checks.partialMembersLeftTheView = await until(() => !document.querySelector(memberSelector(config.partial.members[0])) && !document.querySelector(memberSelector(config.partial.members[2])), 8000);
+    checks.partialUnpickedMembersStay = Boolean(document.querySelector(memberSelector(config.partial.members[1]))) && Boolean(document.querySelector(memberSelector(config.partial.members[3])));
+    // Back in the root: a plain card plus the shrunken stack card.
+    document.querySelectorAll('.toolbar-left button')[0].click();
+    await waitFor(() => !document.querySelector('.viewer-title') && cardById(config.plainId) && cardById(config.changing.coverId), 'the root again');
+    // The shrunken stack's cover is whichever member the server now leads it
+    // with: it is the one card that is none of the other four.
+    const known = new Set([config.plainId, config.empty.coverId, config.changing.coverId, config.joinerId]);
+    const shrunkenCard = await waitFor(() => {
+      const others = Array.from(document.querySelectorAll('.asset-card')).filter((card) => !known.has(card.dataset.assetId));
+      return others.length === 1 ? others[0] : null;
+    }, 'the shrunken stack card');
+    notes.shrunkenCover = shrunkenCard.dataset.assetId;
+    clickCard(cardById(config.plainId));
+    await waitFor(() => selectedCount() === 1, 'plain card selected');
+    modClick(shrunkenCard);
+    await waitFor(() => selectedCount() === 2, 'the shrunken stack card added');
+    press('Backspace');
+    await waitFor(() => dialog(), 'the mixed confirmation');
+    notes.rootDialog = dialogText();
+    notes.rootClaimed = claimed();
+    checks.rootDialogCountsPlainPlusRemainingMembers = notes.rootClaimed === 3;
+    buttonNamed(dialog(), '移到回收站').click();
+    await waitFor(() => !dialog(), 'the mixed confirmation closed');
+    checks.rootSelectionLeftTheGrid = await until(() => !cardById(config.plainId) && !cardById(notes.shrunkenCover), 8000);
+
+    // ── 5) The stack changes while its dialog is open ──
+    clickCard(cardById(config.changing.coverId));
+    await waitFor(() => cardById(config.changing.coverId).classList.contains('asset-selected'), 'the changing stack card is selected');
+    press('Backspace');
+    await waitFor(() => dialog(), 'the stack confirmation');
+    notes.changingOpenedWith = claimed();
+    checks.changingDialogOpenedWithTheMembers = notes.changingOpenedWith === config.changing.members.length;
+    // Server side, behind the dialog: a new member joins, an old one leaves.
+    const joined = await api('POST', '/api/asset-stacks/' + config.changing.stackId + '/assets', { projectId: 'default', assetIds: [config.joinerId] });
+    const left = await api('DELETE', '/api/asset-stacks/' + config.changing.stackId + '/assets', { projectId: 'default', assetIds: [config.changing.members[2]] });
+    notes.stackEdit = { joined: Boolean(joined && joined.stack), left: JSON.stringify(left).slice(0, 80) };
+    checks.stackEditWentThrough = notes.stackEdit.joined;
+    // Either the dialog goes away or its text changes, within a bound; a
+    // dialog that stays as announced is fine too, and judged by what it trashes.
+    const openedText = dialogText();
+    notes.dialogChangedOrClosed = await until(() => !dialog() || dialogText() !== openedText, 3000);
+    notes.dialogAfterEdit = dialogText();
+    if (dialog()) {
+      notes.changingAnnounced = claimed();
+      buttonNamed(dialog(), '移到回收站').click();
+      await waitFor(() => !dialog(), 'the stack confirmation closed');
+    } else {
+      notes.changingAnnounced = null;
+    }
+    await sleep(0); await sleep(0);
+    checks.noDialogLeftOpen = !dialog();
     return { checks, notes };
   })()
   `;

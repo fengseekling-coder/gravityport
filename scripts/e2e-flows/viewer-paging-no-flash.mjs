@@ -132,9 +132,11 @@ function scenes(config) {
       return {
         t: Math.round(performance.now()),
         x: r.x, y: r.y, w: r.width, h: r.height,
-        thumb: style.backgroundImage !== "none" ? pathOfSrc(style.backgroundImage.replace(/^url\(["']?/, "").replace(/["']?\)$/, "")) : "",
+        thumb: (() => { const under = document.querySelector(".image-viewer img.viewer-underlay"); return under && getComputedStyle(under).visibility !== "hidden" ? pathOfSrc(under.getAttribute("src")) : ""; })(),
+        held: (() => { const layer = document.querySelector(".image-viewer img.viewer-held"); return Boolean(layer) && getComputedStyle(layer).visibility === "visible"; })(),
+        shown: style.visibility !== "hidden",
         bgAlpha: /^rgba\(.*,\s*0\)$/.test(style.backgroundColor) || style.backgroundColor === "transparent" ? 0 : 1,
-        ready: img.complete && img.naturalWidth > 0,
+        ready: img.complete && img.naturalWidth > 0 && style.visibility !== "hidden",
         src: pathOfSrc(img.getAttribute("src")),
         idx: viewerIndex(),
       };
@@ -150,7 +152,7 @@ function scenes(config) {
       (async () => { while (running) { take(); await new Promise((resolve) => requestAnimationFrame(resolve)); } })();
       return { samples, stop() { running = false; observer.disconnect(); } };
     }
-    const blank = (sample) => !sample.missing && !sample.ready && !sample.thumb;
+    const blank = (sample) => !sample.missing && !sample.ready && !sample.thumb && !sample.held;
     const closeViewer = async () => {
       key({ key: "Escape" });
       await waitFor(() => !document.querySelector(".image-viewer"), "viewer closed");

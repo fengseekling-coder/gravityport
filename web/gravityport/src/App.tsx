@@ -4,7 +4,7 @@ import Icon from "./Icon"
 import ToolbarSelect from "./ToolbarSelect"
 import ColumnControl from "./ColumnControl"
 import ImageViewer from "./ImageViewer"
-import { clearWarmedViewerPreviews, neighborPreviewSources } from "./viewer-preload"
+import { clearWarmedViewerPreviews, neighborPreviewSources, neighborThumbSources, type ViewerWarmItem } from "./viewer-preload"
 import { PINTEREST_CHROME_IDLE, PinterestPinDetail, PinterestView, openExternalPinterestLink, type PinterestChrome, type PinterestViewHandle } from "./PinterestView"
 import { pinterestFormat, pinterestText } from "./pinterest-strings"
 import type { PinterestPin, PinterestStatus } from "./pinterest-api"
@@ -1421,8 +1421,22 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   const collapsedTagCount = expandedTags ? tagItems.length : Math.max(1, Math.min(tagFitCount, tagItems.length))
   const visible = assets
   // Previews of the assets the arrow keys reach next, decoded ahead by the viewer.
-  const viewerPrefetchKey = preview && asset ? neighborPreviewSources(visible, asset.id).join("\n") : ""
-  const viewerPrefetchSrcs = useMemo(() => viewerPrefetchKey ? viewerPrefetchKey.split("\n") : [], [viewerPrefetchKey])
+  const shownModelRef = useRef<MasonryModel | null>(null)
+  // The gallery card's own picture (same src, candidates and size hint), so the
+  // viewer's underlay and warm-ups are files the card already loaded.
+  const cardWarmItem = (a: MosaAsset, index: number): ViewerWarmItem | null => {
+    if (!a.thumbnail_url || a.mediaKind === "video") return null
+    return { src: a.thumbnail_url, srcSet: galleryImageSrcSet(a) || undefined, sizes: galleryImageSizes(shownModelRef.current?.placements[index]?.width ?? 0) }
+  }
+  const viewerPrefetchKey = preview && asset
+    ? JSON.stringify([
+      ...neighborPreviewSources(visible, asset.id),
+      ...neighborThumbSources(visible, asset.id, cardWarmItem),
+    ])
+    : ""
+  const viewerPrefetchSrcs = useMemo(() => viewerPrefetchKey ? JSON.parse(viewerPrefetchKey) as (string | ViewerWarmItem)[] : [], [viewerPrefetchKey])
+  const viewerAssetIndex = preview && asset ? visible.findIndex(item => item.id === asset.id) : -1
+  const viewerUnderlay = viewerAssetIndex >= 0 && asset ? cardWarmItem(asset, viewerAssetIndex) : null
   useEffect(() => {
     if (!preview) clearWarmedViewerPreviews()
   }, [preview])
@@ -1709,7 +1723,6 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   const rowModelRef = useRef<{ key: string; model: MasonryModel } | null>(null)
   // The model the window was last derived from: while the grid is being
   // resized it is still the layout the user was looking at.
-  const shownModelRef = useRef<MasonryModel | null>(null)
   const gridWidthRef = useRef(0)
   const layoutAnchorFnsRef = useRef<{ holdForWidth: () => void; landNow: () => void }>({ holdForWidth: () => {}, landNow: () => {} })
   const updateGalleryWindowRef = useRef<() => void>(() => {})
@@ -1942,13 +1955,17 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   // slider drag the anchor of the FIRST step is kept (re-reading it after each
   // step would accumulate the rounding and clamping of every step); it expires
   // after the drag goes quiet or the user scrolls.
-  const layoutAnchorRef = useRef<{ anchor: LayoutAnchor; timer: number } | null>(null)
+  const arrowFocusTokenRef = useRef(0)
+  const layoutAnchorRef = useRef<{ anchor: LayoutAnchor; timer: number; selected: string } | null>(null)
   const layoutAnchorTokenRef = useRef(0)
   const layoutAnchorWrittenRef = useRef<number | null>(null)
   const holdLayoutAnchor = () => {
     const grid = gridRef.current
     if (!grid || pinterestActive) return
-    const held = layoutAnchorRef.current
+    let held = layoutAnchorRef.current
+    // A selection moved since the anchor was taken (a click or arrow key
+    // between two column steps): the card the user now follows is the anchor.
+    if (held && held.selected !== selectionRef.current.selected) { window.clearTimeout(held.timer); layoutAnchorRef.current = null; held = null }
     let anchor = held?.anchor ?? null
     if (!anchor) {
       const model = galleryRowModel()
@@ -1958,7 +1975,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     if (!anchor) return
     if (held) window.clearTimeout(held.timer)
     if (!held) layoutAnchorWrittenRef.current = null
-    layoutAnchorRef.current = { anchor, timer: window.setTimeout(() => { layoutAnchorRef.current = null }, 1500) }
+    layoutAnchorRef.current = { anchor, selected: selectionRef.current.selected, timer: window.setTimeout(() => { layoutAnchorRef.current = null }, 1500) }
   }
   const releaseLayoutAnchor = () => {
     if (layoutAnchorRef.current) window.clearTimeout(layoutAnchorRef.current.timer)
@@ -1972,13 +1989,31 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   // Land the held anchor in the new layout: after the masonry extent has
   // committed (one render late), in the animation callback and before paint,
   // then render the window for the landing position in the same frame.
-  const landLayoutAnchor = (held: { anchor: LayoutAnchor }, grid: HTMLElement) => {
+  const landLayoutAnchor = (held: { anchor: LayoutAnchor }, grid: HTMLElement, attempt = 0) => {
     const ids = assetsRef.current.map(item => item.id)
     const model = galleryRowModel()
     if (!model || model.placements.length !== ids.length) return
-    const maxScrollTop = grid.scrollHeight - grid.clientHeight
-    grid.scrollTop = resolveLayoutAnchorScrollTop(model, ids, held.anchor, grid.scrollTop, grid.clientHeight, maxScrollTop)
+    // The scroller's real limit can still be the old layout's: derive it from
+    // the new model (plus the grid padding) so the target is not clamped short.
+    const gridStyle = getComputedStyle(grid)
+    const padY = (Number.parseFloat(gridStyle.paddingTop) || 0) + (Number.parseFloat(gridStyle.paddingBottom) || 0)
+    const maxScrollTop = Math.max(grid.scrollHeight - grid.clientHeight, model.totalHeight + padY - grid.clientHeight)
+    const target = resolveLayoutAnchorScrollTop(model, ids, held.anchor, grid.scrollTop, grid.clientHeight, maxScrollTop)
+    grid.scrollTop = target
     layoutAnchorWrittenRef.current = grid.scrollTop
+    // Clamped short because the extent is not committed yet: land again next frame.
+    if (grid.scrollTop < target - 1 && attempt < 6) {
+      const token = ++layoutAnchorTokenRef.current
+      restoringScrollRef.current = true
+      requestAnimationFrame(() => {
+        if (token !== layoutAnchorTokenRef.current) return
+        try {
+          if (gridRef.current === grid && layoutAnchorRef.current === held) landLayoutAnchor(held, grid, attempt + 1)
+        } finally {
+          if (token === layoutAnchorTokenRef.current) restoringScrollRef.current = false
+        }
+      })
+    }
     const landed = buildScrollRecord(model, ids, grid.scrollTop, ids.length, selectionRef.current.selected)
     if (landed && committedViewKeyRef.current) liveScrollRef.current = { key: committedViewKeyRef.current, record: landed }
     setShowToTop(grid.scrollTop > grid.clientHeight)
@@ -2010,7 +2045,8 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     holdForWidth: () => {
       const grid = gridRef.current
       if (!grid || pinterestActive) return
-      const held = layoutAnchorRef.current
+      let held = layoutAnchorRef.current
+      if (held && held.selected !== selectionRef.current.selected) { window.clearTimeout(held.timer); layoutAnchorRef.current = null; held = null }
       let anchor = held?.anchor ?? null
       if (!anchor) {
         const ids = assetsRef.current.map(item => item.id)
@@ -2023,7 +2059,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       if (!anchor) return
       if (held) window.clearTimeout(held.timer)
       if (!held) layoutAnchorWrittenRef.current = null
-      layoutAnchorRef.current = { anchor, timer: window.setTimeout(() => { layoutAnchorRef.current = null }, 1500) }
+      layoutAnchorRef.current = { anchor, selected: selectionRef.current.selected, timer: window.setTimeout(() => { layoutAnchorRef.current = null }, 1500) }
     },
     landNow: () => {
       const held = layoutAnchorRef.current
@@ -2339,6 +2375,59 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     if (id === selectionRef.current.selected && implicitFocusRef.current === id) { applySelection([], id); return }
     focusAsset(id)
   }
+  // When the viewer, a card menu or the delete confirmation closes, keyboard
+  // focus returns to the card the ring shows (waiting for it to mount when the
+  // grid was rebuilt or the card sits outside the window), so Space, Enter,
+  // Delete and the arrows keep acting on that card. Focus the user put
+  // somewhere real (a text field, a button) is left alone.
+  const overlayOpen = Boolean(preview || menu || deleting)
+  const overlayWasOpenRef = useRef(false)
+  const restoreCardFocus = () => {
+    const token = ++arrowFocusTokenRef.current
+    const restore = (frames: number) => {
+      if (token !== arrowFocusTokenRef.current) return
+      const active = document.activeElement
+      if (active && active !== document.body && active !== document.documentElement && !active.closest?.(".asset-grid [data-asset-id]")) return
+      const id = selectionRef.current.selected
+      if (!id || selectionRef.current.selectedIds.length > 1) return
+      const card = Array.from(gridRef.current?.querySelectorAll<HTMLElement>("[data-asset-id]") || []).find(node => node.dataset.assetId === id)
+      if (card && !card.classList.contains("asset-card-virtual-placeholder")) { card.focus({ preventScroll: true }); return }
+      if (frames > 0) requestAnimationFrame(() => restore(frames - 1))
+    }
+    requestAnimationFrame(() => restore(30))
+  }
+  useEffect(() => {
+    const wasOpen = overlayWasOpenRef.current
+    overlayWasOpenRef.current = overlayOpen
+    if (!wasOpen || overlayOpen) return
+    restoreCardFocus()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [overlayOpen])
+  // Ending an edit in the detail pane (Escape cancels, Enter commits) hands
+  // focus back to the selected card once the control has finished its own
+  // handling and left the page. A control that stays (an Escape that only
+  // closed a suggestion list) keeps its focus; a blur from clicking elsewhere
+  // never takes focus. The controls' own Escape/Enter meaning is untouched:
+  // this only observes, after them.
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" && event.key !== "Enter") return
+      const target = event.target instanceof HTMLElement ? event.target : null
+      if (!target || !target.closest(".details") || !target.matches("input, textarea, select, [contenteditable='true']")) return
+      window.setTimeout(() => requestAnimationFrame(() => {
+        if (!target.isConnected) restoreCardFocus()
+      }), 0)
+    }
+    document.addEventListener("keydown", onKey, true)
+    return () => document.removeEventListener("keydown", onKey, true)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+  // Switching view rebuilds the grid and the detail pane: focus that was in
+  // the pane must not fall to the page body.
+  useEffect(() => {
+    if (document.activeElement === document.body || !document.activeElement) restoreCardFocus()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [requestedViewKey])
   // An open card menu is void the moment the view or the selection it was
   // opened for changes: it closes, it is never re-pointed at the new state.
   useEffect(() => {
@@ -3487,11 +3576,27 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         const grid = gridRef.current
         const current = selectionRef.current.selected || asset?.id || ""
         if (!grid || !current || selectionRef.current.selectedIds.length > 1) return
-        const cards = Array.from(grid.querySelectorAll<HTMLElement>("[data-asset-id]")).map(element => {
-          const rect = element.getBoundingClientRect()
-          return { id: element.dataset.assetId || "", element, left: rect.left, top: rect.top, bottom: rect.bottom,
-            centerX: rect.left + rect.width / 2, centerY: rect.top + rect.height / 2 }
-        }).filter(card => card.id)
+        // Neighbours come from the layout model, not from the cards that happen
+        // to be mounted: in a windowed list the next card (or the whole next
+        // row) may not exist in the DOM yet when keys arrive back to back.
+        const win = galleryWindowRef.current
+        const model = win && win.model.placements.length === assets.length ? win.model : null
+        let cards: { id: string; left: number; top: number; bottom: number; centerX: number; centerY: number }[]
+        if (model) {
+          const gridStyle = getComputedStyle(grid)
+          const contentWidth = grid.clientWidth - (Number.parseFloat(gridStyle.paddingLeft) || 0) - (Number.parseFloat(gridStyle.paddingRight) || 0)
+          const boxes = masonryCardBoxes(model, (contentWidth - (model.columns - 1) * model.gap) / model.columns)
+          cards = assets.map((item, index) => ({
+            id: item.id, left: boxes[index].left, top: boxes[index].top, bottom: boxes[index].bottom,
+            centerX: (boxes[index].left + boxes[index].right) / 2, centerY: (boxes[index].top + boxes[index].bottom) / 2,
+          }))
+        } else {
+          cards = Array.from(grid.querySelectorAll<HTMLElement>("[data-asset-id]")).map(element => {
+            const rect = element.getBoundingClientRect()
+            return { id: element.dataset.assetId || "", left: rect.left, top: rect.top, bottom: rect.bottom,
+              centerX: rect.left + rect.width / 2, centerY: rect.top + rect.height / 2 }
+          }).filter(card => card.id)
+        }
         // Nothing inspected yet: the first arrow press lands on that card.
         const next = selectionRef.current.selected ? neighbourAssetId(cards, current, e.key) : current
         if (!next) return
@@ -3500,9 +3605,30 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         applySelection([], next)
         // The ring and the keyboard focus move together: Space or Enter right
         // after an arrow press acts on the card the ring shows.
-        const target = cards.find(card => card.id === next)?.element
-        target?.focus({ preventScroll: true })
-        target?.scrollIntoView({ block: "nearest" })
+        const nextIndex = assets.findIndex(item => item.id === next)
+        if (model && nextIndex >= 0) {
+          // Scroll the model's position into view and mount that window in this
+          // same event, so the card exists (and takes focus) before the next key.
+          grid.scrollTop = revealCardScrollTop(model, nextIndex, grid.scrollTop, grid.clientHeight, undefined, grid.scrollHeight - grid.clientHeight)
+          flushSync(() => updateGalleryWindow())
+        } else {
+          Array.from(grid.querySelectorAll<HTMLElement>("[data-asset-id]")).find(node => node.dataset.assetId === next)
+            ?.scrollIntoView({ block: "nearest" })
+        }
+        const token = ++arrowFocusTokenRef.current
+        const isReal = (node: HTMLElement | null | undefined): node is HTMLElement =>
+          Boolean(node && node.isConnected && !node.classList.contains("asset-card-virtual-placeholder"))
+        // A windowed list may hand back a same-geometry placeholder that is
+        // not focusable: wait for the real card to mount, then focus it (a
+        // newer arrow press voids this wait).
+        const focusWhenMounted = (frames: number) => {
+          if (token !== arrowFocusTokenRef.current) return
+          const live = Array.from(gridRef.current?.querySelectorAll<HTMLElement>("[data-asset-id]") || [])
+            .find(node => node.dataset.assetId === next)
+          if (isReal(live)) { live.focus({ preventScroll: true }); return }
+          if (frames > 0) requestAnimationFrame(() => focusWhenMounted(frames - 1))
+        }
+        focusWhenMounted(30)
         return
       }
       if (plainKey && galleryIdle && e.key === "Enter") {
@@ -4179,7 +4305,11 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         await Promise.all(stackIds.map(async id => { members.set(id, await listStackMemberIds(project, id)) }))
         // A newer request, another view or another selection voids this one.
         if (request !== deleteRequestRef.current || !menuTargetStillValid(moment, currentMenuMoment())) return
-        openDeleteConfirm(expandDeleteTargets(plainIds, stackIds, members))
+        const expanded = expandDeleteTargets(plainIds, stackIds, members)
+        // A stack that lists no members (emptied elsewhere) leaves nothing to
+        // delete: say so instead of opening a "0 items" confirmation.
+        if (!expanded.length) { notify(language === "zh" ? "没有可删除的素材" : "Nothing to delete"); return }
+        openDeleteConfirm(expanded)
       } catch (error) { notify(errorMessage(error, language)) }
     })()
   }
@@ -5233,6 +5363,9 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       // press of a double-click must not re-run selection —
       // the dblclick handler owns entering the stack.
       if (event.detail > 1) return
+      // Space (or Enter) on a focused button arrives as a click with no pointer:
+      // it must not collapse a multi-selection into the card that holds focus.
+      if (event.detail === 0 && selectionRef.current.selectedIds.length > 1) return
       selectCard(a.id, event)
     },
     onFocus: (event: React.FocusEvent<HTMLButtonElement>) => {
@@ -5631,7 +5764,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
           </div>
         </header>
         {preview ? (
-          <ImageViewer key={asset?.id} width={asset?.width || 768} height={asset?.height || 1170} src={asset?.preview_url || asset?.image_url} originalSrc={asset?.mediaKind === "video" ? undefined : asset?.image_url} isVideo={asset?.mediaKind === "video"} animated={asset?.animated} language={language} disabled={settings || deleting || !!menu} fullscreen={viewerFullscreen} onNavigate={navigateAsset} onToggleFullscreen={() => setViewerFullscreen(v => !v)} onContextMenu={(x, y) => { if (asset) openAssetMenu(asset, x, y) }} onOpenLocation={() => void revealAssetPath()} message={toast?.text ?? ""} openLocationLabel={isMacPlatform() ? tr("在访达中显示") : tr("在文件资源管理器中显示")} thumbSrc={asset?.thumbnail_ready && asset.thumbnail_url !== asset.image_url ? asset.thumbnail_url : undefined} prefetchSrcs={viewerPrefetchSrcs} />
+          <ImageViewer assetKey={asset?.id} width={asset?.width || 768} height={asset?.height || 1170} src={asset?.preview_url || asset?.image_url} originalSrc={asset?.mediaKind === "video" ? undefined : asset?.image_url} isVideo={asset?.mediaKind === "video"} animated={asset?.animated} language={language} disabled={settings || deleting || !!menu} fullscreen={viewerFullscreen} onNavigate={navigateAsset} onToggleFullscreen={() => setViewerFullscreen(v => !v)} onContextMenu={(x, y) => { if (asset) openAssetMenu(asset, x, y) }} onOpenLocation={() => void revealAssetPath()} message={toast?.text ?? ""} openLocationLabel={isMacPlatform() ? tr("在访达中显示") : tr("在文件资源管理器中显示")} thumbSrc={viewerUnderlay?.src} thumbSrcSet={viewerUnderlay?.srcSet} thumbSizes={viewerUnderlay?.sizes} prefetchSrcs={viewerPrefetchSrcs} />
         ) : pinterestActive ? (
           <PinterestView
             key={pinterestViewKey}

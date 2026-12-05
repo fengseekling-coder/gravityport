@@ -2,14 +2,24 @@
 // keeps the card the user is looking at in place, and the back-to-top button
 // is fast. A windowed list (> 320 cards) and a small group are both covered:
 // the anchor must come from the masonry model, not from mounted cards.
+//
+// The windowed list mixes twelve aspect ratios (panoramic to tall), so columns
+// end at different heights and spanned cards shift with every column count.
+// The card each step expects to stay in place is read from what is on screen
+// (the selected card while any part of it shows, otherwise the topmost card
+// with a real share in view), recorded before the change and compared by id
+// after it, within 2px. No step waits for a held anchor to expire: a gesture
+// ends when the user scrolls (a scroll event), exactly as the product ends it.
 import { pageWaitSource } from "./_shared.mjs";
 
 export const name = "gallery-column-anchor";
 export const description =
-  "371 cards -> column changes keep the anchor card within 2px (top-edge and selected anchors, windowed list and small group, slider drag, top stays top) -> detail pane and window width changes keep it -> back-to-top: jump when far or reduced motion, glide when near";
+  "370 uneven-ratio cards -> column changes keep the anchor card within 2px (top-edge and selected anchors, slider drag, top stays top, near and very bottom keep it in view, a selection at the top keeps its place, a selection changed mid-hold becomes the anchor) -> detail pane and window narrowing keep it -> small group -> back-to-top: jump when far or reduced motion, glide when near";
 
 const PLAIN_TOTAL = 340; // > GALLERY_MOUNT_ALL_THRESHOLD (320): windowing on
 const GROUP_TOTAL = 30;
+// Twelve shapes, height/width from 0.33 (panoramic) to 1.6 (tall).
+const PLAIN_SHAPES = [[72, 24], [48, 24], [40, 24], [32, 24], [40, 34], [30, 30], [40, 46], [32, 40], [24, 32], [40, 58], [30, 48], [50, 20]];
 const GROUP_NAME = "列数锚点分组";
 // Wide (2-column span) and tall shapes so the small group lays out unevenly.
 const GROUP_SHAPES = [[32, 24], [24, 32], [48, 24], [24, 40], [30, 30], [40, 24]];
@@ -18,7 +28,11 @@ export async function run(ctx) {
   await ctx.prepare();
   const server = await ctx.startServer();
   try {
-    const plainPath = await ctx.makePng("column-anchor-plain.png", [74, 127, 181]);
+    const plainPaths = [];
+    for (let i = 0; i < PLAIN_SHAPES.length; i += 1) {
+      const [width, height] = PLAIN_SHAPES[i];
+      plainPaths.push(await ctx.makePng(`column-anchor-plain-${i}.png`, [40 + i * 15, 127 - i * 6, 181 - i * 10], { width, height }));
+    }
     const groupPaths = [];
     for (let i = 0; i < GROUP_SHAPES.length; i += 1) {
       const [width, height] = GROUP_SHAPES[i];
@@ -40,7 +54,11 @@ export async function run(ctx) {
     // The group is seeded first: the gallery lists newest first, so its uneven
     // shapes sit at the end of the root list and the first page is uniform 4:3.
     const groupIds = await createMany(GROUP_TOTAL, index => groupPaths[index % groupPaths.length], "column anchor group");
-    const plainIds = await createMany(PLAIN_TOTAL, () => plainPath, "column anchor plain");
+    const plainIds = await createMany(PLAIN_TOTAL, index => plainPaths[index % plainPaths.length], "column anchor plain");
+    // id -> height/width of the card it must render as once its size is known.
+    const ratios = {};
+    plainIds.forEach((id, index) => { const [w, h] = PLAIN_SHAPES[index % PLAIN_SHAPES.length]; ratios[id] = h / w; });
+    groupIds.forEach((id, index) => { const [w, h] = GROUP_SHAPES[index % GROUP_SHAPES.length]; ratios[id] = h / w; });
     await ctx.api(server.origin, "POST", "/api/groups", { projectId: "default", name: GROUP_NAME });
     await ctx.api(server.origin, "POST", "/api/assets/batch", {
       action: "group", projectId: "default", assetIds: groupIds, group: GROUP_NAME,
@@ -69,7 +87,7 @@ export async function run(ctx) {
     }
     if (!(await allDimsSettled())) throw new Error("import dimension backfill never settled");
 
-    const result = await ctx.runInPage(server, `${pageWaitSource(60000)}\n(${scenes.toString()})(${JSON.stringify({ total, groupName: GROUP_NAME, groupTotal: GROUP_TOTAL })})`, { windowSize: [1440, 940] });
+    const result = await ctx.runInPage(server, `${pageWaitSource(60000)}\n(${scenes.toString()})(${JSON.stringify({ total, groupName: GROUP_NAME, groupTotal: GROUP_TOTAL, ratios })})`, { windowSize: [1440, 940] });
     if (result?.pageError) throw new Error(`gallery-column-anchor page error: ${result.pageError}`);
     return { plainIds: plainIds.length, ...result };
   } finally {
@@ -88,7 +106,9 @@ function scenes(config) {
     const realCards = () => Array.from(document.querySelectorAll(".asset-card:not(.asset-card-virtual-placeholder)"));
     const realCard = (id) => document.querySelector('.asset-card:not(.asset-card-virtual-placeholder)[data-asset-id="' + id + '"]');
     const gTop = () => grid().getBoundingClientRect().top;
+    const maxTop = () => grid().scrollHeight - grid().clientHeight;
     const trackCount = () => getComputedStyle(grid()).gridTemplateColumns.split(/\s+/).filter(Boolean).length;
+    const round1 = (value) => value === null || value === undefined || !Number.isFinite(value) ? null : Math.round(value * 10) / 10;
     const state = () => {
       const g = grid();
       return g ? { top: Math.round(g.scrollTop), ch: g.clientHeight, sh: g.scrollHeight, loaded: loaded(), cols: trackCount(), cards: realCards().length } : "no grid";
@@ -115,34 +135,40 @@ function scenes(config) {
       }
       throw new Error("Timed out settling " + label + " | " + JSON.stringify(state()));
     }
-    // Card at the viewport's top edge by the gallery's own rule: crossing the
-    // edge or the closest below, smallest top.
-    // Tops within half a pixel are one row (sub-pixel snapping tells cards of
-    // one row apart by a fraction); the first of the row in list order wins.
-    function topEdgeCard() {
-      const edge = gTop();
-      const crossing = realCards().map((el) => ({ el, r: el.getBoundingClientRect() })).filter(({ r }) => r.bottom > edge + 1);
-      if (!crossing.length) return null;
-      const rowTop = Math.min(...crossing.map(({ r }) => r.top - edge));
-      const best = crossing.find(({ r }) => r.top - edge <= rowTop + 0.5);
-      return { id: best.el.getAttribute("data-asset-id"), offset: best.r.top - edge };
+    // The layout after a change has landed: the track count is the new one,
+    // two frames have passed, and scrollTop, scrollHeight and tracks held the
+    // same value across two consecutive frames. Observable state only.
+    async function layoutSettled(label, columns) {
+      if (columns) await waitFor(() => trackCount() === columns, "tracks = " + columns);
+      await frames(2);
+      let last = "", same = 0;
+      const deadline = Date.now() + 15000;
+      while (same < 2) {
+        await frames(1);
+        const now = Math.round(grid().scrollTop * 10) + "|" + grid().scrollHeight + "|" + trackCount();
+        if (now === last) same += 1; else { same = 0; last = now; }
+        if (Date.now() > deadline) throw new Error("layout never settled after " + label + " " + JSON.stringify(state()));
+      }
     }
-    const offsetOf = (id) => {
-      const el = realCard(id);
-      return el ? el.getBoundingClientRect().top - gTop() : null;
-    };
-    // Why a card is not a real mounted one: still a placeholder, or not in the
-    // DOM at all (its row left the virtual window).
-    const whereIs = (id) => {
-      const any = document.querySelector('.asset-card[data-asset-id="' + id + '"]');
-      return any ? (any.classList.contains("asset-card-virtual-placeholder") ? "placeholder" : "real") : "absent";
-    };
-    const inView = (id) => {
-      const el = realCard(id);
-      if (!el) return false;
-      const r = el.getBoundingClientRect();
-      return r.bottom > gTop() + 1 && r.top < gTop() + grid().clientHeight - 1;
-    };
+    // The user takes the scroller over: a small scroll the product sees as a
+    // scroll event, which ends any held anchor (a wheel notch does the same).
+    // `restore` goes back to the starting position afterwards (the top).
+    async function takeOver(restore = false) {
+      const g = grid();
+      const start = g.scrollTop;
+      const delta = start + 7 <= maxTop() ? 7 : -7;
+      const fired = new Promise((resolve) => g.addEventListener("scroll", resolve, { once: true }));
+      g.scrollTop = start + delta;
+      await Promise.race([fired, sleep(250)]);
+      await frames(3);
+      if (restore) {
+        const back = new Promise((resolve) => g.addEventListener("scroll", resolve, { once: true }));
+        g.scrollTop = start;
+        await Promise.race([back, sleep(250)]);
+        await frames(3);
+      }
+      await layoutSettled("user scroll");
+    }
     // Nudge until the scroller actually holds the target (early pages are
     // short, so the first assignment clamps until pagination appends).
     async function scrollTo(target, label) {
@@ -164,102 +190,190 @@ function scenes(config) {
       if (loaded() < expected) throw new Error("only loaded " + loaded() + "/" + expected);
       await settle("everything loaded");
     }
+    // Picks a column count on the real toolbar menu and waits for the landing.
+    // Returns the time the tick was clicked (performance.now).
     async function setColumns(count) {
       if (!document.querySelector(".column-popover")) document.querySelector(".column-trigger").click();
       await waitFor(() => document.querySelector(".column-popover"), "column popover");
       const tick = Array.from(document.querySelectorAll(".column-ticks button")).find((button) => button.textContent.trim() === String(count));
       if (!tick) throw new Error("no column tick " + count);
+      const clickedAt = performance.now();
       tick.click();
-      await waitFor(() => trackCount() === count, "tracks = " + count);
-      await frames(4);
-      // A separate gesture: the anchor held for a run of changes (a slider
-      // drag) lets go 1.5s after the last one.
-      await sleep(1600); /* e2e-sleep: a held anchor lets go 1.5s after the last column change; this makes the next change a new gesture */
+      await layoutSettled("columns " + count, count);
+      return clickedAt;
     }
-    // Place the top-edge card a few px over the edge: a card hanging far over
-    // the top could not keep that offset once it shrinks, which is the one
-    // case the anchor is allowed to bend.
-    async function alignTopEdge(depth = 6) {
-      const pick = topEdgeCard();
-      grid().scrollTop += pick.offset + depth;
+    const visibleShare = (r) => Math.min(r.bottom, gTop() + grid().clientHeight) - Math.max(r.top, gTop());
+    // The card the gallery keeps in place for a layout change, read from what
+    // is on screen: the selected card while any part of it shows, else the
+    // topmost card with a real share (48px, or all of a shorter card) in view.
+    // `ambiguous` marks a pick that a 3px difference in the thresholds would
+    // change, so the caller can nudge the view before recording it.
+    function anchorNow() {
+      const edge = gTop();
+      const sel = selectedId();
+      if (sel) {
+        const el = realCard(sel);
+        if (el) {
+          const r = el.getBoundingClientRect();
+          const share = visibleShare(r);
+          if (share > 0) return { kind: "selected", id: sel, offset: r.top - edge, ambiguous: share < 3 };
+        }
+      }
+      if (grid().scrollTop <= 0) return { kind: "top", id: "", offset: 0, ambiguous: false };
+      const items = realCards().map((el) => {
+        const r = el.getBoundingClientRect();
+        return { id: el.getAttribute("data-asset-id"), top: r.top - edge, h: r.height, share: visibleShare(r), bottom: r.bottom };
+      }).filter((item) => item.bottom > edge && item.h > 0);
+      const pick = (slack) => {
+        const solid = items.filter((item) => item.share >= Math.min(48 + slack, item.h));
+        if (!solid.length) return null;
+        const best = Math.min(...solid.map((item) => item.top));
+        return { item: solid.find((item) => item.top <= best + 0.5), solid, best };
+      };
+      const main = pick(0);
+      if (!main) return { kind: "none", id: "", offset: 0, ambiguous: true };
+      const others = [pick(-3), pick(3)];
+      const ambiguousThreshold = others.some((other) => !other || other.item.id !== main.item.id);
+      const gaps = main.solid.map((item) => item.top - main.best).filter((gap) => gap > 0.3 && gap < 0.8);
+      return { kind: "top-edge", id: main.item.id, offset: main.item.top, ambiguous: ambiguousThreshold || gaps.length > 0 };
+    }
+    // A fresh gesture: the user scrolls (ending any held anchor), then the
+    // anchor is recorded, nudging the view until the pick is unambiguous.
+    async function startGesture() {
+      await takeOver();
+      // Nudge by growing steps (the shares and tops that make a pick
+      // ambiguous move with the view). A pick that stays ambiguous is taken by
+      // the product's own rule (smallest top among cards with a real share);
+      // only "no card at all" is an error.
+      let now = anchorNow();
+      for (let attempt = 0; attempt < 10 && (now.ambiguous || now.kind === "none"); attempt += 1) {
+        const g = grid();
+        const step = 3 + attempt * 5;
+        const down = g.scrollTop + step <= maxTop();
+        const fired = new Promise((resolve) => g.addEventListener("scroll", resolve, { once: true }));
+        g.scrollTop += down ? step : -step;
+        await Promise.race([fired, sleep(250)]);
+        await layoutSettled("nudge");
+        now = anchorNow();
+      }
+      if (now.kind === "none") throw new Error("no anchor card in view " + JSON.stringify(state()));
+      return now;
+    }
+    // Why a card is not a real mounted one: still a placeholder, or not in the
+    // DOM at all (its row left the virtual window).
+    const whereIs = (id) => {
+      const any = document.querySelector('.asset-card[data-asset-id="' + id + '"]');
+      return any ? (any.classList.contains("asset-card-virtual-placeholder") ? "placeholder" : "real") : "absent";
+    };
+    const inView = (id) => {
+      const el = realCard(id);
+      if (!el) return false;
+      const r = el.getBoundingClientRect();
+      return r.bottom > gTop() + 1 && r.top < gTop() + grid().clientHeight - 1;
+    };
+    // Where the anchor card landed against where it stood. The one allowed
+    // bend is the product's own: a card that shrank while hanging over the top
+    // keeps 48px of itself in view (mode "bent"). The scroller's own limits
+    // are physical: at scrollTop 0 / the bottom it cannot move any further.
+    function landing(before) {
+      const el = realCard(before.id);
+      if (!el) return { found: false, where: whereIs(before.id) };
+      const r = el.getBoundingClientRect();
+      const after = r.top - gTop();
+      const floor = -(r.height - Math.min(48, r.height));
+      const want = Math.max(before.offset, floor);
+      const st = grid().scrollTop;
+      const max = maxTop();
+      let mode = "moved";
+      if (Math.abs(after - want) <= TOLERANCE) mode = want === before.offset ? "exact" : "bent";
+      else if (st <= 1 && after <= want + TOLERANCE) mode = "top-clamp";
+      else if (st >= max - 1 && after >= want - TOLERANCE) mode = "bottom-clamp";
+      return { found: true, before: round1(before.offset), after: round1(after), want: round1(want), mode, top: Math.round(st), max: Math.round(max), h: round1(r.height) };
+    }
+    const modes = { exact: 0, bent: 0, "top-clamp": 0, "bottom-clamp": 0 };
+    function verifyLanding(label, before, allowed = ["exact", "bent"]) {
+      const result = landing(before);
+      check(result.found, label + ": anchor card " + before.id.slice(-8) + " is " + result.where + " after the change");
+      if (result.found) {
+        if (modes[result.mode] !== undefined) modes[result.mode] += 1;
+        check(allowed.includes(result.mode), label + ": anchor " + before.kind + " moved " + result.before + " -> " + result.after + " (want " + result.want + ", scrollTop " + result.top + "/" + result.max + ")");
+        check(inView(before.id), label + ": anchor left the viewport");
+      }
+      return { label, kind: before.kind, id: before.id.slice(-8), ...result };
+    }
+    // A card to select: one whose centre sits in the middle band, else (a
+    // tall card can fill the band alone at few columns) the card with the
+    // largest visible share that is not `excludeId`. Read after the layout
+    // has settled, so the mounted set is the final one.
+    const middleCard = (excludeId = "", minTop = -Infinity) => {
+      const candidates = realCards().filter((el) => el.getAttribute("data-asset-id") !== excludeId).map((el) => {
+        const r = el.getBoundingClientRect();
+        return { el, top: r.top - gTop(), centre: (r.top + r.bottom) / 2 - gTop(), share: visibleShare(r), h: r.height };
+      }).filter((c) => c.top > minTop && c.share >= Math.min(60, c.h));
+      const band = candidates.find((c) => c.centre > grid().clientHeight * 0.3 && c.centre < grid().clientHeight * 0.8);
+      if (band) return band.el;
+      candidates.sort((x, y) => y.share - x.share);
+      return candidates.length ? candidates[0].el : undefined;
+    };
+    async function selectCard(el, label) {
+      const id = el.getAttribute("data-asset-id");
+      const topBefore = grid().scrollTop;
+      el.click();
+      await waitFor(() => selectedId() === id, label + " selected");
       await frames(3);
-      await settle("aligned");
-      return topEdgeCard();
+      check(Math.abs(grid().scrollTop - topBefore) <= 1, label + ": selecting scrolled the grid");
+      return id;
     }
-    // The frame after a scroll event has been delivered, so a held anchor
-    // from an earlier step has been released.
-    const afterScroll = () => frames(4);
     const TOLERANCE = 2;
     const failures = [];
     const check = (condition, message) => { if (!condition) failures.push(message); };
     const log = {};
 
     await waitFor(() => document.querySelector(".app") && grid() && loaded() >= 100, "first page");
+    // Cards first render as 1:1 placeholders and re-lay out when the real
+    // sizes land: wait until every mounted card has the ratio of its asset.
     await waitFor(() => realCards().length > 0 && realCards().every((el) => {
       const r = el.getBoundingClientRect();
-      return r.width > 0 && Math.abs(r.height - r.width * 0.75) <= 2;
-    }), "cards render real 4:3 ratios", 90000);
+      const ratio = config.ratios[el.getAttribute("data-asset-id")];
+      return r.width > 0 && ratio > 0 && Math.abs(r.height - r.width * ratio) <= 2;
+    }), "cards render their real ratios", 90000);
     const startColumns = trackCount();
     log.startColumns = startColumns;
+    log.shapes = new Set(Object.values(config.ratios).map((ratio) => Math.round(ratio * 100))).size;
 
-    // ── A: windowed list, top-edge anchor, every direction ──
+    // ── A: windowed list of uneven ratios, top-edge anchor, every direction ──
     await loadEverything(config.total);
-    const maxTop = () => grid().scrollHeight - grid().clientHeight;
     const transitions = [[startColumns, 6], [6, 3], [3, 8], [8, 2], [2, 5], [5, 4]];
     log.topEdge = [];
     for (const [from, to] of transitions) {
       if (trackCount() !== from) await setColumns(from);
       await scrollTo(Math.round(maxTop() * (0.3 + 0.05 * log.topEdge.length)), "mid position for " + from);
-      const before = await alignTopEdge();
-      await afterScroll();
+      const before = await startGesture();
+      check(before.kind === "top-edge", "top-edge step " + from + "->" + to + " started with a " + before.kind + " anchor");
       await setColumns(to);
-      const after = offsetOf(before.id);
-      const shown = inView(before.id);
-      if (after === null || Math.abs(after - before.offset) > TOLERANCE) {
-        log.topEdgeBad = { from, to, where: whereIs(before.id), state: state() };
-      }
-      log.topEdge.push({ from, to, id: before.id.slice(0, 8), before: Math.round(before.offset * 10) / 10, after: after === null ? null : Math.round(after * 10) / 10, scrollTop: Math.round(grid().scrollTop), max: Math.round(maxTop()) });
-      check(after !== null && Math.abs(after - before.offset) <= TOLERANCE, "top-edge anchor " + from + "->" + to + " moved " + before.offset + " -> " + after);
-      check(shown, "top-edge anchor " + from + "->" + to + " left the viewport");
+      log.topEdge.push(verifyLanding("top-edge " + from + "->" + to, before));
       check(grid().scrollTop < maxTop() - 4, "top-edge " + from + "->" + to + " jumped to the bottom");
     }
 
     // ── B: windowed list, selected anchor ──
     log.selected = [];
-    const selectedSteps = [[4, 6], [6, 3], [3, 8], [8, 4]];
-    for (const [from, to] of selectedSteps) {
+    for (const [from, to] of [[4, 6], [6, 3], [3, 8], [8, 4]]) {
       if (trackCount() !== from) await setColumns(from);
       await scrollTo(Math.round(maxTop() * 0.5), "mid position for selection");
-      await afterScroll();
-      // A card near the middle of the viewport, away from the top edge.
-      // Any card whose centre is in the middle band: a band that wanted the
-      // whole card inside could fall between two rows by a pixel or two.
-      const middleCard = () => realCards().find((el) => {
-        const r = el.getBoundingClientRect();
-        const centre = (r.top + r.bottom) / 2 - gTop();
-        return centre > grid().clientHeight * 0.3 && centre < grid().clientHeight * 0.8;
-      });
-      const middle = await waitFor(middleCard, "a card in the middle band", 15000);
-      const id = middle.getAttribute("data-asset-id");
-      const topBefore = grid().scrollTop;
-      middle.click();
-      await waitFor(() => selectedId() === id, "card selected");
-      await frames(3);
-      check(Math.abs(grid().scrollTop - topBefore) <= 1, "selecting scrolled the grid");
-      const beforeOffset = offsetOf(id);
+      await takeOver();
+      const middle = await waitFor(() => middleCard(), "a card in the middle band", 15000);
+      const id = await selectCard(middle, "selected " + from + "->" + to);
+      const before = anchorNow();
+      check(before.kind === "selected" && before.id === id, "the selected card is the anchor " + JSON.stringify(before));
       await setColumns(to);
-      const after = offsetOf(id);
-      log.selected.push({ from, to, before: Math.round(beforeOffset * 10) / 10, after: after === null ? null : Math.round(after * 10) / 10 });
-      check(after !== null && Math.abs(after - beforeOffset) <= TOLERANCE, "selected anchor " + from + "->" + to + " moved " + beforeOffset + " -> " + after);
-      check(inView(id), "selected anchor " + from + "->" + to + " left the viewport");
+      log.selected.push(verifyLanding("selected " + from + "->" + to, before));
     }
 
     // ── C: slider drag across every step, anchor held from the first one ──
     {
       if (trackCount() !== 2) await setColumns(2);
       await scrollTo(Math.round(maxTop() * 0.4), "mid position for drag");
-      const before = await alignTopEdge();
-      await afterScroll();
+      const before = await startGesture();
       // The drag is a run of input events on the range, one per step, a frame
       // or two apart; offsets are read while it is still going.
       const input = document.querySelector(".column-range");
@@ -273,23 +387,30 @@ function scenes(config) {
       const seen = [];
       for (const index of [1, 2, 3, 4, 5, 4, 3, 2, 1, 0]) {
         await stepTo(index);
-        seen.push({ cols: options[index], inView: inView(before.id), offset: Math.round((offsetOf(before.id) ?? NaN) * 10) / 10 });
+        seen.push({ cols: options[index], inView: inView(before.id), offset: round1(offsetOfId(before.id)) });
       }
-      await waitFor(() => trackCount() === 2, "drag ends at 2 columns");
-      await frames(4);
-      const after = offsetOf(before.id);
-      log.drag = { before: Math.round(before.offset * 10) / 10, after: after === null ? null : Math.round(after * 10) / 10, steps: seen.length, hiddenSteps: seen.filter((step) => !step.inView).length };
+      await layoutSettled("drag end", 2);
+      const dragged = verifyLanding("slider drag", before);
+      log.drag = { ...dragged, steps: seen.length, hiddenSteps: seen.filter((step) => !step.inView).length };
       check(seen.every((step) => step.inView), "slider drag lost the anchor card from the viewport " + JSON.stringify(seen));
-      check(after !== null && Math.abs(after - before.offset) <= TOLERANCE, "slider drag moved the anchor " + before.offset + " -> " + after);
+    }
+    function offsetOfId(id) {
+      const el = realCard(id);
+      return el ? el.getBoundingClientRect().top - gTop() : null;
     }
 
     // ── D: at the top, the top stays ──
     {
+      // A selection that is not in view at the top (a visible one would be the
+      // anchor instead; that is V5).
       await setColumns(4);
+      await scrollTo(Math.round(maxTop() * 0.7), "deep position for a far selection");
+      await selectCard(await waitFor(() => middleCard(), "a far card", 15000), "far card");
       await scrollTo(0, "top");
-      await afterScroll();
       const tops = [];
       for (const to of [8, 3, 6, 2]) {
+        await takeOver(true);
+        check(!anchorNow().id || anchorNow().kind === "top", "a selection is visible at the top, D is not a top case");
         await setColumns(to);
         tops.push(Math.round(grid().scrollTop));
       }
@@ -309,16 +430,13 @@ function scenes(config) {
       await scrollTo(Math.round(maxTop() * 0.5), "mid position for width");
       const widthResults = [];
       const widthStep = async (label, action) => {
-        const before = await alignTopEdge();
-        await afterScroll();
+        const before = await startGesture();
         const shBefore = Math.round(grid().scrollHeight), topBefore = Math.round(grid().scrollTop);
         await action();
-        await frames(6);
+        await layoutSettled(label);
         await settle(label);
-        const after = offsetOf(before.id);
-        widthResults.push({ label, where: whereIs(before.id), top: Math.round(grid().scrollTop), sh: Math.round(grid().scrollHeight), shBefore, topBefore, nowTopEdge: (topEdgeCard() || {}).id === before.id ? "same" : "other", before: Math.round(before.offset * 10) / 10, after: after === null ? null : Math.round(after * 10) / 10, inView: inView(before.id) });
-        check(after !== null && Math.abs(after - before.offset) <= TOLERANCE, label + ": anchor moved " + before.offset + " -> " + after);
-        check(inView(before.id), label + ": anchor left the viewport");
+        const result = verifyLanding(label, before);
+        widthResults.push({ ...result, sh: Math.round(grid().scrollHeight), shBefore, topBefore });
       };
       await widthStep("close detail pane", async () => { document.querySelector('button[aria-label="关闭素材详情"]').click(); await waitFor(() => !document.querySelector('button[aria-label="关闭素材详情"]'), "detail closed"); });
       await widthStep("open detail pane", async () => { document.querySelector(".detail-toggle").click(); await waitFor(() => document.querySelector('button[aria-label="关闭素材详情"]'), "detail open"); });
@@ -332,8 +450,97 @@ function scenes(config) {
       const chain = async () => { for (const width of [1400, 1360, 1320, 1280, 1240]) { await resizeTo(width, 940); await frames(1); } };
       await widthStep("continuous resize 1440 -> 1240", chain);
       await resizeTo(1440, 940);
-      await frames(6);
+      await layoutSettled("window back to 1440");
       log.width = widthResults;
+    }
+
+    // ── V4: uneven ratios, the window narrows step by step at several column counts ──
+    {
+      log.narrow = [];
+      for (const columns of [6, 3]) {
+        await setColumns(columns);
+        await scrollTo(Math.round(maxTop() * (columns === 6 ? 0.35 : 0.65)), "mid position for narrowing at " + columns);
+        let width = 1440;
+        for (const next of [1320, 1200, 1100]) {
+          const before = await startGesture();
+          console.log("__MOSA_E2E_RESIZE__ " + next + "x940");
+          await waitFor(() => window.innerWidth === next, "window width " + next);
+          await layoutSettled("narrowing to " + next);
+          await settle("narrowing to " + next);
+          log.narrow.push(verifyLanding(columns + " columns, window " + width + " -> " + next, before));
+          width = next;
+        }
+        console.log("__MOSA_E2E_RESIZE__ 1440x940");
+        await waitFor(() => window.innerWidth === 1440, "window back to 1440");
+        await layoutSettled("window back to 1440");
+      }
+    }
+
+    // ── V3: near the bottom and at the very bottom ──
+    {
+      log.bottom = [];
+      for (const [position, depth] of [["near-bottom", 0.3], ["very-bottom", 0]]) {
+        for (const [from, to] of [[8, 3], [8, 2], [4, 2]]) {
+          if (trackCount() !== from) await setColumns(from);
+          const target = () => Math.round(maxTop() - grid().clientHeight * depth);
+          await scrollTo(Math.max(0, target() - 40), "approach " + position);
+          await takeOver();
+          await scrollTo(target(), position);
+          const before = anchorNow();
+          const startState = { top: Math.round(grid().scrollTop), max: Math.round(maxTop()) };
+          await setColumns(to);
+          const after = landing(before);
+          const shown = inView(before.id);
+          log.bottom.push({ position, from, to, kind: before.kind, id: before.id.slice(-8), before: round1(before.offset), after: after.after, mode: after.mode, shown, start: startState, end: { top: Math.round(grid().scrollTop), max: Math.round(maxTop()) } });
+          check(before.id !== "", position + " " + from + "->" + to + ": no anchor card at the bottom " + JSON.stringify(before));
+          check(shown, position + " " + from + "->" + to + ": the anchor card is not in the viewport after landing " + JSON.stringify({ before, after, state: state() }));
+        }
+      }
+    }
+
+    // ── V5: at scrollTop 0 with a visible selected card in the 2nd/3rd row ──
+    {
+      log.topSelected = [];
+      for (const to of [2, 3]) {
+        if (trackCount() !== 8) await setColumns(8);
+        await scrollTo(0, "top for a visible selection");
+        await takeOver(true);
+        const pick = await waitFor(() => realCards().find((el) => {
+          const r = el.getBoundingClientRect();
+          const off = r.top - gTop();
+          return off > 150 && r.bottom - gTop() < grid().clientHeight * 0.7;
+        }), "a card below the first row", 15000);
+        const id = await selectCard(pick, "second-row card 8->" + to);
+        check(grid().scrollTop <= 1, "selecting the second-row card moved the top view " + grid().scrollTop);
+        const before = anchorNow();
+        check(before.kind === "selected" && before.id === id, "the visible selected card is the anchor at the top " + JSON.stringify(before));
+        await setColumns(to);
+        log.topSelected.push(verifyLanding("top view, selected card 8->" + to, before, ["exact", "bent", "top-clamp"]));
+      }
+    }
+
+    // ── V6: the selection changes between two column changes inside the hold window ──
+    {
+      log.holdSelection = [];
+      for (const [from, via, to] of [[3, 8, 4], [6, 2, 3]]) {
+        if (trackCount() !== from) await setColumns(from);
+        await scrollTo(Math.round(maxTop() * 0.45), "mid position for " + from);
+        await takeOver();
+        const first = await selectCard(await waitFor(() => middleCard(), "first card", 15000), "first card " + from);
+        const firstBefore = anchorNow();
+        check(firstBefore.kind === "selected" && firstBefore.id === first, "first selection is the anchor " + JSON.stringify(firstBefore));
+        const clickedAt = await setColumns(via);
+        const firstLanded = verifyLanding("hold " + from + "->" + via + " (first card)", firstBefore);
+        // A different visible card, picked inside the 1.5s hold of the step above.
+        const second = await selectCard(await waitFor(() => middleCard(first), "second card", 15000), "second card " + via);
+        const secondBefore = anchorNow();
+        check(secondBefore.kind === "selected" && secondBefore.id === second && second !== first, "the new selection is the anchor " + JSON.stringify(secondBefore));
+        const secondClickedAt = await setColumns(to);
+        const sinceFirst = Math.round(secondClickedAt - clickedAt);
+        const secondLanded = verifyLanding("hold " + via + "->" + to + " (new selection)", secondBefore);
+        check(sinceFirst < 1400, "the second change came " + sinceFirst + "ms after the first, outside the 1.5s hold: this step did not test a held anchor");
+        log.holdSelection.push({ from, via, to, msBetweenChanges: sinceFirst, first: firstLanded, second: secondLanded });
+      }
     }
 
     // ── F: a small group (30 cards, uneven shapes), selected anchor ──
@@ -346,22 +553,13 @@ function scenes(config) {
       for (const [from, to] of [[2, 3], [3, 2], [2, 4], [4, 2]]) {
         if (trackCount() !== from) await setColumns(from);
         await scrollTo(Math.round(maxTop() * 0.5), "mid position in group");
-        await afterScroll();
-        const pick = await waitFor(() => realCards().find((el) => {
-          const r = el.getBoundingClientRect();
-          const centre = (r.top + r.bottom) / 2 - gTop();
-          return r.top > gTop() + 40 && centre > grid().clientHeight * 0.3 && centre < grid().clientHeight * 0.8;
-        }), "a card in the middle of the group view", 15000);
-        const id = pick.getAttribute("data-asset-id");
-        pick.click();
-        await waitFor(() => selectedId() === id, "group card selected");
-        await frames(3);
-        const beforeOffset = offsetOf(id);
+        await takeOver();
+        const pick = await waitFor(() => middleCard("", 40), "a card in the middle of the group view", 15000);
+        const id = await selectCard(pick, "group card");
+        const before = anchorNow();
+        check(before.kind === "selected" && before.id === id, "group selection is the anchor " + JSON.stringify(before));
         await setColumns(to);
-        const after = offsetOf(id);
-        log.group.push({ from, to, scrollable: maxTop() > 0, before: Math.round(beforeOffset * 10) / 10, after: after === null ? null : Math.round(after * 10) / 10 });
-        check(after !== null && Math.abs(after - beforeOffset) <= TOLERANCE, "group anchor " + from + "->" + to + " moved " + beforeOffset + " -> " + after);
-        check(inView(id), "group anchor " + from + "->" + to + " left the viewport");
+        log.group.push({ scrollable: maxTop() > 0, ...verifyLanding("group " + from + "->" + to, before) });
       }
       navButton("所有素材").click();
       await waitFor(() => loaded() > config.groupTotal, "root returns");
@@ -369,6 +567,7 @@ function scenes(config) {
     }
 
     // ── G: back to top ──
+    const afterScroll = () => frames(4);
     {
       await setColumns(4);
       await loadEverything(config.total);
@@ -425,6 +624,7 @@ function scenes(config) {
       }
     }
 
+    log.modes = modes;
     if (failures.length) throw new Error("gallery-column-anchor: " + failures.join(" | ") + " :: " + JSON.stringify(log));
     return { ok: true, ...log };
   })().catch((error) => ({ pageError: String(error && error.message || error) }));

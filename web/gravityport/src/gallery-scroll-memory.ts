@@ -152,28 +152,39 @@ export type LayoutAnchor = GalleryScrollAnchor & { atTop: boolean }
 
 export function pickLayoutAnchor(
   model: MasonryModel, ids: string[], scrollTop: number, viewportHeight: number, selectedId: string,
+  minVisible = 48,
 ): LayoutAnchor | null {
   if (!model.placements.length) return null
-  if (scrollTop <= 0) return { anchorId: ids[0] ?? "", anchorOffset: 0, atTop: true }
+  // 1. The selected card while any part of it is in view — also at the very
+  //    top of the document, where it keeps its place instead of the first card.
   const selectedIndex = selectedId ? ids.indexOf(selectedId) : -1
-  const placement = selectedIndex >= 0 ? model.placements[selectedIndex] : undefined
-  if (placement && placement.top < scrollTop + viewportHeight && placement.top + placement.height > scrollTop) {
-    return { anchorId: selectedId, anchorOffset: placement.top - scrollTop, atTop: false }
+  const selectedPlacement = selectedIndex >= 0 ? model.placements[selectedIndex] : undefined
+  if (selectedPlacement && selectedPlacement.top < scrollTop + viewportHeight
+    && selectedPlacement.top + selectedPlacement.height > scrollTop) {
+    return { anchorId: selectedId, anchorOffset: selectedPlacement.top - scrollTop, atTop: scrollTop <= 0 && selectedPlacement.top <= 0.5 }
   }
-  // The card crossing the top edge, or the closest below: tops within half a
-  // pixel are one row, and the smallest index of the row wins.
-  let rowTop = Infinity
-  for (const item of model.placements) {
-    if (item.top + item.height <= scrollTop) continue
-    if (item.top < rowTop) rowTop = item.top
-  }
-  if (!Number.isFinite(rowTop)) return null
+  // 2. Resting at the top of the document stays at the top.
+  if (scrollTop <= 0) return { anchorId: ids[0] ?? "", anchorOffset: 0, atTop: true }
+  // 3. The topmost card with a real share of itself in view: columns end at
+  //    different heights, so a card that only grazes the top edge (or a lower
+  //    one in a short column) must not decide where the view lands. Tops within
+  //    half a pixel tie, and the smallest index wins.
+  let best = -1
+  let bestTop = Infinity
+  let fallback = -1
+  let fallbackTop = Infinity
   for (let index = 0; index < model.placements.length; index += 1) {
     const item = model.placements[index]
-    if (item.top + item.height <= scrollTop || item.top > rowTop + 0.5) continue
-    return { anchorId: ids[index] ?? "", anchorOffset: item.top - scrollTop, atTop: false }
+    const bottom = item.top + item.height
+    if (bottom <= scrollTop) continue
+    const visible = Math.min(bottom, scrollTop + viewportHeight) - Math.max(item.top, scrollTop)
+    if (item.top < fallbackTop - 0.5) { fallbackTop = item.top; fallback = index }
+    if (visible < Math.min(minVisible, item.height)) continue
+    if (item.top < bestTop - 0.5) { bestTop = item.top; best = index }
   }
-  return null
+  const index = best >= 0 ? best : fallback
+  if (index < 0) return null
+  return { anchorId: ids[index] ?? "", anchorOffset: model.placements[index].top - scrollTop, atTop: false }
 }
 
 /** Where to scroll so `anchor` sits at its remembered offset in a freshly laid

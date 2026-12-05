@@ -809,7 +809,7 @@ export const PinterestView = forwardRef<PinterestViewHandle, PinterestViewProps>
     const src = selectedPin.image?.url || selectedPin.thumbnail?.url || selectedPin.video_cover_url;
     return (
       <ImageViewer
-        key={selectedPin.id}
+        assetKey={selectedPin.id}
         width={selectedPin.image?.width || 1}
         height={selectedPin.image?.height || 1}
         src={src || undefined}

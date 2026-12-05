@@ -36,9 +36,30 @@ const model = {
 const ids = model.placements.map((_, index) => `a${index}`);
 
 describe("pickLayoutAnchor", () => {
-  it("stays at the top for a view resting at scrollTop 0", () => {
+  it("stays at the top for a view resting at scrollTop 0 with nothing selected in view", () => {
+    assert.equal(scroll.pickLayoutAnchor(model, ids, 0, 150, "").atTop, true);
+    assert.equal(scroll.pickLayoutAnchor(model, ids, 0, 150, "a8").atTop, true);
+  });
+
+  it("keeps a selected card that is visible at the very top of the document", () => {
     const anchor = scroll.pickLayoutAnchor(model, ids, 0, 150, "a4");
-    assert.equal(anchor.atTop, true);
+    assert.deepEqual({ ...anchor }, { anchorId: "a4", anchorOffset: 100, atTop: false });
+    assert.equal(scroll.pickLayoutAnchor(model, ids, 0, 150, "a1").atTop, true);
+  });
+
+  it("does not let a card that only grazes the top edge decide on uneven columns", () => {
+    // Column 0 card ends 10px below the edge (scrollTop 190); column 1 has a
+    // card from 150..400; column 2 starts at 200.
+    const uneven = { ...model, placements: [
+      { top: 0, height: 200, left: 0, width: 1 }, { top: 150, height: 250, left: 1, width: 1 }, { top: 200, height: 100, left: 2, width: 1 },
+    ] };
+    const unevenIds = ["u0", "u1", "u2"];
+    const anchor = scroll.pickLayoutAnchor(uneven, unevenIds, 190, 300, "");
+    assert.equal(anchor.anchorId, "u1");
+    assert.equal(anchor.anchorOffset, -40);
+    // With nothing but slivers in view the topmost sliver still anchors.
+    const sliver = scroll.pickLayoutAnchor({ ...uneven, placements: [{ top: 0, height: 200, left: 0, width: 1 }] }, ["u0"], 190, 300, "");
+    assert.equal(sliver.anchorId, "u0");
   });
 
   it("prefers the selected card while any part of it is in the viewport", () => {
@@ -111,6 +132,22 @@ describe("shouldSmoothScrollToTop", () => {
 
   it("jumps for any distance under reduced motion", () => {
     assert.equal(scroll.shouldSmoothScrollToTop(100, 800, true), false);
+  });
+});
+
+describe("neighborThumbSources", () => {
+  const list = Array.from({ length: 6 }, (_, index) => ({ id: `t${index}`, thumbnail_url: `/t${index}.jpg` }));
+  const describeCard = (item, index) => item.id === "t1" ? null : { src: item.thumbnail_url, srcSet: `${item.thumbnail_url} 400w`, sizes: `${100 + index}px` };
+  it("reaches two steps each way, nearest first, wrapping around, with the card's own srcset and sizes", () => {
+    const all = preload.neighborThumbSources(list, "t0", (item, index) => ({ src: item.thumbnail_url, sizes: `${index}px` }));
+    assert.deepEqual(all.map((entry) => entry.src), ["/t1.jpg", "/t5.jpg", "/t2.jpg", "/t4.jpg"]);
+    assert.equal(all[0].sizes, "1px");
+  });
+  it("skips assets the card description rejects and videos", () => {
+    const mixed = list.map((item, index) => index === 5 ? { ...item, mediaKind: "video" } : item);
+    const found = preload.neighborThumbSources(mixed, "t0", describeCard);
+    assert.deepEqual(found.map((entry) => entry.src), ["/t2.jpg", "/t4.jpg"]);
+    assert.equal(found[0].srcSet, "/t2.jpg 400w");
   });
 });
 
