@@ -2,6 +2,11 @@ import { randomBytes } from "node:crypto";
 import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
+// Derived from the "key" field of extensions/chatgpt-web-capture/manifest.json
+// (first 32 hex chars of SHA-256 over the DER public key, mapped 0-f to a-p).
+// Every unpacked install of the shipped extension gets this ID, so it is the ID
+// real users have. It changes only if that manifest key is replaced; the pairing
+// test recomputes it and fails on a mismatch.
 export const MOSA_WEB_CAPTURE_DEVELOPMENT_EXTENSION_ID = "hjcildpmialbefmcdpdooenlojecjpli";
 export const MOSA_WEB_CAPTURE_STORE_EXTENSION_ID = "bhjibabaiccjjfcdbimeeaoaikhcfncc";
 export const MOSA_WEB_CAPTURE_EXTENSION_IDS = Object.freeze([
