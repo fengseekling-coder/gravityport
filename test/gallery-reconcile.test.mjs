@@ -321,3 +321,28 @@ describe("followedGroupRename", () => {
     ], "A"), "B");
   });
 });
+
+// The viewer's own delete (trash, restore, permanent delete) steps to the card
+// that takes the removed one's place; the page boundary is the caller's cue to
+// load more before stepping back.
+describe("viewerSuccessorAfterRemoval", () => {
+  const gone = (...ids) => new Set(ids);
+  it("picks the old next card, so the counter position stays", () => {
+    assert.deepEqual(reconcile.viewerSuccessorAfterRemoval(["a", "b", "c", "d"], "b", gone("b")), { id: "c", needsMore: false });
+    assert.deepEqual(reconcile.viewerSuccessorAfterRemoval(["a", "b", "c"], "a", gone("a")), { id: "b", needsMore: false });
+  });
+  it("skips every card that leaves together with the viewed one (a stack's members)", () => {
+    assert.deepEqual(reconcile.viewerSuccessorAfterRemoval(["a", "b", "c", "d"], "b", gone("b", "c")), { id: "d", needsMore: false });
+  });
+  it("steps back after the last loaded card and asks for more when another page may exist", () => {
+    assert.deepEqual(reconcile.viewerSuccessorAfterRemoval(["a", "b", "c"], "c", gone("c")), { id: "b", needsMore: true });
+    assert.deepEqual(reconcile.viewerSuccessorAfterRemoval(["a", "b", "c"], "c", gone("b", "c")), { id: "a", needsMore: true });
+  });
+  it("returns nothing when no card is left", () => {
+    assert.deepEqual(reconcile.viewerSuccessorAfterRemoval(["a"], "a", gone("a")), { id: "", needsMore: true });
+    assert.deepEqual(reconcile.viewerSuccessorAfterRemoval(["a", "b"], "a", gone("a", "b")), { id: "", needsMore: true });
+  });
+  it("falls back to the first surviving card when the viewed one is not in the list", () => {
+    assert.deepEqual(reconcile.viewerSuccessorAfterRemoval(["a", "b"], "x", gone("x", "a")), { id: "b", needsMore: false });
+  });
+});

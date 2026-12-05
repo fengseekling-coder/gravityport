@@ -139,7 +139,7 @@ function flowSource(config) {
         return row?.getAttribute('aria-current') === 'page';
       }, 'view ' + label + ' is current');
     }
-    const clickCard = (card, modifiers) => card.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, ...(modifiers || {}) }));
+    const clickCard = (card, modifiers) => card.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1, ...(modifiers || {}) }));
     const rightClick = (card) => card.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 640, clientY: 400 }));
     const press = (key, init) => document.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...(init || {}) }));
     // Lets React commit between two steps of a gesture sequence.

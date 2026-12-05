@@ -453,3 +453,30 @@ export function focusAfterRemoval(
   if (originalIndex < 0) return ""
   return nextIds[Math.min(originalIndex, nextIds.length - 1)]
 }
+
+/** Where the open viewer lands when the card it shows leaves the list it pages
+ * through because of the user's own action (moved to the trash, restored out
+ * of the trash, permanently deleted). The card now sitting at its old
+ * position — the viewer's next — wins; after the last loaded card it is the
+ * nearest previous one. `needsMore` is true when no card after the viewed one
+ * survives: with another page still on the server the caller loads it first,
+ * so the viewer steps into it instead of stepping back. An empty result means
+ * nothing is left to show. */
+export function viewerSuccessorAfterRemoval(
+  previousIds: readonly string[],
+  viewedId: string,
+  removedIds: ReadonlySet<string>,
+): { id: string; needsMore: boolean } {
+  const index = previousIds.indexOf(viewedId)
+  if (index < 0) {
+    const first = previousIds.find(id => !removedIds.has(id))
+    return { id: first ?? "", needsMore: false }
+  }
+  for (let next = index + 1; next < previousIds.length; next += 1) {
+    if (!removedIds.has(previousIds[next])) return { id: previousIds[next], needsMore: false }
+  }
+  for (let before = index - 1; before >= 0; before -= 1) {
+    if (!removedIds.has(previousIds[before])) return { id: previousIds[before], needsMore: true }
+  }
+  return { id: "", needsMore: true }
+}
