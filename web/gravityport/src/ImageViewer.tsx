@@ -1,12 +1,13 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react"
 import Icon from "./Icon"
 import { translate, type Language } from "./i18n"
 import { browserCanDisplayOriginal } from "./original-display"
 import { warmViewerPreviews, type ViewerWarmItem } from "./viewer-preload"
+import { captureCardFrame } from "./viewer-card-frame"
 
-/** The last picture the viewer had on screen, in viewer-local pixels. */
-type ViewerFrame = { src: string; left: number; top: number; width: number; height: number }
-
+// Long edge of the provisional box for an asset whose size is not known yet.
+const PROVISIONAL_EDGE = 4096
+const LOADING_HINT_MS = 150
 const CONTROLS_IDLE_MS = 2000
 // Vertical breathing room around the fitted media: 16px top (the top half of
 // the old flat 32px margin) and the floating zoom bar plus this gap at the
@@ -15,12 +16,16 @@ const FIT_PAD_TOP = 16
 // UI 审查 11-16：「适合窗口」时画面下沿离缩放条 16px（原来 8px，实测只剩 6px 显挤）。
 const CONTROLS_GAP = 16
 
-function ImageViewerInner({ viewerKey, onReady, onFrame, width, height, src, originalSrc, isVideo, animated, language, disabled, fullscreen, onNavigate, onToggleFullscreen, onContextMenu, onOpenLocation, message, openLocationLabel, thumbSrc, thumbSrcSet, thumbSizes, prefetchSrcs }: {
+function ImageViewerInner({ viewerKey, holding, onReady, onFrame, onGone, width, height, src, originalSrc, isVideo, animated, language, disabled, fullscreen, onNavigate, onToggleFullscreen, onContextMenu, onOpenLocation, message, openLocationLabel, thumbSrc, thumbSrcSet, thumbSizes, prefetchSrcs }: {
   /** The previous asset's last frame, drawn over this viewer until its own picture has painted. */
   viewerKey: string | undefined
+  /** A previous picture is being held over this viewer: no placeholder or loading hint is drawn under it. */
+  holding: boolean
   /** This viewer has something to show (or failed): the held frame may go. */
   onReady: (key: string | undefined) => void
-  onFrame: (frame: ViewerFrame, key: string | undefined) => void
+  onFrame: (key: string | undefined, element: HTMLImageElement) => void
+  /** This viewer is going away: its painted picture may be handed on as the held frame. */
+  onGone: (key: string | undefined) => void
   width: number; height: number; src?: string; originalSrc?: string; isVideo?: boolean; animated?: boolean; language: Language; disabled: boolean
   fullscreen: boolean
   onNavigate: (direction: number) => void
@@ -84,9 +89,21 @@ function ImageViewerInner({ viewerKey, onReady, onFrame, width, height, src, ori
     return () => { cancelled = true }
   }, [mediaError, displaySrc])
   const previewEdge = previewMeasure && previewMeasure.src === src ? previewMeasure.edge : 0
-  const probedForSrc = !propsSizeKnown && probed && probed.src === displaySrc ? probed : null
-  const usedWidth = propsSizeKnown ? width : (probedForSrc?.width || width)
-  const usedHeight = propsSizeKnown ? height : (probedForSrc?.height || height)
+  // The measured size belongs to this asset (the viewer remounts per asset), so
+  // it survives the preview giving way to the original: a picture that has been
+  // drawn once is never hidden again while the next file loads.
+  const probedForSrc = !propsSizeKnown && probed ? probed : null
+  // The card's picture the gallery was showing a moment ago, copied while the
+  // grid was still in the document (see viewer-card-frame.ts). It is the first
+  // frame of this viewer, and while the asset's real size is unknown its aspect
+  // gives a provisional box (long edge large enough that "fit" fills the stage
+  // the way the real size will), replaced in the same frame once the size is read.
+  const [card] = useState(() => isVideo ? null : captureCardFrame(viewerKey))
+  const provisional = !propsSizeKnown && !probedForSrc && card
+    ? (card.width >= card.height ? { width: PROVISIONAL_EDGE, height: PROVISIONAL_EDGE * card.height / card.width } : { width: PROVISIONAL_EDGE * card.width / card.height, height: PROVISIONAL_EDGE })
+    : null
+  const usedWidth = propsSizeKnown ? width : (probedForSrc?.width || provisional?.width || width)
+  const usedHeight = propsSizeKnown ? height : (probedForSrc?.height || provisional?.height || height)
   const probeSize = (element: HTMLImageElement | HTMLVideoElement) => {
     if (propsSizeKnown || !displaySrc) return
     const measuredWidth = element instanceof HTMLVideoElement ? element.videoWidth : element.naturalWidth
@@ -104,25 +121,50 @@ function ImageViewerInner({ viewerKey, onReady, onFrame, width, height, src, ori
     const loadedSrc = displaySrc
     const painted = () => {
       setPaintedSrc(loadedSrc ?? null)
-      const host = element.closest(".image-viewer")
-      if (host && element.isConnected && getComputedStyle(element).visibility !== "hidden") {
+      if (element.isConnected && getComputedStyle(element).visibility !== "hidden") {
         const box = element.getBoundingClientRect()
-        const origin = host.getBoundingClientRect()
         // A box that is not laid out yet (size unknown) is never a frame worth holding.
-        if (box.width > 2 && box.height > 2) onFrame({ src: element.currentSrc || element.src, left: box.left - origin.left, top: box.top - origin.top, width: box.width, height: box.height }, viewerKey)
+        if (box.width > 2 && box.height > 2) onFrame(viewerKey, element)
       }
     }
-    element.decode().then(painted, painted)
+    // A failed decode is not a painted picture. The element being replaced or
+    // removed mid-decode also rejects, and the next load reports for itself; a
+    // file this element still holds but cannot decode is a failed picture.
+    element.decode().then(painted, () => {
+      if (element.isConnected && element.getAttribute("src") === loadedSrc && element.complete) setMediaError(true)
+    })
   }
   const showThumb = Boolean(thumbSrc) && !isVideo && paintedSrc !== src && paintedSrc !== displaySrc
   // The media stays invisible while its size is unknown (stage unmeasured, or
   // dimensions not yet read from the file): a 1x1 or mis-placed box is never drawn.
-  const sizeKnown = size.width > 0 && (propsSizeKnown || Boolean(probedForSrc) || Boolean(isVideo))
+  const sizeKnown = size.width > 0 && (propsSizeKnown || Boolean(probedForSrc) || Boolean(isVideo) || Boolean(provisional))
   // Only what this very viewer shows may release the held frame: its picture
   // painted (reported by the decode callback), a video or an empty asset
   // (nothing to wait for), or a failure.
   const [underlayDone, setUnderlayDone] = useState(false)
-  const nothingToWait = !src || Boolean(isVideo) || mediaError || (underlayDone && sizeKnown && Boolean(thumbSrc))
+  // The copied card picture counts as something to show: it is drawn in the
+  // very first frame (when the size is known or provisional).
+  const showCard = Boolean(card) && !underlayDone && paintedSrc !== src && paintedSrc !== displaySrc
+  const nothingToWait = !src || Boolean(isVideo) || mediaError || (underlayDone && sizeKnown && Boolean(thumbSrc)) || (showCard && sizeKnown)
+  // With no picture to copy, a plain block marks the place once the size is known.
+  const [heldOver] = useState(holding)
+  const showPlaceholder = !heldOver && !card && Boolean(src) && !isVideo && sizeKnown && !underlayDone && paintedSrc !== src && paintedSrc !== displaySrc
+  // A restrained hint only if nothing at all has been drawable for a moment.
+  const nothingShown = !heldOver && Boolean(src) && !isVideo && !mediaError && !card && !underlayDone && paintedSrc !== src && paintedSrc !== displaySrc
+  const [slowLoad, setSlowLoad] = useState(false)
+  useEffect(() => {
+    if (!nothingShown) { setSlowLoad(false); return }
+    const timer = window.setTimeout(() => setSlowLoad(true), LOADING_HINT_MS)
+    return () => window.clearTimeout(timer)
+  }, [nothingShown])
+  const drawCard = useCallback((node: HTMLCanvasElement | null) => {
+    if (!node || !card) return
+    node.width = card.width
+    node.height = card.height
+    node.getContext("2d")?.drawImage(card.canvas, 0, 0)
+  }, [card])
+  // The picture this viewer painted is handed to the wrapper as it unmounts.
+  useLayoutEffect(() => () => onGone(viewerKey), []) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (nothingToWait) onReady(viewerKey)
   }, [nothingToWait]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -328,11 +370,14 @@ function ImageViewerInner({ viewerKey, onReady, onFrame, width, height, src, ori
           ? <video className="viewer-image" src={src} controls autoPlay loop controlsList="nofullscreen nodownload noremoteplayback" disablePictureInPicture onLoadedMetadata={event => probeSize(event.currentTarget)} onError={() => setMediaError(true)} style={{ width: usedWidth * scale, height: usedHeight * scale, transform: mediaTransform }} />
           : src
             ? <>
-              {showThumb && <img className="viewer-underlay" onLoad={event => { const element = event.currentTarget; const done = () => setUnderlayDone(true); element.decode().then(done, done) }} src={thumbSrc} srcSet={thumbSrcSet || undefined} sizes={thumbSizes || undefined} alt="" draggable={false} aria-hidden="true" style={{ width: usedWidth * scale, height: usedHeight * scale, transform: mediaTransform, objectFit: "contain", visibility: sizeKnown ? "visible" : "hidden" }} />}
+              {showCard && <canvas ref={drawCard} className="viewer-underlay viewer-card" aria-hidden="true" style={{ width: usedWidth * scale, height: usedHeight * scale, transform: mediaTransform, objectFit: "contain", visibility: sizeKnown ? "visible" : "hidden" }} />}
+              {showPlaceholder && <div className="viewer-underlay viewer-placeholder" aria-hidden="true" style={{ width: usedWidth * scale, height: usedHeight * scale, transform: mediaTransform }} />}
+              {showThumb && <img className="viewer-underlay" onLoad={event => { const element = event.currentTarget; element.decode().then(() => setUnderlayDone(true), () => {}) }} src={thumbSrc} srcSet={thumbSrcSet || undefined} sizes={thumbSizes || undefined} alt="" draggable={false} aria-hidden="true" style={{ width: usedWidth * scale, height: usedHeight * scale, transform: mediaTransform, objectFit: "contain", visibility: sizeKnown ? "visible" : "hidden" }} />}
               <img className="viewer-image" src={displaySrc} alt="" draggable={false} onLoad={event => onImageLoad(event.currentTarget)} onError={() => setMediaError(true)} style={{ width: usedWidth * scale, height: usedHeight * scale, transform: mediaTransform, objectFit: "contain", visibility: sizeKnown ? "visible" : "hidden" }} />
             </>
             : <div className="viewer-image" style={{ width: usedWidth * scale, height: usedHeight * scale, transform: mediaTransform }} />}
     </div>
+    {slowLoad && <div className="viewer-loading" role="status" aria-label={tr("正在加载…")} />}
     <button className="viewer-nav viewer-previous" aria-label={tr("上一个素材")} onClick={() => onNavigate(-1)}><Icon name="left" size={24} /></button>
     <button className="viewer-nav viewer-next" aria-label={tr("下一个素材")} onClick={() => onNavigate(1)}><Icon name="right" size={24} /></button>
     <div ref={controlsBar} className={`viewer-controls ${controlsIdle ? "is-idle" : ""}`} role="group" aria-label={tr("缩放控制")}
@@ -354,18 +399,21 @@ function ImageViewerInner({ viewerKey, onReady, onFrame, width, height, src, ori
   </div>
 }
 
-type ViewerProps = Omit<Parameters<typeof ImageViewerInner>[0], "viewerKey" | "onReady" | "onFrame">
+type ViewerProps = Omit<Parameters<typeof ImageViewerInner>[0], "viewerKey" | "holding" | "onReady" | "onFrame" | "onGone">
 
 /** Pages through assets: each asset gets a fresh inner viewer (`assetKey`). The
- * last picture painted stays in one persistent layer of this wrapper (never
- * destroyed or re-created while paging, so it is always decoded); it becomes
- * visible the moment the asset changes and hides again once the new asset has
- * something to show (its thumbnail underlay or its picture decoded, size known)
- * or has failed. The layer is driven straight on the element, not through state:
- * a flip must never depend on a render landing in time. Keys that never painted
- * (held arrow key) do not touch it, so it keeps the last real picture. */
+ * last picture painted stays in one held layer of this wrapper: when a painted
+ * viewer unmounts, its own `<img>` (already decoded, on screen a moment ago) is
+ * moved into the layer, so the hand-over needs no second request and no second
+ * decode, whatever the network or cache does. The layer becomes visible the
+ * moment the asset changes and hides again once the new asset has something to
+ * show (its thumbnail underlay or its picture decoded, size known) or has
+ * failed. It is driven straight on the element, not through state: a flip must
+ * never depend on a render landing in time. Keys that never painted (held arrow
+ * key) hand nothing over, so the layer keeps the last real picture. */
 export default function ImageViewer({ assetKey, ...props }: ViewerProps & { assetKey: string | undefined }) {
-  const layer = useRef<HTMLImageElement>(null)
+  const slot = useRef<HTMLDivElement>(null)
+  const layer = useRef<HTMLImageElement | null>(null)
   const currentKey = useRef(assetKey)
   const lastKey = useRef(assetKey)
   const hasFrame = useRef(false)
@@ -378,32 +426,33 @@ export default function ImageViewer({ assetKey, ...props }: ViewerProps & { asse
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [assetKey])
   const release = useRef((key: string | undefined) => { if (key === currentKey.current) hide() })
-  // The layer only ever swaps to a picture that is already decoded (held in
-  // `loaded`, which keeps the browser's in-memory copy alive): assigning a new
-  // src straight to the visible element would leave it empty while that file
-  // is fetched again, which is exactly the frame this layer exists to cover.
-  const loaded = useRef<HTMLImageElement | null>(null)
-  const frameToken = useRef(0)
-  const onFrame = useRef((next: ViewerFrame, key: string | undefined) => {
-    if (key === currentKey.current) {
-      const token = ++frameToken.current
-      const apply = () => {
-        const element = layer.current
-        if (!element || token !== frameToken.current) return
-        if (element.getAttribute("src") !== next.src) element.setAttribute("src", next.src)
-        Object.assign(element.style, { left: `${next.left}px`, top: `${next.top}px`, width: `${next.width}px`, height: `${next.height}px` })
-        hasFrame.current = true
-      }
-      const image = new Image()
-      image.decoding = "async"
-      image.src = next.src
-      loaded.current = image
-      image.decode().then(apply, apply)
-    }
+  const painted = useRef<{ key: string | undefined; element: HTMLImageElement } | null>(null)
+  const onFrame = useRef((key: string | undefined, element: HTMLImageElement) => {
+    if (key === currentKey.current) painted.current = { key, element }
     release.current(key)
   })
+  const onGone = useRef((key: string | undefined) => {
+    const mine = painted.current
+    if (!mine || mine.key !== key) return
+    painted.current = null
+    const holder = slot.current
+    const { element } = mine
+    if (!holder || !element.isConnected || element.naturalWidth === 0) return
+    // Measured now, while the element is still laid out: zoom, pan, a resized
+    // window or fullscreen since it painted all move the picture on screen.
+    const box = element.getBoundingClientRect()
+    const origin = holder.getBoundingClientRect()
+    if (box.width <= 2 || box.height <= 2) return
+    element.className = "viewer-held"
+    element.removeAttribute("style")
+    element.setAttribute("aria-hidden", "true")
+    Object.assign(element.style, { visibility: "hidden", left: `${box.left - origin.left}px`, top: `${box.top - origin.top}px`, width: `${box.width}px`, height: `${box.height}px` })
+    holder.replaceChildren(element)
+    layer.current = element
+    hasFrame.current = true
+  })
   return <div className="image-viewer">
-    <ImageViewerInner key={assetKey} viewerKey={assetKey} {...props} onReady={release.current} onFrame={onFrame.current} />
-    <img ref={layer} className="viewer-held" alt="" aria-hidden="true" draggable={false} style={{ visibility: "hidden" }} />
+    <ImageViewerInner key={assetKey} viewerKey={assetKey} holding={hasFrame.current || painted.current !== null} {...props} onReady={release.current} onFrame={onFrame.current} onGone={onGone.current} />
+    <div ref={slot} className="viewer-held-slot" />
   </div>
 }

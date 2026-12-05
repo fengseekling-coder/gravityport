@@ -212,6 +212,7 @@
   z-index: 1;
 }img.viewer-image,
 img.viewer-underlay,
+canvas.viewer-underlay,
 video.viewer-image {
   /* The viewer sizes the media box itself (width/height x zoom); Tailwind's
      preflight max-width: 100% would squeeze a zoomed box to the stage width
@@ -219,9 +220,33 @@ video.viewer-image {
   max-width: none;
   max-height: none;
   object-fit: contain;
+}.app .viewer-placeholder {
+  /* No picture to copy yet: the gallery card's own unloaded colour marks the
+     box, with no spinner and no motion. */
+  background: #000;
+}.app .viewer-loading {
+  /* Only after 150ms with nothing to show: a small static ring, no motion. */
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: var(--space-6);
+  height: var(--space-6);
+  margin: calc(var(--space-6) / -2) 0 0 calc(var(--space-6) / -2);
+  border: 2px solid var(--ui-line);
+  border-top-color: var(--ui-secondary);
+  border-radius: 50%;
+  pointer-events: none;
 }.app .viewer-body {
   position: absolute;
   inset: 0;
+}.app .viewer-held-slot {
+  /* Holds the previous picture's own element, clipped to the stage's own box
+     so a zoomed-in picture never spills over the zoom bar or the side buttons. */
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 1;
 }.app .viewer-held {
   /* The previous picture, kept until the next one has painted. */
   position: absolute;

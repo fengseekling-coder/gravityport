@@ -260,6 +260,10 @@ async function drive({ cdp }, assets, ctx) {
           }
         }
       } else {
+        // The open is judged like any other moment (phase "open", no exemption: the
+        // first frame already holds the card's own pixels). The hold itself starts
+        // once the first asset has painted; every other asset is still cold.
+        await wait(settledExpr(1), `${label}: first asset settled before the held ArrowRight`, 40000);
         // Forward hold across all assets (cold: every preview still to come).
         sampler.phase = "hold-right";
         await cdp.evaluate(`window.__vr.keys.length = 0`);
@@ -320,9 +324,7 @@ async function drive({ cdp }, assets, ctx) {
       for (const [phase, count] of Object.entries(judge.byPhase)) {
         if (phase !== "open" && phase !== "settled" && count < 2) passFail(`only ${count} pixel frame(s) sampled in phase ${phase}`);
       }
-      const allowOpenBlank = Boolean(scenario.zeroDims || scenario.thumbDelay);
       for (const [phase, count] of Object.entries(judge.blankByPhase)) {
-        if (phase === "open" && allowOpenBlank) continue;
         if (count) passFail(`${count} blank pixel frame(s) in phase ${phase}: the viewer area held only the stage background`);
       }
       if (judge.foreign) passFail(`${judge.foreign} frame(s) show colours that belong to no asset (first: ${judge.firstForeign})`);
@@ -342,6 +344,71 @@ async function drive({ cdp }, assets, ctx) {
       await wait(`!document.querySelector('.image-viewer')`, `${label}: viewer closed`);
     }
     console.log(`[viewer-real-input] ${scenario.name}: ${JSON.stringify(summarize(scenarioResult))}`);
+  }
+
+  // ---- the held frame follows the picture's CURRENT screen box ----
+  // Zoom to 1:1 and drag, then flip: before the new picture paints, the held
+  // layer must sit exactly where the picture was on screen at the flip (same
+  // for a resized window), and be clipped to the stage like the picture was.
+  {
+    // Thumbnails held back too, so the held frame stays up for ~1.5s to be sampled.
+    state.previewDelay = 1500; state.thumbDelay = 1500; state.zeroDims = false;
+    await applyInterception(cdp, state);
+    const label = "held-follows-view";
+    const order = await loadGrid(label);
+    await openViewer(order[0], label);
+    await wait(settledExpr(1), `${label}: first asset settled`, 40000);
+    const mouse = (params) => cdp.send("Input.dispatchMouseEvent", { button: "left", clickCount: 1, ...params });
+    const key1 = { key: "1", code: "Digit1", windowsVirtualKeyCode: 49, text: "1" };
+    const rectExpr = (selector) => `(() => { const r = document.querySelector('${selector}').getBoundingClientRect(); return [r.x, r.y, r.width, r.height]; })()`;
+    const flipProbe = async (index, what) => {
+      await cdp.evaluate(`(() => { const hs = window.__hs = { rows: [], timer: 0 }; const rect = (el) => { const r = el.getBoundingClientRect(); return [r.x, r.y, r.width, r.height]; };
+        hs.timer = setInterval(() => { hs.ticks = (hs.ticks || 0) + 1; const held0 = document.querySelector('.image-viewer img.viewer-held'); if (held0) hs.exists = (hs.exists || 0) + 1; const held = document.querySelector('.image-viewer img.viewer-held'); const img = document.querySelector('.image-viewer img.viewer-image');
+          if (held && getComputedStyle(held).visibility === 'visible') hs.rows.push({ held: rect(held), newDone: Boolean(img) && img.complete && img.naturalWidth > 0, overflow: getComputedStyle(held.parentElement).overflow, parent: rect(held.parentElement), stage: rect(document.querySelector('.image-viewer .viewer-stage')) }); }, 6); })()`);
+      const before = await cdp.evaluate(rectExpr(".image-viewer img.viewer-image"));
+      await press(KEYS.right);
+      await wait(settledExpr(index), `${label}: ${what}: asset ${index} settled after the flip`, 40000);
+      const probed = await cdp.evaluate(`(() => { clearInterval(window.__hs.timer); const hs = window.__hs; return { rows: hs.rows, ticks: hs.ticks, exists: hs.exists }; })()`);
+      const rows = probed.rows;
+      const pending = rows.filter((row) => !row.newDone);
+      const near = (a, b) => a.every((v, i) => Math.abs(v - b[i]) <= 1);
+      if (pending.length < 2) failures.push(`[held-follows-view] ${what}: only ${pending.length} sample(s) of the held frame before the new picture painted`);
+      const off = pending.filter((row) => !near(row.held, before));
+      if (off.length) failures.push(`[held-follows-view] ${what}: ${off.length}/${pending.length} held-frame sample(s) sit away from the picture's box at the flip (first: held ${JSON.stringify(off[0].held.map(Math.round))}, was ${JSON.stringify(before.map(Math.round))})`);
+      const unclipped = pending.filter((row) => row.overflow !== "hidden" || !near(row.parent, row.stage));
+      if (unclipped.length) failures.push(`[held-follows-view] ${what}: held layer is not clipped to the stage (overflow ${unclipped[0].overflow}, container ${JSON.stringify(unclipped[0].parent.map(Math.round))}, stage ${JSON.stringify(unclipped[0].stage.map(Math.round))})`);
+      console.log(`[viewer-real-input] held-follows-view ${what}: ${JSON.stringify({ samples: pending.length, all: rows.length, ticks: probed.ticks, exists: probed.exists, before: before.map(Math.round), firstHeld: pending[0]?.held.map(Math.round) })}`);
+    };
+    const zoomAndDrag = async () => {
+      await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", ...key1 });
+      await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", ...key1 });
+      await wait(`document.querySelector('.image-viewer .viewer-controls output')?.textContent === '100%'`, `${label}: zoomed to 1:1`);
+      const geoNow = await geometry();
+      const cx = geoNow.x + geoNow.w / 2, cy = geoNow.y + (geoNow.controlsTop - geoNow.y) / 2;
+      await mouse({ type: "mouseMoved", x: cx, y: cy });
+      await mouse({ type: "mousePressed", x: cx, y: cy, buttons: 1 });
+      for (let step = 1; step <= 6; step += 1) { await mouse({ type: "mouseMoved", x: cx - 30 * step, y: cy - 20 * step, buttons: 1 }); await sleep(20); }
+      await mouse({ type: "mouseReleased", x: cx - 180, y: cy - 120 });
+      await sleep(150);
+    };
+    await zoomAndDrag();
+    await flipProbe(2, "zoomed 1:1 and dragged");
+    // Fresh open (grid reloaded, cache dropped) so the next neighbour is cold again.
+    await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+    await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+    await wait(`!document.querySelector('.image-viewer')`, `${label}: viewer closed for the resize round`);
+    const secondOrder = await loadGrid(`${label}/resize`);
+    await openViewer(secondOrder[0], `${label}/resize`);
+    await wait(settledExpr(1), `${label}: first asset settled (resize round)`, 40000);
+    await zoomAndDrag();
+    const viewport = await cdp.evaluate(`({ w: innerWidth, h: innerHeight })`);
+    await cdp.send("Emulation.setDeviceMetricsOverride", { width: viewport.w - 220, height: viewport.h - 140, deviceScaleFactor: 0, mobile: false });
+    await sleep(500);
+    await flipProbe(2, "window resized while zoomed");
+    await cdp.send("Emulation.clearDeviceMetricsOverride");
+    await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+    await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+    await wait(`!document.querySelector('.image-viewer')`, `${label}: viewer closed`);
   }
 
   state.previewDelay = 0; state.thumbDelay = 0; state.zeroDims = false;
