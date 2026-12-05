@@ -27,10 +27,13 @@ import { pageWaitSource } from "./_shared.mjs";
 
 export const name = "gallery-grid-races";
 export const description =
-  "370 cards -> a late next-page reply never moves the selection (stepped back, viewer closed and reopened elsewhere, delete confirmation open: the confirmed picture is the one on screen) -> Pinterest and back: the new grid scrolls onto real cards and a narrower grid keeps the anchor -> an arrow key's pending focus never steals a field focused meanwhile, and a detail-pane edit hands focus back to a card outside the window without scrolling -> in the trash view a late page never moves the selection under an open permanent-delete confirmation, and two presses of next past the end still land on the new page's first card";
+  "430 cards -> a page arriving at the end of the loaded list leaves the view where it is (also across the windowing threshold and past it) -> a late next-page reply never moves the selection (stepped back, viewer closed and reopened elsewhere, delete confirmation open: the confirmed picture is the one on screen) -> Pinterest and back: the new grid scrolls onto real cards and a narrower grid keeps the anchor -> an arrow key's pending focus never steals a field focused meanwhile, and a detail-pane edit hands focus back to a card outside the window without scrolling -> in the trash view a late page never moves the selection under an open permanent-delete confirmation, and two presses of next past the end still land on the new page's first card";
 
 const TRASH_BULK = 240;
-const TOTAL = 370; // > GALLERY_MOUNT_ALL_THRESHOLD (320): windowing on
+// > GALLERY_MOUNT_ALL_THRESHOLD (320): windowing on. Pages of 100, so one page
+// crosses the threshold (300 -> 400) and one more lands with windowing already
+// on (400 -> 430).
+const TOTAL = 430;
 const SHAPES = [[72, 24], [48, 24], [40, 24], [32, 24], [40, 34], [30, 30], [40, 46], [32, 40], [24, 32], [40, 58], [30, 48], [50, 20]];
 
 export async function run(ctx) {
@@ -71,6 +74,11 @@ export async function run(ctx) {
     }
     if (!(await allDimsSettled())) throw new Error("import dimension backfill never settled");
 
+    // First, on the untouched library and in its own window: paging by scrolling.
+    const appendResult = await ctx.runInPage(server, `${pageWaitSource(60000)}\n(${appendScenes.toString()})(${JSON.stringify({ total: TOTAL })})`, { windowSize: [1440, 940] });
+    if (appendResult?.pageError) throw new Error(`gallery-grid-races (paging by scrolling) page error: ${appendResult.pageError}`);
+    if (appendResult?.problems?.length) throw new Error(`gallery-grid-races: ${appendResult.problems.length} problem(s):\n- ${appendResult.problems.join("\n- ")}\n${JSON.stringify(appendResult)}`);
+
     const result = await ctx.runInPage(server, `${pageWaitSource(60000)}\n(${scenes.toString()})(${JSON.stringify({ total: TOTAL })})`, { windowSize: [1440, 940] });
     if (result?.pageError) throw new Error(`gallery-grid-races page error: ${result.pageError}`);
     const idsOfTrash = async () => ((await ctx.api(server.origin, "GET", "/api/assets?project=default&trash=1&limit=250")).assets || []).map((entry) => entry.id);
@@ -96,7 +104,7 @@ export async function run(ctx) {
     const trashedAfter = await idsOfTrash();
     const problems = [...(trashResult?.problems || [])];
     if (trashedAfter.length !== TRASH_BULK + trashed.length) problems.push(`the trash holds ${trashedAfter.length} pictures after the scenes, want ${TRASH_BULK + trashed.length} (something was deleted for good)`);
-    const merged = { ...result, trashView: trashResult, problems };
+    const merged = { ...result, paging: appendResult, trashView: trashResult, problems };
     if (problems.length) throw new Error(`gallery-grid-races: ${problems.length} problem(s):\n- ${problems.join("\n- ")}\n${JSON.stringify(merged)}`);
     return merged;
   } finally {
@@ -207,7 +215,7 @@ function scenes(config) {
       key({ key: "Delete" });
       await waitFor(() => document.querySelector(".delete-modal"), scene + ": the confirmation opens");
       window.__pageDelay = 0;
-      await waitFor(() => loaded() >= 370, scene + ": the late page merged", 15000);
+      await waitFor(() => loaded() >= Math.min(400, config.total), scene + ": the late page merged", 15000);
       await frames(8);
       result.confirm = title();
       if (titleIndex() !== 300) note(scene, "with the confirmation open the viewer moved to " + title() + ", want 300 / N");
@@ -343,6 +351,54 @@ function scenes(config) {
     }
 
     return result;
+  })();
+}
+
+// Runs first, in its own window on the untouched library. The reader sits at
+// the end of the loaded list; the page that arrives must leave the view where
+// it is. Above the windowing threshold the cards for a changed list are drawn
+// one render after the list, and for that one render the scroller once stood
+// one screen high: the browser clamped scrollTop to 0 and the reader was back
+// at the top of the library after every page.
+function appendScenes(config) {
+  return (async () => {
+    const frames = async (count = 3) => { for (let i = 0; i < count; i += 1) await new Promise((resolve) => requestAnimationFrame(resolve)); };
+    const grid = () => document.querySelector(".asset-grid");
+    const loaded = () => Number(grid()?.getAttribute("data-loaded-assets") || 0);
+    const problems = [];
+    const steps = [];
+    const scene = "paging/keeps-place";
+    // The reply for a page is held back long enough to read where the reader is.
+    window.__pageDelay = 0;
+    const realFetch = window.fetch.bind(window);
+    window.fetch = (input, init) => {
+      const url = typeof input === "string" ? input : (input && input.url) || "";
+      if (window.__pageDelay > 0 && /\/api\/assets\?/.test(url) && url.includes("cursor=")) {
+        const delay = window.__pageDelay;
+        return new Promise((resolve) => setTimeout(resolve, delay)).then(() => realFetch(input, init));
+      }
+      return realFetch(input, init);
+    };
+    await waitFor(() => document.querySelector(".app") && loaded() >= 100, "the first page");
+    for (let i = 0; i < 12 && loaded() < config.total; i += 1) {
+      const from = loaded();
+      const g = grid();
+      window.__pageDelay = 700;
+      g.scrollTop = g.scrollHeight;
+      await frames(6);
+      const at = Math.round(g.scrollTop);
+      await waitFor(() => loaded() > from, scene + ": the page after " + from + " cards", 15000);
+      window.__pageDelay = 0;
+      await frames(8);
+      const after = Math.round(grid().scrollTop);
+      steps.push({ from, to: loaded(), at, after });
+      if (at < g.clientHeight) problems.push("[" + scene + "] with " + from + " cards the view was not scrolled down (" + at + "), the step proves nothing");
+      else if (Math.abs(after - at) > 2) problems.push("[" + scene + "] the page after " + from + " cards moved the view from " + at + " to " + after);
+    }
+    if (loaded() < config.total) problems.push("[" + scene + "] only " + loaded() + " of " + config.total + " cards loaded");
+    if (!steps.some((step) => step.from <= 320 && step.to > 320)) problems.push("[" + scene + "] no page crossed the windowing threshold");
+    if (!steps.some((step) => step.from > 320)) problems.push("[" + scene + "] no page arrived with windowing already on");
+    return { problems, steps };
   })();
 }
 

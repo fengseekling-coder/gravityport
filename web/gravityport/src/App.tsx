@@ -1990,9 +1990,9 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   // written back after the list commits, again once the masonry window (one
   // render late) commits, and once more in the next frame. Cards before a
   // removed one keep their placement, so the same scrollTop is the same view.
-  const scrollBeforeListRef = useRef<{ assets: MosaAsset[]; scrollTop: number } | null>(null)
+  const scrollBeforeListRef = useRef<{ assets: MosaAsset[]; scrollTop: number; clientHeight: number } | null>(null)
   if (scrollBeforeListRef.current?.assets !== assets) {
-    scrollBeforeListRef.current = { assets, scrollTop: gridRef.current?.scrollTop ?? 0 }
+    scrollBeforeListRef.current = { assets, scrollTop: gridRef.current?.scrollTop ?? 0, clientHeight: gridRef.current?.clientHeight ?? 0 }
   }
   const pendingHoldRef = useRef<{ viewKey: string; scrollTop: number } | null>(null)
   const applyGalleryHold = () => {
@@ -6222,7 +6222,17 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
               const win = model && model.placements.length === assets.length ? galleryWindow : null
               if (!model || !win) {
                 if (assets.length > GALLERY_MOUNT_ALL_THRESHOLD) {
-                  return <div className="gallery-window-spacer" style={{ gridColumn: "1 / -1", minHeight: "100%" }} aria-hidden="true" />
+                  // The window for this list is derived in the layout pass
+                  // that follows; until then no card is drawn. Within one
+                  // view the scroller keeps the height its position needs: a
+                  // spacer one screen high has the browser clamp scrollTop to
+                  // 0 for good, which threw a reader far down the library
+                  // back to the top whenever a page arrived. A different view
+                  // starts from the top and is placed by its own restore.
+                  const before = scrollBeforeListRef.current
+                  const keep = before && laidOutListRef.current.viewKey === committedViewKeyRef.current
+                    ? Math.ceil(before.scrollTop + before.clientHeight) : 0
+                  return <div className="gallery-window-spacer" style={{ gridColumn: "1 / -1", minHeight: keep > 0 ? `max(100%, ${keep}px)` : "100%" }} aria-hidden="true" />
                 }
                 return assets.map((a) => (
                   <button
