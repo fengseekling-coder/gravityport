@@ -70,6 +70,14 @@ for (const name of POLLUTING_MOSA_VARIABLES) {
   delete process.env[name];
 }
 
+// Tripwire: opening the real default library (~/GravityPort Library or
+// ~/MOSA Library) throws (lib/library-location.mjs). Tests must pass a
+// temporary libraryDir. Products never set this variable.
+// The real home is recorded once so child processes that run with a redirected
+// HOME are not mistaken for it (a nested preload keeps the first recording).
+process.env.GRAVITYPORT_FORBID_DEFAULT_LIBRARY = "1";
+process.env.GRAVITYPORT_FORBID_DEFAULT_LIBRARY_HOME ||= homedir();
+
 // Integration tests act as MOSA's trusted first-party UI. Give every runtime
 // the same deterministic test-only capability and mirror api-client.mjs by
 // attaching it to loopback API calls. Task 314: reads (/api/ GETs and the
