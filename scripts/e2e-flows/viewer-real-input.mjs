@@ -9,6 +9,19 @@
 // the picture area holds only background pixels while the viewer is open. The
 // DOM recorder next to it only supplies the picture box positions.
 //
+// After the paging scenarios, three more groups run against assets added to the
+// open library (they page last, so the scenarios above never see them):
+//   alpha layers      a half-transparent PNG opened from its card (late preview;
+//                     late thumbnail under the copied card picture; no card
+//                     picture at all, so the plain block marks the place): every
+//                     sampled frame shows the one settled colour (or the block's
+//                     black), and no frame has two layers of the asset visible
+//   video hand-over   picture -> video -> picture: leaving the video holds its
+//                     own frame (a canvas at the video's box), never the picture
+//                     before it
+//   missing original  picture -> asset whose file is gone -> picture: leaving
+//                     the error message empties the held layer
+//
 // Scenarios (every one runs a one-key-at-a-time pass over EVERY asset and a
 // cold held-key pass: ArrowRight with autoRepeat keyDowns ~30ms apart, then
 // ArrowLeft back):
@@ -20,6 +33,8 @@
 //   dims-unknown      the asset list/detail responses carry width/height 0
 //                     (the state before the import dimension backfill): the
 //                     picture must never be drawn at a wrong size or place
+import { copyFile, mkdir } from "node:fs/promises";
+import { join } from "node:path";
 import sharp from "sharp";
 import { runDesktopShell } from "./_animated-desktop.mjs";
 import { writeFlowArtifact } from "./_artifacts.mjs";
@@ -39,6 +54,16 @@ const SPECS = [
   { key: "V-square-cyan", kind: "V", color: [90, 220, 220], width: 1800, height: 1800 },
 ];
 const COUNT = SPECS.length;
+const EXTRAS = [
+  // Created bottom to top; the grid shows the last one created first.
+  { key: "X-alpha", kind: "alpha", color: [0, 255, 0] },
+  { key: "X-miss-after", kind: "image", color: [230, 90, 150] },
+  { key: "X-miss", kind: "missing", color: [60, 200, 220] },
+  { key: "X-miss-before", kind: "image", color: [200, 220, 40] },
+  { key: "X-video-after", kind: "image", color: [140, 60, 200] },
+  { key: "X-video", kind: "video", color: [73, 126, 181] },
+  { key: "X-video-before", kind: "image", color: [230, 140, 40] },
+];
 const SCENARIOS = [
   { name: "baseline", previewDelay: 0 },
   { name: "delay-300", previewDelay: 300 },
@@ -80,11 +105,42 @@ export async function run(ctx) {
       asset.thumbPath = new URL(ready.thumbnail_url, server.origin).pathname;
       if (!asset.previewPath.includes("/previews/")) throw new Error(`asset ${asset.key} has no preview derivative: ${asset.previewPath}`);
     }
+    // Assets for the layer checks at the end. They are created newest-last
+    // (the grid shows the last one first) and parked in the trash, so the
+    // paging scenarios never see them.
+    for (const extra of EXTRAS) {
+      let filePath;
+      if (extra.kind === "video") {
+        filePath = join(ctx.fixturesDir, `viewer-real-input-${extra.key}.mp4`);
+        await copyFile(join(ctx.rootDir, "test", "fixtures", "viewer-video-controls", "portrait.mp4"), filePath);
+      } else {
+        const [r, g, b] = extra.color;
+        filePath = join(ctx.fixturesDir, `viewer-real-input-${extra.key}.png`);
+        await sharp({ create: { width: 2400, height: 1600, channels: 4, background: { r, g, b, alpha: extra.kind === "alpha" ? 0.5 : 1 } } }).png().toFile(filePath);
+      }
+      const created = await ctx.api(server.origin, "POST", "/api/assets/create", { projectId: "default", imagePath: filePath, prompt: `viewer real input ${extra.key}` });
+      extra.id = created.asset.id;
+    }
+    for (const extra of EXTRAS) {
+      const deadline = Date.now() + 90000;
+      for (;;) {
+        const detail = await ctx.api(server.origin, "GET", `/api/assets/default/${encodeURIComponent(extra.id)}`);
+        const asset = detail?.asset || {};
+        const fields = asset.business_fields || {};
+        if (Number(fields.width) > 100 && Number(fields.height) > 100 && (extra.kind === "video" || (asset.preview_ready === true && asset.thumbnail_ready === true))) {
+          if (extra.kind !== "video") extra.previewPath = new URL(asset.preview_url, server.origin).pathname;
+          break;
+        }
+        if (Date.now() > deadline) throw new Error(`extra asset ${extra.key} never became ready`);
+        await new Promise((resolve) => setTimeout(resolve, 250));
+      }
+    }
+    await ctx.api(server.origin, "POST", "/api/assets/batch", { action: "trash", projectId: "default", assetIds: EXTRAS.map((extra) => extra.id) });
   } finally {
     // The desktop shell opens the same library: the flow's server stops first.
     await server.stop();
   }
-  return runDesktopShell(ctx, (shell) => drive(shell, assets, ctx));
+  return runDesktopShell(ctx, (shell) => drive(shell, assets, ctx, EXTRAS));
 }
 
 async function waitForReady(ctx, server, assetId) {
@@ -103,10 +159,10 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // ---------------------------------------------------------------------------
 
-async function drive({ cdp }, assets, ctx) {
+async function drive({ cdp, origin }, assets, ctx, extras) {
   await cdp.send("Page.enable");
   await cdp.send("Network.enable");
-  const state = { previewDelay: 0, thumbDelay: 0, zeroDims: false };
+  const state = { previewDelay: 0, thumbDelay: 0, zeroDims: false, failPaths: [] };
   installInterception(cdp, state);
   const netLog = [];
   cdp.onEvent((message) => {
@@ -134,7 +190,7 @@ async function drive({ cdp }, assets, ctx) {
     await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", ...key });
   };
   const settledExpr = (index) => `(() => {
-    const heldVisible = () => { const el = document.querySelector('.image-viewer img.viewer-held'); return Boolean(el) && getComputedStyle(el).visibility === 'visible'; };
+    const heldVisible = () => { const el = document.querySelector('.image-viewer .viewer-held'); return Boolean(el) && getComputedStyle(el).visibility === 'visible'; };
     const title = document.querySelector('.viewer-title span');
     const index = parseInt((title?.textContent || '0').split('/')[0], 10) || 0;
     const img = document.querySelector('.image-viewer img.viewer-image');
@@ -286,6 +342,8 @@ async function drive({ cdp }, assets, ctx) {
         sampler.phase = "wrap";
         await press(KEYS.right);
         await wait(settledExpr(1), `${label}: wrapped to the first asset`, 40000);
+        // A warm asset can settle between two captures: keep the phase open until the sampler has seen it twice.
+        for (let waited = 0; waited < 60 && sampler.frames.filter((frame) => frame.phase === "wrap").length < 2; waited += 1) await sleep(40);
         passResult.wrapIndex = await viewerIndex();
         await press(KEYS.left);
         await wait(settledExpr(COUNT), `${label}: wrapped back to the last asset`, 40000);
@@ -411,6 +469,180 @@ async function drive({ cdp }, assets, ctx) {
     await wait(`!document.querySelector('.image-viewer')`, `${label}: viewer closed`);
   }
 
+  // ---- one layer per asset, and an honest held layer ----
+  // Extra assets join the library now: they are the newest, so they sit at the
+  // top of the grid, and nothing above ever paged over them.
+  {
+    // Seeded and trashed before the shell started (the shell's import roots
+    // do not reach the fixtures); put back now, newest on top.
+    for (const extra of extras) await ctx.api(origin, "POST", `/api/assets/default/${encodeURIComponent(extra.id)}/restore`);
+    const byKey = Object.fromEntries(extras.map((extra) => [extra.key, extra]));
+    const bgDistance = (extra) => Math.min(...backgrounds.map((bg) => colorDistance(bg, extra.color)));
+    for (const extra of extras.filter((entry) => entry.kind !== "alpha")) {
+      if (bgDistance(extra) < 90) throw new Error(`extra colour ${extra.key} is too close to the stage background`);
+    }
+    const expectedTop = ["X-video-before", "X-video", "X-video-after", "X-miss-before", "X-miss", "X-miss-after", "X-alpha"];
+    const failExtra = (message) => failures.push(`[layers] ${message}`);
+    const seeds = extras.filter((extra) => extra.kind !== "alpha").map((extra) => ({ key: extra.key, color: extra.color }));
+    const analysisOptions = { backgrounds, seeds, clip };
+
+    const loadAllCards = async (label, { waitThumbs = true } = {}) => {
+      await cdp.send("Network.clearBrowserCache");
+      await reloadCdpAndWaitForApp(cdp, { expression: `document.querySelectorAll('.asset-card:not(.asset-card-virtual-placeholder)').length >= ${COUNT + extras.length}`, label: `${label}: gallery after reload`, timeoutMs: 60000 });
+      if (waitThumbs) await wait(thumbsLoaded, `${label}: grid thumbnails loaded`, 60000);
+      // Later requests for thumbnails must go out again (and be held back).
+      if (state.thumbDelay > 0 && waitThumbs) await cdp.send("Network.clearBrowserCache");
+      await cdp.evaluate(RECORDER);
+      await cdp.evaluate(LAYER_RECORDER);
+      return cdp.evaluate(`Array.from(document.querySelectorAll('.asset-card:not(.asset-card-virtual-placeholder)')).map((el) => el.getAttribute('data-asset-id'))`);
+    };
+    const keyOfId = (id) => extras.find((extra) => extra.id === id)?.key || null;
+    const closeViewer = async (label) => {
+      await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+      await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+      await wait(`!document.querySelector('.image-viewer')`, `${label}: viewer closed`);
+    };
+    const centrePixel = async (base64) => {
+      const { data, width, height, channels } = await decode(base64);
+      const at = ((height >> 1) * width + (width >> 1)) * channels;
+      return [data[at], data[at + 1], data[at + 2]];
+    };
+    const setNetwork = async ({ previewDelay, thumbDelay, failPaths = [] }) => {
+      state.previewDelay = previewDelay; state.thumbDelay = thumbDelay; state.zeroDims = false; state.failPaths = failPaths;
+      await applyInterception(cdp, state);
+    };
+    const lxOn = (on) => cdp.evaluate(`window.__lx.on = ${on}`);
+    const lxRead = () => cdp.evaluate(`({ samples: window.__lx.samples, overlap: window.__lx.overlap.slice(0, 20), overlapCount: window.__lx.overlapCount, held: window.__lx.held, heldCanvas: window.__lx.heldCanvas.slice(0, 5) })`);
+    const lxReset = () => cdp.evaluate(`(window.__lx.samples = 0, window.__lx.overlap.length = 0, window.__lx.overlapCount = 0, window.__lx.held = {}, window.__lx.heldCanvas.length = 0, true)`);
+
+    // ---- alpha: one layer, one colour, in every frame ----
+    const alphaCases = [
+      { name: "late-preview", previewDelay: 400, thumbDelay: 0, noCard: false },
+      { name: "late-thumbnail-under-the-card-picture", previewDelay: 1200, thumbDelay: 700, noCard: false },
+      { name: "plain-block-no-card-picture", previewDelay: 500, thumbDelay: 3000, noCard: true },
+    ];
+    for (const alphaCase of alphaCases) {
+      const label = `layers/alpha/${alphaCase.name}`;
+      await setNetwork({ previewDelay: alphaCase.previewDelay, thumbDelay: alphaCase.thumbDelay });
+      const order = await loadAllCards(label, { waitThumbs: !alphaCase.noCard });
+      const alphaId = byKey["X-alpha"].id;
+      if (JSON.stringify(order.slice(0, expectedTop.length).map(keyOfId)) !== JSON.stringify(expectedTop)) {
+        failExtra(`${label}: the grid starts with ${JSON.stringify(order.slice(0, expectedTop.length).map(keyOfId))}, want ${JSON.stringify(expectedTop)}`);
+        continue;
+      }
+      await lxReset();
+      const sampler = startSampler(cdp, clip);
+      sampler.phase = "open";
+      await lxOn(true);
+      await openViewer(alphaId, label);
+      await wait(settledExpr(order.indexOf(alphaId) + 1), `${label}: picture settled`, 60000);
+      sampler.phase = "settled";
+      await sleep(300);
+      const settledColour = await centrePixel(await capture(clip));
+      const frames = await sampler.stop();
+      await lxOn(false);
+      const lx = await lxRead();
+      let off = 0;
+      let firstOff = "";
+      let blackFrames = 0;
+      for (const frame of frames) {
+        const colour = await centrePixel(frame.data);
+        const isSettled = colorDistance(colour, settledColour) <= 16;
+        const isBlock = alphaCase.noCard && colour.every((value) => value <= 24);
+        if (isBlock) blackFrames += 1;
+        if (!isSettled && !isBlock) { off += 1; if (!firstOff) firstOff = `${frame.phase} ${JSON.stringify(colour)} vs settled ${JSON.stringify(settledColour)}`; }
+      }
+      const detail = { frames: frames.length, settledColour, off, blackFrames, layerSamples: lx.samples, overlapSamples: lx.overlapCount, overlapKinds: [...new Set(lx.overlap)] };
+      console.log(`[viewer-real-input] ${label}: ${JSON.stringify(detail)}`);
+      results[label] = detail;
+      if (frames.length < 5) failExtra(`${label}: only ${frames.length} pixel frames were sampled`);
+      if (colorDistance(settledColour, [0, 255, 0]) < 40) failExtra(`${label}: the settled colour ${JSON.stringify(settledColour)} shows no transparency, the check is vacuous`);
+      if (off) failExtra(`${label}: ${off} frame(s) show a colour that is not the picture's own (first: ${firstOff})`);
+      if (lx.overlapCount) failExtra(`${label}: ${lx.overlapCount} sample(s) have two layers of the asset visible at once (${JSON.stringify([...new Set(lx.overlap)])})`);
+      if (lx.samples < 10) failExtra(`${label}: only ${lx.samples} layer samples were taken`);
+      if (alphaCase.noCard && !blackFrames) failExtra(`${label}: no frame showed the plain block, the no-card path was not taken`);
+      await closeViewer(label);
+    }
+
+    // ---- video / missing original: the held layer only ever holds what was just on screen ----
+    const triples = [
+      { name: "video", before: "X-video-before", middle: "X-video", after: "X-video-after", index: 1 },
+      { name: "missing", before: "X-miss-before", middle: "X-miss", after: "X-miss-after", index: 4 },
+    ];
+    for (const triple of triples) {
+      const label = `layers/${triple.name}`;
+      const isVideo = triple.name === "video";
+      await setNetwork({ previewDelay: 0, thumbDelay: 0, failPaths: isVideo ? [] : [byKey[triple.middle].previewPath] });
+      const order = await loadAllCards(label);
+      if (JSON.stringify(order.slice(0, expectedTop.length).map(keyOfId)) !== JSON.stringify(expectedTop)) {
+        failExtra(`${label}: the grid starts with ${JSON.stringify(order.slice(0, expectedTop.length).map(keyOfId))}`);
+        continue;
+      }
+      await openViewer(byKey[triple.before].id, label);
+      await wait(settledExpr(triple.index), `${label}: the picture before settled`, 40000);
+      await press(KEYS.right);
+      let videoFacts = null;
+      if (isVideo) {
+        await wait(`(() => { const v = document.querySelector('.image-viewer video'); const h = document.querySelector('.image-viewer .viewer-held'); return Boolean(v) && v.readyState >= 2 && v.videoWidth > 0 && (!h || getComputedStyle(h).visibility === 'hidden'); })()`, `${label}: the video is on screen`, 40000);
+        // A still frame to compare the held one with: the clip is one flat colour, paused and measured here.
+        videoFacts = await cdp.evaluate(`(() => {
+          const v = document.querySelector('.image-viewer video');
+          v.pause();
+          const c = document.createElement('canvas'); c.width = v.videoWidth; c.height = v.videoHeight;
+          c.getContext('2d').drawImage(v, 0, 0);
+          const d = c.getContext('2d').getImageData(c.width >> 1, c.height >> 1, 1, 1).data;
+          const r = v.getBoundingClientRect();
+          return { centre: [d[0], d[1], d[2]], box: [r.x, r.y, r.width, r.height] };
+        })()`);
+        await sleep(200);
+      } else {
+        await wait(`Boolean(document.querySelector('.image-viewer .viewer-missing'))`, `${label}: the error message is up`, 40000);
+        await sleep(200);
+      }
+      // The picture after comes up slowly: whatever is held under it stays on screen for a while.
+      await setNetwork({ previewDelay: 1500, thumbDelay: 1500, failPaths: isVideo ? [] : [byKey[triple.middle].previewPath] });
+      await cdp.send("Network.clearBrowserCache");
+      await lxReset();
+      const sampler = startSampler(cdp, clip);
+      sampler.phase = "leave";
+      await lxOn(true);
+      await press(KEYS.right);
+      await wait(settledExpr(triple.index + 2), `${label}: the picture after settled`, 60000);
+      sampler.phase = "settled";
+      const frames = await sampler.stop();
+      await lxOn(false);
+      const lx = await lxRead();
+      let foreign = 0;
+      let firstForeign = "";
+      for (const frame of frames) {
+        const analysis = await analyzeFrame(frame.data, analysisOptions);
+        const intruder = analysis.present.find((entry) => entry.key === triple.before);
+        if (intruder) { foreign += 1; if (!firstForeign) firstForeign = `${frame.phase}: ${triple.before} fills ${intruder.count} px`; }
+      }
+      const heldImages = lx.held.img || 0;
+      const heldCanvases = lx.held.canvas || 0;
+      const detail = { frames: frames.length, foreign, held: lx.held, heldCanvas: lx.heldCanvas[0] || null, overlapSamples: lx.overlapCount, videoFacts };
+      console.log(`[viewer-real-input] ${label}: ${JSON.stringify(detail)}`);
+      results[label] = detail;
+      if (frames.length < 5) failExtra(`${label}: only ${frames.length} pixel frames were sampled`);
+      if (foreign) failExtra(`${label}: ${foreign} frame(s) show the picture from before the ${triple.name} (${firstForeign})`);
+      if (lx.overlapCount) failExtra(`${label}: ${lx.overlapCount} sample(s) have two layers of one asset visible at once`);
+      if (heldImages) failExtra(`${label}: the held layer showed an older picture in ${heldImages} sample(s) after leaving the ${triple.name}`);
+      if (isVideo) {
+        if (!heldCanvases) failExtra(`${label}: leaving the video held no frame of it`);
+        const held = lx.heldCanvas[0];
+        if (held && videoFacts) {
+          if (colorDistance(held.centre, videoFacts.centre) > 12) failExtra(`${label}: the held frame is ${JSON.stringify(held.centre)}, the video was ${JSON.stringify(videoFacts.centre)}`);
+          if (!held.box.every((value, i) => Math.abs(value - videoFacts.box[i]) <= 1.5)) failExtra(`${label}: the held frame sits at ${JSON.stringify(held.box.map(Math.round))}, the video was at ${JSON.stringify(videoFacts.box.map(Math.round))}`);
+        }
+      } else if (heldCanvases) {
+        failExtra(`${label}: something was held after leaving the error message (${JSON.stringify(lx.held)})`);
+      }
+      await closeViewer(label);
+    }
+    await setNetwork({ previewDelay: 0, thumbDelay: 0 });
+  }
+
   state.previewDelay = 0; state.thumbDelay = 0; state.zeroDims = false;
   await cdp.send("Fetch.disable").catch(() => {});
   const report = { background: backgrounds, scenarios: results };
@@ -440,6 +672,11 @@ function installInterception(cdp, state) {
     const url = params.request?.url || "";
     const proceed = () => cdp.send("Fetch.continueRequest", { requestId }).catch(() => {});
     if (params.responseStatusCode === undefined && !params.responseErrorReason) {
+      // A file that is gone: every request for it (the picture, the HEAD probe) answers 404.
+      if (state.failPaths?.some((path) => url.includes(path))) {
+        void cdp.send("Fetch.fulfillRequest", { requestId, responseCode: 404, responseHeaders: [{ name: "content-type", value: "text/plain" }], body: "" }).catch(() => {});
+        return;
+      }
       const heavy = /\/previews\//.test(url) ? state.previewDelay : /\/(thumbnails|mediums)\//.test(url) ? state.thumbDelay : 0;
       if (heavy > 0) setTimeout(proceed, heavy);
       else void proceed();
@@ -720,3 +957,35 @@ const RECORDER = `(() => {
   return "installed";
 })()`;
 
+// Layer exclusivity: at every DOM change and animation frame, how many of the
+// asset's own layers (copied card picture, plain block, thumbnail, picture) are
+// visible, and what the held layer holds (an <img> or a canvas, with the
+// canvas's own centre colour and box).
+const LAYER_RECORDER = `(() => {
+  if (window.__lx) return "already installed";
+  const lx = window.__lx = { on: false, samples: 0, overlap: [], overlapCount: 0, held: {}, heldCanvas: [] };
+  const shown = (el) => Boolean(el) && el.isConnected && getComputedStyle(el).visibility !== "hidden";
+  const snap = () => {
+    if (!lx.on) return;
+    const viewer = document.querySelector(".image-viewer");
+    if (!viewer) return;
+    lx.samples += 1;
+    const layers = { card: shown(viewer.querySelector("canvas.viewer-card")), block: shown(viewer.querySelector(".viewer-placeholder")), thumb: shown(viewer.querySelector("img.viewer-underlay")), picture: shown(viewer.querySelector("img.viewer-image")) };
+    const names = Object.keys(layers).filter((name) => layers[name]);
+    if (names.length > 1) { lx.overlapCount += 1; if (lx.overlap.length < 200) lx.overlap.push(names.join("+")); }
+    const held = viewer.querySelector(".viewer-held");
+    if (shown(held)) {
+      const kind = held.tagName.toLowerCase();
+      lx.held[kind] = (lx.held[kind] || 0) + 1;
+      if (kind === "canvas" && lx.heldCanvas.length < 5) {
+        const r = held.getBoundingClientRect();
+        const d = held.getContext("2d").getImageData(held.width >> 1, held.height >> 1, 1, 1).data;
+        lx.heldCanvas.push({ box: [r.x, r.y, r.width, r.height], centre: [d[0], d[1], d[2]] });
+      }
+    }
+  };
+  new MutationObserver(snap).observe(document.body, { subtree: true, childList: true, attributes: true });
+  const tick = () => { snap(); requestAnimationFrame(tick); };
+  requestAnimationFrame(tick);
+  return "installed";
+})()`;

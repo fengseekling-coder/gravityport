@@ -2699,7 +2699,8 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     stats: () => librarySyncRef.current?.stats() ?? {},
     baseline: () => librarySyncRef.current?.getBaseline() ?? null,
   }
-  const selectCard = (id: string, event: React.MouseEvent) => {
+  const spaceDownCardRef = useRef<string | null>(null)
+  const selectCard = (id: string, event: { shiftKey: boolean; metaKey: boolean; ctrlKey: boolean }) => {
     const index = assets.findIndex(a => a.id === id)
     if (event.shiftKey && anchorIndexRef.current >= 0) {
       const [from, to] = [Math.min(anchorIndexRef.current, index), Math.max(anchorIndexRef.current, index)]
@@ -5629,9 +5630,29 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       // press of a double-click must not re-run selection —
       // the dblclick handler owns entering the stack.
       if (event.detail > 1) return
-      // Space (or Enter) on a focused button arrives as a click with no pointer:
-      // it must not collapse a multi-selection into the card that holds focus.
-      if (event.detail === 0 && selectionRef.current.selectedIds.length > 1) return
+      selectCard(a.id, event)
+    },
+    // Space and Enter on a focused card are the keyboard's, not the browser's:
+    // the browser would turn them into a synthetic click (Enter on keydown,
+    // Space on keyup) that cannot be told from a programmatic or assistive
+    // click. Both defaults are cancelled here, so every click that does arrive
+    // is a real activation and selects the card as usual. Enter opens through
+    // the window key handler; Space re-selects the focused card, except in a
+    // multi-selection, which it must not collapse.
+    onKeyDown: (event: React.KeyboardEvent<HTMLButtonElement>) => {
+      if (event.target !== event.currentTarget || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return
+      if (event.key === "Enter") event.preventDefault()
+      else if (event.key === " ") {
+        event.preventDefault()
+        spaceDownCardRef.current = a.id
+      }
+    },
+    onKeyUp: (event: React.KeyboardEvent<HTMLButtonElement>) => {
+      if (event.target !== event.currentTarget || event.key !== " ") return
+      event.preventDefault()
+      if (spaceDownCardRef.current !== a.id) return
+      spaceDownCardRef.current = null
+      if (!cardsLiveNow() || selectionRef.current.selectedIds.length > 1) return
       selectCard(a.id, event)
     },
     onFocus: (event: React.FocusEvent<HTMLButtonElement>) => {

@@ -204,8 +204,8 @@ function scenes(config) {
     }
     const visibleShare = (r) => Math.min(r.bottom, gTop() + grid().clientHeight) - Math.max(r.top, gTop());
     // The card the gallery keeps in place for a layout change, read from what
-    // is on screen: the selected card while any part of it shows, else the
-    // topmost card with a real share (48px, or all of a shorter card) in view.
+    // is on screen: the selected card while a real share of it (48px, or all
+    // of a shorter card) shows, else the topmost card with a real share in view.
     // `ambiguous` marks a pick that a 3px difference in the thresholds would
     // change, so the caller can nudge the view before recording it.
     function anchorNow() {
@@ -216,7 +216,8 @@ function scenes(config) {
         if (el) {
           const r = el.getBoundingClientRect();
           const share = visibleShare(r);
-          if (share > 0) return { kind: "selected", id: sel, offset: r.top - edge, ambiguous: share < 3 };
+          const need = Math.min(48, r.height);
+          if (share >= need) return { kind: "selected", id: sel, offset: r.top - edge, ambiguous: Math.abs(share - need) < 3 };
         }
       }
       if (grid().scrollTop <= 0) return { kind: "top", id: "", offset: 0, ambiguous: false };
@@ -543,6 +544,43 @@ function scenes(config) {
       }
     }
 
+    // ── V7: a selected card showing only a sliver is not the anchor ──
+    // Red-team case: a selected card with a few pixels left at the bottom (or
+    // top) edge used to win over everything else, and the view moved by a
+    // card's height when the columns changed. The topmost card with a real
+    // share holds the view instead, and the selection stays selected.
+    {
+      log.sliver = [];
+      for (const [edgeName, from, to] of [["bottom", 4, 2], ["top", 3, 6], ["bottom", 6, 3], ["top", 2, 5]]) {
+        if (trackCount() !== from) await setColumns(from);
+        await scrollTo(Math.round(maxTop() * 0.4), "mid position for the sliver " + edgeName + " " + from);
+        await takeOver();
+        const pick = await waitFor(() => middleCard(), "a card for the sliver case", 15000);
+        const id = await selectCard(pick, "sliver card " + edgeName + " " + from);
+        await sleep(1700);
+        await takeOver();
+        // Leave 10px of the selected card in view, at the bottom or the top
+        // edge; read again after each move (late size changes shift cards).
+        let shown = -1;
+        for (let attempt = 0; attempt < 6; attempt += 1) {
+          const el = realCard(id);
+          if (!el) break;
+          const r = el.getBoundingClientRect();
+          shown = visibleShare(r);
+          if (shown > 4 && shown < 20) break;
+          const g = grid();
+          g.scrollTop += edgeName === "bottom" ? r.top - (gTop() + g.clientHeight - 10) : r.bottom - gTop() - 10;
+          await frames(3);
+          await layoutSettled("sliver scroll");
+        }
+        check(shown > 4 && shown < 20, "sliver " + edgeName + " " + from + ": the selected card shows " + Math.round(shown) + "px, want a sliver");
+        const before = await startGesture();
+        check(before.kind === "top-edge" && before.id !== id, "sliver " + edgeName + " " + from + "->" + to + ": a " + before.kind + " anchor " + JSON.stringify(before) + " instead of the top-edge card");
+        await setColumns(to);
+        log.sliver.push(verifyLanding("sliver " + edgeName + " " + from + "->" + to, before));
+      }
+    }
+
     // ── F: a small group (30 cards, uneven shapes), selected anchor ──
     {
       await setColumns(4);
@@ -578,13 +616,20 @@ function scenes(config) {
         const samples = [];
         const t0 = performance.now();
         button.click();
+        // The jump lands inside the click: the first row must be mounted by
+        // the time the click returns, so no frame ever shows the top empty.
+        samples.syncTop = Math.round(grid().scrollTop);
+        samples.syncRow = firstRowRendered();
         while (performance.now() - t0 < 1500) {
           await new Promise((resolve) => requestAnimationFrame(resolve));
-          samples.push({ t: Math.round(performance.now() - t0), top: Math.round(grid().scrollTop) });
+          samples.push({ t: Math.round(performance.now() - t0), top: Math.round(grid().scrollTop), row: firstRowRendered() });
           if (grid().scrollTop === 0 && performance.now() - t0 > 140) break;
         }
         return samples;
       };
+      // Every frame that already sits at the top (and the instant after the
+      // click) has its first row rendered: the jump is never a blank frame.
+      const emptyTopFrames = (samples) => samples.filter((sample) => sample.top === 0 && !sample.row).length + (samples.syncTop === 0 && !samples.syncRow ? 1 : 0);
       const firstRowRendered = () => {
         const edge = gTop();
         return realCards().some((el) => {
@@ -598,7 +643,9 @@ function scenes(config) {
       check(far > grid().clientHeight * 10, "list too short for the far case " + JSON.stringify(state()));
       const farSamples = await clickToTop(far);
       const farRowShown = firstRowRendered();
-      log.backToTopFar = { start: far, zeroAtMs: reachedZeroAt(farSamples), firstRowRendered: farRowShown, buttonGone: !document.querySelector(".gallery-to-top") };
+      log.backToTopFar = { start: far, zeroAtMs: reachedZeroAt(farSamples), firstRowRendered: farRowShown, buttonGone: !document.querySelector(".gallery-to-top"), syncTop: farSamples.syncTop, syncRow: farSamples.syncRow, emptyTopFrames: emptyTopFrames(farSamples) };
+      check(farSamples.syncTop === 0, "far back-to-top had not reached the top when the click returned: " + farSamples.syncTop);
+      check(emptyTopFrames(farSamples) === 0, "far back-to-top showed " + emptyTopFrames(farSamples) + " frame(s) at the top without the first row rendered " + JSON.stringify(farSamples.slice(0, 4)));
       check(reachedZeroAt(farSamples) <= 100, "far back-to-top took " + reachedZeroAt(farSamples) + "ms " + JSON.stringify(farSamples.slice(0, 6)));
       check(farRowShown, "far back-to-top left the first row unrendered");
       await waitFor(() => !document.querySelector(".gallery-to-top"), "button hides after far jump", 3000);
@@ -619,6 +666,7 @@ function scenes(config) {
         log.backToTopReduced = { start: near, zeroAtMs: reachedZeroAt(reducedSamples) };
         check(reachedZeroAt(reducedSamples) <= 100, "reduced-motion back-to-top glided: " + JSON.stringify(reducedSamples.slice(0, 6)));
         check(firstRowRendered(), "reduced-motion back-to-top left the first row unrendered");
+        check(emptyTopFrames(reducedSamples) === 0, "reduced-motion back-to-top showed " + emptyTopFrames(reducedSamples) + " frame(s) at the top without the first row rendered");
       } finally {
         window.matchMedia = realMatchMedia;
       }

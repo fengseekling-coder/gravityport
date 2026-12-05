@@ -131,6 +131,19 @@ export async function run(ctx) {
       }
     }
     result.stackCases = stackResult;
+
+    // ── Slow member listing: a request that comes back late is void ──
+    const slowA = await seedStack("slow", 2, 200);
+    const slowPlain = await seed("slow-plain", [200, 120, 40]);
+    const slowResult = await ctx.runInPage(server, slowFlowSource({ stackId: slowA.stackId, coverId: slowA.coverId, members: slowA.members, plainId: slowPlain }), { windowSize: [1440, 940] });
+    const slowProblems = Object.entries(slowResult?.checks || {}).filter(([, ok]) => ok !== true).map(([key]) => key);
+    if (!slowResult?.checks || slowProblems.length) {
+      throw new Error(`operation-target-delete-count slow-listing checks failed: ${slowProblems.join(", ") || "no result"} | ${JSON.stringify(slowResult)}`);
+    }
+    const trashedFinal = (await ctx.api(server.origin, "GET", "/api/assets?project=default&trash=1&limit=250")).assets.map((asset) => asset.id);
+    const slowTrashed = [...slowA.members, slowPlain].filter((id) => trashedFinal.includes(id));
+    if (slowTrashed.length) throw new Error(`a late member listing trashed ${slowTrashed.length} asset(s) nobody confirmed`);
+    result.slowListing = slowResult;
     return result;
   } finally {
     await server.stop();
@@ -348,6 +361,107 @@ function stackFlowSource(config) {
     }
     await sleep(0); await sleep(0);
     checks.noDialogLeftOpen = !dialog();
+    return { checks, notes };
+  })()
+  `;
+}
+
+// The member listing of a stack card is slow. The confirmation it would open
+// belongs to the request, the view and the selection it was asked in: when the
+// answer comes back after a view switch, a newer delete request or the
+// dialog's own cancel, it opens nothing and rewrites nothing.
+function slowFlowSource(config) {
+  return `(async () => {
+    const config = ${JSON.stringify(config)};
+    ${PRELUDE}
+    const toastText = () => (document.querySelector('.toast')?.textContent || '').trim();
+    const claimed = () => Number((dialogText().match(/(\\d+) 个素材/) || [])[1] || 0);
+    const navButton = (label) => Array.from(document.querySelectorAll('.main-nav button'))
+      .find((button) => Array.from(button.querySelectorAll(':scope > span')).some((span) => span.textContent.trim() === label)) || null;
+    const selectedCount = () => document.querySelectorAll('.asset-card.asset-selected').length;
+    await waitFor(() => cardById(config.coverId) && cardById(config.plainId), 'the slow stack card and the plain card');
+    notes.trashBefore = await trashTotal();
+
+    // The member listing of the stack is held back until the flow lets it go.
+    // holdFirst holds only the first N requests; later ones pass at once.
+    const realFetch = window.fetch.bind(window);
+    const gate = { on: false, holdFirst: 1, seen: 0, held: [], landed: 0 };
+    window.fetch = (input, init) => {
+      const url = typeof input === 'string' ? input : (input && input.url) || '';
+      const method = String((init && init.method) || (input && input.method) || 'GET').toUpperCase();
+      if (gate.on && method === 'GET' && url.includes('/api/asset-stacks/' + config.stackId + '/assets')) {
+        gate.seen += 1;
+        if (gate.seen <= gate.holdFirst) {
+          return new Promise((resolve) => gate.held.push(() => resolve(realFetch(input, init).then((response) => { gate.landed += 1; return response; }))));
+        }
+      }
+      return realFetch(input, init);
+    };
+    const arm = (holdFirst) => { gate.on = true; gate.holdFirst = holdFirst; gate.seen = 0; gate.held = []; gate.landed = 0; };
+    // Lets the held answers go and waits until each has been handed to the app,
+    // then gives the app the time its dialog would need. The 250 ms is the
+    // bound for an event that must NOT happen.
+    const release = async () => {
+      const pending = gate.held.splice(0);
+      pending.forEach((go) => go());
+      await until(() => gate.landed >= pending.length, 4000);
+      await sleep(250);
+      return pending.length;
+    };
+    const selectOnly = async (id) => {
+      clickCard(cardById(id));
+      await waitFor(() => selectedCount() === 1 && cardById(id).classList.contains('asset-selected'), 'only ' + id + ' selected');
+    };
+    try {
+      // ── 6) The view changes while the listing is on its way ──
+      arm(1);
+      await selectOnly(config.coverId);
+      press('Backspace');
+      await waitFor(() => gate.held.length === 1, 'the member listing is held');
+      checks.slowNoDialogWhileHeld = !dialog();
+      navButton('收藏').click();
+      await waitFor(() => document.querySelector('.nav-row[aria-current="page"]')?.getAttribute('aria-label') === '收藏', 'the favorites view is open');
+      await waitFor(() => !cardById(config.coverId), 'the old cards left the grid');
+      notes.viewSwitchReleased = await release();
+      checks.lateListingAfterViewSwitchOpensNoDialog = !dialog();
+      checks.lateListingAfterViewSwitchKeepsToastQuiet = !toastText().includes('没有可删除');
+      navButton('所有素材').click();
+      await waitFor(() => cardById(config.coverId) && cardById(config.plainId), 'the root view is back');
+
+      // ── 7) A newer delete request (another card) comes first ──
+      arm(1);
+      await selectOnly(config.coverId);
+      press('Backspace');
+      await waitFor(() => gate.held.length === 1, 'the member listing is held (newer request)');
+      await selectOnly(config.plainId);
+      press('Backspace');
+      await waitFor(() => dialog(), 'the plain card confirmation');
+      notes.newerDialog = dialogText();
+      checks.newerRequestDialogIsForThePlainCard = notes.newerDialog.includes('slow-plain') && !notes.newerDialog.includes('个素材');
+      await release();
+      notes.newerDialogAfterLateListing = dialogText();
+      checks.lateListingDoesNotRewriteTheNewerDialog = Boolean(dialog()) && dialogText() === notes.newerDialog;
+      buttonNamed(dialog(), '取消').click();
+      await waitFor(() => !dialog(), 'the newer dialog is cancelled');
+
+      // ── 8) The same selection asks twice; the first answer is the late one ──
+      arm(1);
+      await selectOnly(config.coverId);
+      press('Backspace');
+      await waitFor(() => gate.held.length === 1, 'the first member listing is held');
+      press('Backspace');
+      await waitFor(() => dialog(), 'the second request opens the confirmation');
+      notes.secondDialog = dialogText();
+      checks.secondRequestCountsTheMembers = claimed() === config.members.length;
+      buttonNamed(dialog(), '取消').click();
+      await waitFor(() => !dialog(), 'the second confirmation is cancelled');
+      await release();
+      checks.lateFirstListingDoesNotReopenTheDialog = !dialog();
+    } finally {
+      gate.on = false;
+      window.fetch = realFetch;
+    }
+    checks.slowListingTrashedNothing = (await trashTotal()) === notes.trashBefore;
     return { checks, notes };
   })()
   `;

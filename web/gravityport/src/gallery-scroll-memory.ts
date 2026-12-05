@@ -142,8 +142,17 @@ export function listChangedInPlace(previousIds: readonly string[], ids: readonly
   return false
 }
 
+/** How much of a card must be in the viewport before it can decide where a
+ * layout change lands: `minVisible` px of it, or all of a card shorter than
+ * that. Selected and unselected cards share this one rule, so a card showing
+ * only a sliver never becomes the anchor and drags the view by hundreds of
+ * pixels. */
+export function hasRealShare(visible: number, height: number, minVisible = 48): boolean {
+  return visible >= Math.min(minVisible, height)
+}
+
 /** The card a layout change (column count, width) must keep in place: the
- * selected card when any part of it is inside the viewport, else the card
+ * selected card when a real share of it is inside the viewport, else the card
  * crossing the viewport's top edge. `atTop` marks a view resting at scrollTop
  * 0, which stays at the top whatever the new layout. Geometry comes from the
  * model's placements, so it also works for cards the virtual window never
@@ -155,12 +164,14 @@ export function pickLayoutAnchor(
   minVisible = 48,
 ): LayoutAnchor | null {
   if (!model.placements.length) return null
-  // 1. The selected card while any part of it is in view — also at the very
-  //    top of the document, where it keeps its place instead of the first card.
+  // 1. The selected card while a real share of it is in view — also at the
+  //    very top of the document, where it keeps its place instead of the first
+  //    card. A sliver of it does not count (rule 3 picks instead).
   const selectedIndex = selectedId ? ids.indexOf(selectedId) : -1
   const selectedPlacement = selectedIndex >= 0 ? model.placements[selectedIndex] : undefined
-  if (selectedPlacement && selectedPlacement.top < scrollTop + viewportHeight
-    && selectedPlacement.top + selectedPlacement.height > scrollTop) {
+  if (selectedPlacement && hasRealShare(
+    Math.min(selectedPlacement.top + selectedPlacement.height, scrollTop + viewportHeight) - Math.max(selectedPlacement.top, scrollTop),
+    selectedPlacement.height, minVisible)) {
     return { anchorId: selectedId, anchorOffset: selectedPlacement.top - scrollTop, atTop: scrollTop <= 0 && selectedPlacement.top <= 0.5 }
   }
   // 2. Resting at the top of the document stays at the top.
@@ -179,7 +190,7 @@ export function pickLayoutAnchor(
     if (bottom <= scrollTop) continue
     const visible = Math.min(bottom, scrollTop + viewportHeight) - Math.max(item.top, scrollTop)
     if (item.top < fallbackTop - 0.5) { fallbackTop = item.top; fallback = index }
-    if (visible < Math.min(minVisible, item.height)) continue
+    if (!hasRealShare(visible, item.height, minVisible)) continue
     if (item.top < bestTop - 0.5) { bestTop = item.top; best = index }
   }
   const index = best >= 0 ? best : fallback

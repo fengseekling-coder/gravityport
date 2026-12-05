@@ -133,6 +133,7 @@ function scenes(config) {
         t: Math.round(performance.now()),
         x: r.x, y: r.y, w: r.width, h: r.height,
         thumb: (() => { const under = document.querySelector(".image-viewer img.viewer-underlay"); return under && getComputedStyle(under).visibility !== "hidden" ? pathOfSrc(under.getAttribute("src")) : ""; })(),
+        card: (() => { const canvas = document.querySelector(".image-viewer canvas.viewer-card"); return Boolean(canvas) && getComputedStyle(canvas).visibility !== "hidden"; })(),
         held: (() => { const layer = document.querySelector(".image-viewer img.viewer-held"); return Boolean(layer) && getComputedStyle(layer).visibility === "visible"; })(),
         shown: style.visibility !== "hidden",
         bgAlpha: /^rgba\(.*,\s*0\)$/.test(style.backgroundColor) || style.backgroundColor === "transparent" ? 0 : 1,
@@ -152,7 +153,8 @@ function scenes(config) {
       (async () => { while (running) { take(); await new Promise((resolve) => requestAnimationFrame(resolve)); } })();
       return { samples, stop() { running = false; observer.disconnect(); } };
     }
-    const blank = (sample) => !sample.missing && !sample.ready && !sample.thumb && !sample.held;
+    // The copied card picture is a picture layer too: it holds the frame until the thumbnail has decoded and takes its place in one commit.
+    const blank = (sample) => !sample.missing && !sample.ready && !sample.thumb && !sample.held && !sample.card;
     const closeViewer = async () => {
       key({ key: "Escape" });
       await waitFor(() => !document.querySelector(".image-viewer"), "viewer closed");
@@ -199,7 +201,10 @@ function scenes(config) {
       check(summary.blank === 0, "cold first view had " + summary.blank + " blank frame(s)");
       check(summary.opaqueBg === 0, "cold first view painted an opaque plate behind the picture in " + summary.opaqueBg + " frame(s)");
       check(summary.thumbOnly > 0, "cold first view never showed the thumbnail on its own");
-      check(first1?.thumb === config.assets[first].thumb, "thumbnail underlay is " + first1?.thumb + ", want " + config.assets[first].thumb);
+      check(first1?.thumb === config.assets[first].thumb || first1?.card === true, "first frame shows neither the thumbnail (" + first1?.thumb + ") nor the copied card picture");
+      const settledThumb = sampler.samples.filter((sample) => !sample.missing && sample.thumb).map((sample) => sample.thumb);
+      check(settledThumb.length > 0 && settledThumb.every((path) => path === config.assets[first].thumb), "thumbnail underlay is " + JSON.stringify([...new Set(settledThumb)]) + ", want " + config.assets[first].thumb);
+      check(!sampler.samples.some((sample) => !sample.missing && sample.card && sample.thumb), "the copied card picture and the thumbnail were visible together");
       check(loadedUrl(config.assets[first].thumb), "thumbnail was not already loaded");
       check(summary.boxes === 1, "picture box moved: " + summary.boxes + " distinct boxes");
     }

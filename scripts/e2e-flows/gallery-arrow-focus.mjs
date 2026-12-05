@@ -624,6 +624,19 @@ export async function run(ctx) {
             record(label, ok, steps);
           }
         }
+        // A programmatic or assistive-technology click (no pointer, detail 0)
+        // is a real activation: in a multi-selection it selects just that card.
+        {
+          const farId = await multiSelect();
+          const label = `${tag} multi-select: programmatic click() selects only that card`;
+          await cdp.evaluate(`document.querySelector('.asset-card:not(.asset-card-virtual-placeholder)[data-asset-id="${farId}"]').click()`);
+          await cdp.evaluate(`window.__af.frames(8)`);
+          const ring = await cdp.evaluate(`window.__af.ringIds()`);
+          const count = await selectionCount();
+          const ok = count === 1 && ring.length === 1 && ring[0] === farId;
+          if (!ok) fail(`${label}: ${JSON.stringify({ count, ring: ring.map((id) => id.slice(0, 8)), farId: farId.slice(0, 8) })}`);
+          record(label, ok, { count });
+        }
       }
     }
 

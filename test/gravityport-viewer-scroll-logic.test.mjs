@@ -62,7 +62,27 @@ describe("pickLayoutAnchor", () => {
     assert.equal(sliver.anchorId, "u0");
   });
 
-  it("prefers the selected card while any part of it is in the viewport", () => {
+  it("does not let a selected card showing only a sliver decide the anchor", () => {
+    // a3 (top 100..200) has 10px in view at the bottom edge: at the top of the document the view stays there.
+    const bottomSliver = scroll.pickLayoutAnchor(model, ids, 0, 110, "a3");
+    assert.equal(bottomSliver.atTop, true);
+    // With no card holding a real share, the topmost one still anchors, not the selected sliver.
+    const sliverBottom = scroll.pickLayoutAnchor(model, ids, 60, 50, "a3");
+    assert.equal(sliverBottom.anchorId, "a0");
+    // 10px of a4 left at the top edge: the topmost card with a real share wins.
+    const topSliver = scroll.pickLayoutAnchor(model, ids, 190, 200, "a4");
+    assert.equal(topSliver.anchorId, "a6");
+    assert.equal(topSliver.anchorOffset, 10);
+    // 48px (or all of a shorter card) is enough.
+    assert.equal(scroll.pickLayoutAnchor(model, ids, 52, 100, "a1").anchorId, "a1");
+    assert.equal(scroll.pickLayoutAnchor(model, ids, 53, 100, "a1").anchorId, "a3");
+    assert.equal(scroll.hasRealShare(30, 30), true);
+    assert.equal(scroll.hasRealShare(29, 30), false);
+    assert.equal(scroll.hasRealShare(48, 400), true);
+    assert.equal(scroll.hasRealShare(47, 400), false);
+  });
+
+  it("prefers the selected card while a real share of it is in the viewport", () => {
     const anchor = scroll.pickLayoutAnchor(model, ids, 60, 100, "a4");
     assert.deepEqual({ ...anchor }, { anchorId: "a4", anchorOffset: 40, atTop: false });
     const straddling = scroll.pickLayoutAnchor(model, ids, 130, 100, "a3");
