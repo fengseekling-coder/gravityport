@@ -128,6 +128,9 @@ export interface LibrarySyncController {
   /** The view changed: drop the baseline, the pin and any buffered push. */
   reset(): void
   getBaseline(): number | null
+  /** The view no longer holds this card; it stays in the list only because
+   * the viewer is on it. */
+  isPinned(id: string): boolean
   /** True when the loaded window is exactly the library at the baseline:
    * nothing pinned by the viewer and no sync running, waiting or queued.
    * A view left in this state can be shown again as-is on return while the
@@ -174,7 +177,7 @@ const snapshotIsStale = (view: LibrarySyncView, fresh: LibrarySyncView, mutation
 }
 
 
-function parseRevisionCounter(token: unknown): number | null {
+export function parseRevisionCounter(token: unknown): number | null {
   const value = Number.parseInt(String(token ?? "").split(":")[0] ?? "", 10)
   return Number.isFinite(value) && value >= 0 ? value : null
 }
@@ -612,6 +615,9 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
     },
     getBaseline() {
       return baseline
+    },
+    isPinned(id) {
+      return pinned.has(id)
     },
     quiescent() {
       return baseline != null && pinned.size === 0 && !running && settleTimer == null

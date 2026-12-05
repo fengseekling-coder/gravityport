@@ -28,6 +28,9 @@ const ONE_PIXEL_PNG = Buffer.from(
 const SEEDS = Math.max(20, Math.min(40, Number(process.env.SEED) || 25));
 const STEPS = Math.max(10, Math.min(40, Number(process.env.STEPS) || 25));
 
+// A source the smart groups list: its view holds only part of the project.
+const ORACLE_SOURCE = "web-chatgpt";
+
 let api;
 let syncFactory;
 let tempRoot;
@@ -81,7 +84,7 @@ function rng(seed) {
 function makeClient(syncFactory, id, view) {
   const client = {
     id,
-    view: { scope: "all", query: "", sort: "newest", groupName: "", stackId: "", ...view },
+    view: { scope: "all", query: "", sort: "newest", groupName: "", stackId: "", source: "", ...view },
     cards: [],
     loadedCardIds: [],
     nextCursor: null,
@@ -134,6 +137,7 @@ function makeClient(syncFactory, id, view) {
     query: client.view.query,
     sort: client.view.sort,
     mediaKind: "all",
+    ...(client.view.source ? { source: client.view.source } : {}),
     ...(client.view.groupName ? { group: client.view.groupName } : {}),
     ...(client.view.stackId ? { stackId: client.view.stackId } : {}),
   });
@@ -216,6 +220,7 @@ function clientAssetQuery(client) {
     scope: client.view.scope,
     sort: client.view.sort,
     mediaKind: "all",
+    ...(client.view.source ? { source: client.view.source } : {}),
     ...(client.view.groupName ? { group: client.view.groupName } : {}),
     ...(client.view.stackId ? { stackId: client.view.stackId } : {}),
   };
@@ -331,6 +336,9 @@ async function runOracle(seed) {
       assetCounter += 1;
       const created = await post("/api/assets/create", {
         assetId: `o-${seed}-${assetCounter}`, imagePath, prompt: "oracle", theme: `Asset ${assetCounter}`,
+        // Every third asset comes from another source, so the source view is
+        // a strict subset of the project.
+        ...(assetCounter % 3 === 0 ? { sourceType: ORACLE_SOURCE } : {}),
       });
       return created.asset.id;
     };
@@ -352,6 +360,7 @@ async function runOracle(seed) {
       makeClient(syncFactory, "stackA", { stackId: stackA, sort: "newest" }),
       makeClient(syncFactory, "search", { query: "asset" }),
       makeClient(syncFactory, "name-sort", { sort: "name" }),
+      makeClient(syncFactory, "source", { source: ORACLE_SOURCE }),
     ];
     for (const client of clients) await client.loadPages(1 + Math.floor(random() * 3));
     // Track every client's in-flight HTTP sync calls and yield across

@@ -346,6 +346,36 @@ describe("viewerSuccessorAfterRemoval", () => {
     assert.deepEqual(reconcile.viewerSuccessorAfterRemoval(["a", "b"], "x", gone("x", "a")), { id: "b", needsMore: false });
   });
 
+  it("removedCardCount drops one per loaded card, skips a card only the viewer was holding, and reaches past the loaded pages inside a stack", () => {
+    const none = () => false;
+    // Two loaded cards go; an id that is no card of this view (a stack member
+    // behind its cover) changes nothing.
+    assert.equal(reconcile.removedCardCount({ loadedIds: ["a", "b", "c"], gone: gone("a", "b", "m1"), heldOutside: none, oneCardPerId: false }), 2);
+    // The viewed card had already left the view (unfavourited in 收藏): the
+    // server's count dropped it then, so its removal takes nothing more.
+    assert.equal(reconcile.removedCardCount({ loadedIds: ["a", "b"], gone: gone("a"), heldOutside: id => id === "a", oneCardPerId: false }), 0);
+    // Inside a stack a cross-page selection removes members that are not
+    // loaded: each is a card of this view (150 members, 100 loaded, 148 gone).
+    const loadedIds = Array.from({ length: 100 }, (_, index) => `s${index}`);
+    const removed = gone(...Array.from({ length: 148 }, (_, index) => `s${index + 2}`));
+    assert.equal(reconcile.removedCardCount({ loadedIds, gone: removed, heldOutside: none, oneCardPerId: true }), 148);
+    assert.equal(reconcile.removedCardCount({ loadedIds, gone: removed, heldOutside: none, oneCardPerId: false }), 98);
+  });
+
+  it("pageTotalIsCurrent takes a later page's count only when it is no older than the list and no own write moved meanwhile", () => {
+    const base = { pageRevision: 12, baseline: 12, epochAtRequest: 4, epochNow: 4 };
+    assert.equal(reconcile.pageTotalIsCurrent(base), true);
+    // The page saw a newer library than the list has merged: its count leads.
+    assert.equal(reconcile.pageTotalIsCurrent({ ...base, pageRevision: 15 }), true);
+    // The live sync already merged past the page: the page's count is stale.
+    assert.equal(reconcile.pageTotalIsCurrent({ ...base, pageRevision: 9 }), false);
+    // This client deleted something while the page was on its way.
+    assert.equal(reconcile.pageTotalIsCurrent({ ...base, epochNow: 6 }), false);
+    // No revision to compare by.
+    assert.equal(reconcile.pageTotalIsCurrent({ ...base, pageRevision: null }), false);
+    assert.equal(reconcile.pageTotalIsCurrent({ ...base, baseline: null }), false);
+  });
+
   it("viewCardTotal counts the whole view while pages are pending and the loaded window once they are not", () => {
     // 100 of 370 loaded: the position reads "4 / 370", not "4 / 100".
     assert.equal(reconcile.viewCardTotal(100, true, 370), 370);

@@ -490,6 +490,45 @@ export function viewCardTotal(loaded: number, hasMore: boolean, serverTotal: num
   return Math.max(loaded, Math.floor(serverTotal))
 }
 
+/** How many cards a confirmed removal takes out of the view's count. A loaded
+ * card counts once, unless the view had already let it go and only the viewer
+ * was keeping it on screen (`heldOutside`): the server's count dropped it when
+ * it left. `oneCardPerId` is a view where every asset is its own card (inside
+ * a stack): there the removed ids beyond the loaded pages are cards of this
+ * view too, as a selection made across pages reaches them. */
+export function removedCardCount(input: {
+  loadedIds: readonly string[]
+  gone: ReadonlySet<string>
+  heldOutside: (id: string) => boolean
+  oneCardPerId: boolean
+}): number {
+  let count = 0
+  let loadedGone = 0
+  for (const id of input.loadedIds) {
+    if (!input.gone.has(id)) continue
+    loadedGone += 1
+    if (!input.heldOutside(id)) count += 1
+  }
+  if (input.oneCardPerId) count += input.gone.size - loadedGone
+  return count
+}
+
+/** May the total a later page carries replace the view's? Only when that page
+ * is no older than what the list has already merged (its revision is not
+ * behind the sync baseline), and none of this client's own writes moved while
+ * it was on its way: their effect is in the local count already and may be
+ * missing from the page. */
+export function pageTotalIsCurrent(input: {
+  pageRevision: number | null
+  baseline: number | null
+  epochAtRequest: number
+  epochNow: number
+}): boolean {
+  if (input.pageRevision == null || input.baseline == null) return false
+  if (input.epochAtRequest !== input.epochNow) return false
+  return input.pageRevision >= input.baseline
+}
+
 /** The loaded list with a freshly fetched page appended. A row already in the
  * list is not added twice, and a row this client has removed since the page
  * was requested (`removed`) is not added back: a slow page that was read before

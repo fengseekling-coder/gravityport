@@ -387,13 +387,34 @@ function appendScenes(config) {
       g.scrollTop = g.scrollHeight;
       await frames(6);
       const at = Math.round(g.scrollTop);
+      // The place must have been read while the page was still on its way.
+      const readBeforePage = loaded() === from;
+      // Every frame until the page has settled: a jump that is put right again
+      // a few frames later still shows up as the lowest place seen.
+      let lowest = at;
+      let watching = true;
+      const watch = () => {
+        if (!watching) return;
+        lowest = Math.min(lowest, Math.round(grid()?.scrollTop ?? 0));
+        requestAnimationFrame(watch);
+      };
+      requestAnimationFrame(watch);
       await waitFor(() => loaded() > from, scene + ": the page after " + from + " cards", 15000);
       window.__pageDelay = 0;
       await frames(8);
+      watching = false;
       const after = Math.round(grid().scrollTop);
-      steps.push({ from, to: loaded(), at, after });
-      if (at < g.clientHeight) problems.push("[" + scene + "] with " + from + " cards the view was not scrolled down (" + at + "), the step proves nothing");
+      const box = grid().getBoundingClientRect();
+      const cardsInView = Array.from(document.querySelectorAll(".asset-card")).filter((card) => {
+        const rect = card.getBoundingClientRect();
+        return rect.bottom > box.top && rect.top < box.bottom;
+      }).length;
+      steps.push({ from, to: loaded(), at, after, lowest, cardsInView });
+      if (!readBeforePage) problems.push("[" + scene + "] the page after " + from + " cards arrived before the place was read, the step proves nothing");
+      else if (at < g.clientHeight) problems.push("[" + scene + "] with " + from + " cards the view was not scrolled down (" + at + "), the step proves nothing");
       else if (Math.abs(after - at) > 2) problems.push("[" + scene + "] the page after " + from + " cards moved the view from " + at + " to " + after);
+      else if (lowest < at - 2) problems.push("[" + scene + "] the page after " + from + " cards moved the view from " + at + " to " + lowest + " for a moment");
+      else if (cardsInView < 1) problems.push("[" + scene + "] after the page following " + from + " cards the view shows no card");
     }
     if (loaded() < config.total) problems.push("[" + scene + "] only " + loaded() + " of " + config.total + " cards loaded");
     if (!steps.some((step) => step.from <= 320 && step.to > 320)) problems.push("[" + scene + "] no page crossed the windowing threshold");

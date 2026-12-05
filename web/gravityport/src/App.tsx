@@ -51,8 +51,8 @@ import {
 } from "./gallery-scroll-memory"
 import { deriveEmptyState } from "./empty-state"
 import { describeGroupStats } from "./group-stats"
-import { createLibrarySync, type LibrarySyncCommit, type LibrarySyncController, type LibrarySyncHooks, type LibrarySyncView } from "./library-sync"
-import { focusAfterRemoval, followedGroupRename, mergeNextPage, stackViewDead, viewCardTotal, viewerSuccessorAfterRemoval } from "./gallery-reconcile"
+import { createLibrarySync, parseRevisionCounter, type LibrarySyncCommit, type LibrarySyncController, type LibrarySyncHooks, type LibrarySyncView } from "./library-sync"
+import { focusAfterRemoval, followedGroupRename, mergeNextPage, pageTotalIsCurrent, removedCardCount, stackViewDead, viewCardTotal, viewerSuccessorAfterRemoval } from "./gallery-reconcile"
 import {
   checkVersionConsistency,
   createReadyGate,
@@ -1522,6 +1522,11 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   // What "3 / N" and "N 个素材" count: the whole view, not just the pages
   // loaded so far.
   const viewTotal = viewCardTotal(visible.length, Boolean(nextCursor), pageTotal)
+  // The stack's own count for its title. Until the members arrive (or when
+  // reading them failed) the grid still holds the view the stack was opened
+  // from: its card for this stack carries the count, and with no such card the
+  // title shows the name alone rather than a number from another view.
+  const stackTitleCount = !cardsStale ? viewTotal : (visible.find(a => a.stack?.id === stackId)?.stack?.count ?? null)
   // Previews of the assets the arrow keys reach next, decoded ahead by the viewer.
   const shownModelRef = useRef<MasonryModel | null>(null)
   // The gallery card's own picture (same src, candidates and size hint), so the
@@ -1764,6 +1769,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     const requestViewKey = viewKeyRef.current
     const requestGeneration = loadGenerationRef.current
     const baselineAtStart = librarySyncRef.current?.getBaseline() ?? null
+    const epochAtRequest = readMutationState().epoch
     const controller = new AbortController()
     paginationAbortRef.current = controller
     loadingMoreRef.current = true
@@ -1781,6 +1787,14 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       nextCursorRef.current = page.nextCursor
       setAssets(merged)
       setNextCursor(page.nextCursor)
+      // The page counted the view as well: take its count when it is at least
+      // as fresh as the list, so "101 / N" does not wait for the live sync.
+      if (page.total != null && pageTotalIsCurrent({
+        pageRevision: parseRevisionCounter(page.revision),
+        baseline: librarySyncRef.current?.getBaseline() ?? null,
+        epochAtRequest,
+        epochNow: readMutationState().epoch,
+      })) setPageTotal(page.total)
       // The window now covers the library up to this page's revision too.
       librarySyncRef.current?.notePageRevision(page.revision, baselineAtStart)
       return { status: "merged", merged }
@@ -4485,7 +4499,12 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     if (successor === null || !scopeIntact(scope)) return { applied: false, closed: false }
     // The view's count drops together with its rows, so "3 / N" never shows the
     // old N next to the new picture; the live sync's own count follows.
-    const droppedCards = assetsRef.current.reduce((count, a) => count + (gone.has(a.id) ? 1 : 0), 0)
+    const droppedCards = removedCardCount({
+      loadedIds: assetsRef.current.map(a => a.id),
+      gone,
+      heldOutside: id => librarySyncRef.current?.isPinned(id) ?? false,
+      oneCardPerId: Boolean(stackId),
+    })
     setAssets(old => old.filter(a => !gone.has(a.id)))
     if (droppedCards) setPageTotal(total => total == null ? total : Math.max(0, total - droppedCards))
     let closed = false
@@ -6057,7 +6076,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
           {preview && <div className="viewer-title" data-loaded-assets={viewerList.length}><strong>{asset?.name}</strong><span>{Math.max(1, viewerList.findIndex(a => a.id === asset?.id) + 1)} / {viewTotal}</span></div>}
           {pinterestActive && !preview && pinterestChrome.viewing && pinterestChrome.pin && <div className="viewer-title"><strong>{pinterestChrome.pin.title || pinterestChrome.boardName}</strong><span>{pinterestChrome.viewerIndex} / {pinterestChrome.viewerTotal}</span></div>}
           {pinterestActive && !preview && !pinterestChrome.viewing && pinterestChrome.boardName !== null && <div className="viewer-title"><strong>{pinterestChrome.boardName}</strong><span>{pinterestChrome.pinCount === 1 ? pinterestText("1 个 Pin", language) : pinterestFormat("{count} 个 Pin", { count: pinterestChrome.pinCount }, language)}</span></div>}
-          {!preview && stackId && <div className="viewer-title"><strong>{stackName}</strong><span>{viewTotal === 1 ? tr("1 个素材") : fillNamed("{count} 个素材", { count: viewTotal })}</span></div>}
+          {!preview && stackId && <div className="viewer-title"><strong>{stackName}</strong>{stackTitleCount != null && <span>{stackTitleCount === 1 ? tr("1 个素材") : fillNamed("{count} 个素材", { count: stackTitleCount })}</span>}</div>}
           {/* 任务 459：学习库页顶栏——名字点一下就地改名，右边一行「{n} 张 · 来自 {m} 个分组」（m 为 0 只写张数）。 */}
           {!preview && learningLibraryId && (() => {
             const navLibrary = (navigation?.learningLibraries || []).find(entry => entry.id === learningLibraryId)

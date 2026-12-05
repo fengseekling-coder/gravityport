@@ -969,9 +969,11 @@ export async function fetchGalleryRows(
     scope: query.scope,
     query: query.query,
     sort: query.sort,
-    facets: { group: query.group || "" },
+    // The source rides inside `facets`, where the server reads it; sent beside
+    // it, a source view reconciled against the whole project (foreign rows and
+    // the project's total).
+    facets: { group: query.group || "", ...(query.source ? { source: query.source } : {}) },
     ...(query.mediaKind !== "all" ? { mediaKind: query.mediaKind } : {}),
-    ...(query.source ? { source: query.source } : {}),
     ...(query.learningLibrary ? {
       learningLibrary: query.learningLibrary,
       ...(query.learningEntry ? { learningEntry: query.learningEntry } : {}),
