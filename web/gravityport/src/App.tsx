@@ -63,7 +63,7 @@ import {
   type UpdateUiState,
 } from "./app-lifecycle"
 import {
-  fetchAssetPage, fetchAsset, fetchNavigation, fetchLibraryLocation, fetchHealth,
+  fetchAssetPage, fetchAssetSelectionPage, fetchAsset, fetchNavigation, fetchLibraryLocation, fetchHealth,
   fetchProjects, fetchAssetVersions, fetchAssetGenerationHistory, setAssetsFavorite, setAssetsCurated,
   toggleAssetFavorite, updateAssetMetadata, uploadVideoPoster, moveAssetsToTrash, setAssetsGroup,
   createGroup, renameGroup, recolorGroup, reorderGroups, fetchGroupStats, deleteGroupKeepingAssets, mergeGroups, fetchRawGroupAssets,
@@ -199,6 +199,7 @@ type ViewReturnSnapshot = {
 const VIEW_RETURN_CACHE_LIMIT = 3
 const WARM_DECODE_BUDGET_MS = 150
 const WARM_DECODE_MAX_IMAGES = 48
+const IMPORT_REVIEW_EARLY_RETRIES_MS = [100, 200, 400, 800]
 
 function onScreenThumbSources(grid: HTMLElement | null): string[] {
   if (!grid) return []
@@ -485,6 +486,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   const [deleteSubjectNow, setDeleteSubjectNow] = useState<DeleteSubject | null>(null)
   const [query, setQuery] = useState("")
   const [debouncedQuery, setDebouncedQuery] = useState("")
+  const [searchComposing, setSearchComposing] = useState(false)
   const [columns, setColumns] = useState(() => resolveInitialColumns(readStoredColumns(columnsStorage()), window.innerWidth))
   const [toast, setToast] = useState<ToastState>(null)
   const [expandedSections, setExpandedSections] = useState([true, true, true])
@@ -721,12 +723,12 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     // discards it instead of letting it drain into the new selection.
     setPromptEdit(null)
   }, [selected])
-  // Search input is debounced so each keystroke does not hit the store; the
-  // request sequence guard below still owns stale-response protection.
+  // Keep ordinary keystrokes debounced, and wait for the IME to commit.
   useEffect(() => {
+    if (searchComposing || query === debouncedQuery) return
     const timer = setTimeout(() => setDebouncedQuery(query), 180)
     return () => clearTimeout(timer)
-  }, [query])
+  }, [query, debouncedQuery, searchComposing])
   const scope: Scope = active === "收藏" ? "favorite" : active === "待整理" ? "unorganized" : active === "回收站" ? "trash" : "all"
   // The Pinterest row browses the user's live boards (PinterestView), not
   // local assets; the gallery underneath stays mounted but out of reach.
@@ -1775,7 +1777,9 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     loadingMoreRef.current = true
     setLoadingMore(true)
     try {
-      const page = await fetchAssetPage(buildQuery(requestCursor), { cursor: requestCursor, signal: controller.signal })
+      const page = await fetchAssetPage(buildQuery(requestCursor), {
+        cursor: requestCursor, includeTotal: false, signal: controller.signal,
+      })
       if (controller.signal.aborted || viewKeyRef.current !== requestViewKey
         || loadGenerationRef.current !== requestGeneration) return { status: "stale" }
       // Compute outside setState: the updater runs at render time, long after
@@ -2830,9 +2834,8 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   // each card's file path for a drag out of the window. Bound to the view it
   // was fetched in; a loaded card always wins over this snapshot.
   const selectAllPagesRef = useRef<{ viewKey: string; stackOf: Map<string, string>; pathOf: Map<string, string> } | null>(null)
-  // Cross-page select-all: when the view still has unloaded pages, the whole
-  // filtered result is fetched (250 per page, like the previous gallery) and
-  // selected in one commit. Any selection change, view change or Escape
+  // Cross-page select-all reads only the fields needed to act on the selection.
+  // Keep the 50,000-item cap and commit once. Any selection change, view change or Escape
   // cancels it mid-flight; when everything is already loaded it reduces to
   // the synchronous path above. A ⌘A landing while a load is in flight is
   // queued for the settled view instead of being silently swallowed — bound
@@ -2863,15 +2866,17 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       const stackOf = new Map<string, string>()
       const pathOf = new Map<string, string>()
       let cursor: string | undefined
-      // The page cap bounds the fetch. When the loop exits with pages still
-      // outstanding, the commit below must announce a truncated selection —
-      // never a completed select-all of a result it did not see.
+      let total: number | null = null
+      const selectionLimit = 50_000
       let morePages = false
       let guard = 0
-      while (guard < 200) {
+      // Older runtimes may return ordinary 250-card pages. Retain the
+      // existing request guard while using larger pages when supported.
+      while (guard < 200 && collected.length < selectionLimit) {
         guard += 1
-        const page = await fetchAssetPage(buildQuery(cursor), {
-          cursor, limit: 250, includeTotal: !cursor, signal: controller.signal,
+        const page = await fetchAssetSelectionPage(buildQuery(cursor), {
+          cursor, limit: selectionLimit - collected.length,
+          includeTotal: !cursor, signal: controller.signal,
         })
         if (controller.signal.aborted || viewKeyRef.current !== requestViewKey
           || selectionRevisionRef.current !== startRevision) return
@@ -2882,8 +2887,9 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
           if (item.stack?.id && !stackId) stackOf.set(item.id, item.stack.id)
           if (item.image_path) pathOf.set(item.id, item.image_path)
         }
-        setToast({ text: page.total
-          ? fillNamed("正在全选 {count} / {total}…", { count: collected.length, total: page.total })
+        total = page.total ?? total
+        setToast({ text: total
+          ? fillNamed("正在全选 {count} / {total}…", { count: collected.length, total })
           : fillNamed("正在全选 {count}…", { count: collected.length }) })
         morePages = Boolean(page.nextCursor)
         if (!morePages) break
@@ -4125,8 +4131,9 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     }
   }
 
-  // Task 291: poll the similar-check endpoint every 2s until every asset of
-  // this import has a perceptual hash (or is proven never to get one), move
+  // Task 291: check soon after import so a completed thumbnail can open
+  // review promptly. Back off for large or slow imports. Once every asset
+  // has a perceptual hash (or is proven never to get one), move
   // pixel-identical copies to Trash, then queue the review list. The list
   // itself only renders once settings/viewer/confirmation dialogs are closed,
   // and two imports queue up instead of overlapping.
@@ -4140,10 +4147,10 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   ) => {
     try {
       let state: ImportSimilarState | null = null
-      for (let attempt = 0; attempt < 150; attempt += 1) {
+      for (let attempt = 0; attempt < 149 + IMPORT_REVIEW_EARLY_RETRIES_MS.length; attempt += 1) {
         state = await fetchImportSimilarCheck(reviewProject, assetIds)
         if (!state.pending.length) break
-        await new Promise((resolve) => setTimeout(resolve, 2000))
+        await new Promise((resolve) => setTimeout(resolve, IMPORT_REVIEW_EARLY_RETRIES_MS[attempt] ?? 2000))
       }
       // Give up silently when the check never settles; the toast already told
       // the user the import landed.
@@ -6183,7 +6190,29 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
                     aria-label={tr("搜索素材")}
                     placeholder={tr("搜索素材")}
                     value={query}
-                    onChange={(e) => setQuery(e.target.value)}
+                    onChange={event => {
+                      const value = event.currentTarget.value
+                      setQuery(value)
+                      const inputEvent = event.nativeEvent as InputEvent
+                      if (searchComposing || inputEvent.isComposing) return
+                      // A paste, whole-word insertion, or clear is already a
+                      // complete edit. It does not need another quiet period.
+                      if (!value || inputEvent.inputType === "insertFromPaste" || Array.from(inputEvent.data || "").length > 1) {
+                        setDebouncedQuery(value)
+                      }
+                    }}
+                    onCompositionStart={() => setSearchComposing(true)}
+                    onCompositionEnd={event => {
+                      setSearchComposing(false)
+                      setQuery(event.currentTarget.value)
+                      setDebouncedQuery(event.currentTarget.value)
+                    }}
+                    onKeyDown={event => {
+                      if (event.key === "Enter" && !searchComposing && !event.nativeEvent.isComposing) {
+                        event.preventDefault()
+                        setDebouncedQuery(event.currentTarget.value)
+                      }
+                    }}
                   />
                   <Icon name="search" size={12} />
                 </label>

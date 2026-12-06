@@ -850,12 +850,15 @@ function buildAssetParams(q: AssetQuery, options: { limit: number; cursor?: stri
   return params
 }
 
-export async function fetchAssetPage(q: AssetQuery, options: { limit?: number; cursor?: string; includeTotal?: boolean; signal?: AbortSignal } = {}): Promise<AssetPage> {
-  const params = buildAssetParams(q, { limit: options.limit ?? 100, cursor: options.cursor, includeTotal: options.includeTotal })
-  const path = q.stackId
+function assetPagePath(q: AssetQuery, params: URLSearchParams) {
+  return q.stackId
     ? `/api/asset-stacks/${e(q.stackId)}/assets?${params}`
     : `/api/assets?${params}&view=gallery`
-  const data = await requestJson<JsonValue>(path, { signal: options.signal })
+}
+
+export async function fetchAssetPage(q: AssetQuery, options: { limit?: number; cursor?: string; includeTotal?: boolean; signal?: AbortSignal } = {}): Promise<AssetPage> {
+  const params = buildAssetParams(q, { limit: options.limit ?? 100, cursor: options.cursor, includeTotal: options.includeTotal })
+  const data = await requestJson<JsonValue>(assetPagePath(q, params), { signal: options.signal })
   const page = (data.page && typeof data.page === "object" ? data.page : {}) as JsonValue
   const stackRaw = data.stack && typeof data.stack === "object" ? (data.stack as JsonValue) : null
   return {
@@ -871,6 +874,23 @@ export async function fetchAssetPage(q: AssetQuery, options: { limit?: number; c
         cover_asset_id: stackRaw.cover_asset_id ? String(stackRaw.cover_asset_id) : null,
       }
       : null,
+  }
+}
+
+export async function fetchAssetSelectionPage(
+  q: AssetQuery,
+  options: { limit: number; cursor?: string; includeTotal: boolean; signal: AbortSignal },
+) {
+  const params = buildAssetParams(q, options)
+  params.set("fields", "selection")
+  const data = await requestJson<{
+    assets?: Array<{ id: string; image_path?: string; stack?: { id: string } }>
+    page?: { nextCursor?: string | null; total?: number | null }
+  }>(assetPagePath(q, params), { signal: options.signal })
+  return {
+    assets: Array.isArray(data.assets) ? data.assets : [],
+    nextCursor: data.page?.nextCursor ?? null,
+    total: data.page?.total ?? null,
   }
 }
 

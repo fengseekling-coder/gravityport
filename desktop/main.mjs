@@ -1178,12 +1178,20 @@ async function createMainWindow() {
 
   buildMenu();
   registerIPC();
+  // Load the startup shell and open the library concurrently. Hold any
+  // service failure until after the shell has had its normal chance to show.
+  const serviceStart = ensureDesktopService().then(
+    (activeService) => ({ activeService }),
+    (error) => ({ error }),
+  );
   await windowRef.loadFile(startupShellPath);
   if (windowRef.isDestroyed()) return;
   showDesktopWindow(windowRef);
   settleUpdateAttemptOnce();
 
-  const activeService = await ensureDesktopService();
+  const started = await serviceStart;
+  if ("error" in started) throw started.error;
+  const { activeService } = started;
   // Task 443: the relocated library just opened, so the old library left
   // behind by the move may now be trashed. ensureDesktopService() throwing
   // (the new library does not open) never reaches this line.
