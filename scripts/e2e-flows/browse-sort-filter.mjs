@@ -67,7 +67,7 @@ ${PAGE_WAIT_SOURCE}
     const searchField = document.querySelector('.search input');
     searchField.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
     setSearch('unfinished-composition', { isComposing: true, data: 'unfinished-composition' });
-    await new Promise((resolve) => setTimeout(resolve, 300));
+    await new Promise((resolve) => setTimeout(resolve, 300)); /* e2e-sleep: Cross the 180ms search debounce while composition is still active. */
     if (cardLabels().length !== 3) throw new Error('Search replaced results during composition');
     setSearch('browse flow alpha', { isComposing: true, data: 'alpha' });
     searchField.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: 'alpha' }));
