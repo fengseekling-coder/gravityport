@@ -138,6 +138,43 @@ test("short ASCII search terms keep page count consistent with results", async (
     "the reported total must agree with the page instead of falling back to an FTS MATCH that cannot index 2-character terms");
 });
 
+test("sparse short Unicode lookups preserve project, filters and cursor ordering", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "mosa-search-sparse-unicode-"));
+  deferTestPathRemoval(root, { recursive: true, force: true });
+  const generated = join(root, "generated-images");
+  await mkdir(generated, { recursive: true });
+  const imagePath = join(generated, "fixture.png");
+  await writeFile(imagePath, ONE_PIXEL_PNG);
+  const store = createSqliteAssetStore({ projectRoot: root, managerDir: root, libraryDir: join(root, "library") });
+  t.after(() => store.close());
+
+  for (const [assetId, projectId, prompt, favorite] of [
+    ["older", "default", "琥珀 长廊", true],
+    ["newer", "default", "琥珀 长廊", true],
+    ["partial", "default", "琥珀 河岸", true],
+    ["not-favorite", "default", "琥珀 长廊", false],
+    ["newer", "another-project", "琥珀 长廊", true],
+  ]) {
+    await store.createAsset({ assetId, projectId, imagePath, prompt, favorite, created_at: "2026-10-01T12:00:00.000Z" });
+  }
+
+  const options = { projectId: "default", query: "琥珀 长廊", favorite: true, limit: 1 };
+  const first = await store.listAssetPage(options);
+  assert.deepEqual(first.assets.map((asset) => asset.id), ["older"]);
+  assert.equal(first.page.total, 2);
+  assert.ok(first.page.nextCursor);
+  const second = await store.listAssetPage({ ...options, cursor: first.page.nextCursor });
+  assert.deepEqual(second.assets.map((asset) => asset.id), ["newer"]);
+  assert.equal(second.page.total, 2);
+  assert.equal(second.page.nextCursor, null);
+  const empty = await store.listAssetPage({ ...options, query: "青苔" });
+  assert.deepEqual(empty.assets, []);
+  assert.equal(empty.page.total, 0);
+  const countOmitted = await store.listAssetPage({ ...options, includeTotal: false });
+  assert.deepEqual(countOmitted.assets, first.assets);
+  assert.equal(countOmitted.page.total, null);
+});
+
 test("short Unicode search index follows prompt edits and group renames", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "mosa-search-short-unicode-"));
   deferTestPathRemoval(root, { recursive: true, force: true });

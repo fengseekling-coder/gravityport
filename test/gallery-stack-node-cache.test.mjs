@@ -59,7 +59,7 @@ async function createStorePair(t) {
   t.after(() => { try { a.close(); } catch { /* closed */ } try { b.close(); } catch { /* closed */ } });
   await a.ensureProject("default");
   const imagePath = join(generated, "pixel.png");
-  const makeAsset = async (id, theme) => (await a.createAsset({ assetId: id, imagePath, theme }));
+  const makeAsset = async (id, theme, createdAt) => a.createAsset({ assetId: id, imagePath, theme, created_at: createdAt });
   return { a, b, makeAsset, root };
 }
 
@@ -150,6 +150,33 @@ test("a second page request with no intervening write is served from the cache u
   } finally {
     delete process.env.MOSA_GALLERY_STACK_NODES_CACHE;
     try { store.close(); } catch { /* closed */ }
+  }
+});
+
+test("stack pagination keeps standalone assets at tied sort boundaries", async (t) => {
+  const { a: store, makeAsset } = await createStorePair(t);
+  const ids = [];
+  for (let index = 0; index < 14; index += 1) {
+    const id = `tied-${String(index).padStart(2, "0")}`;
+    ids.push((await makeAsset(id, "Shared name", "2026-10-01T12:00:00.000Z")).id);
+  }
+  for (const [cover, member] of [[0, 3], [2, 4], [6, 8], [9, 10], [11, 12]]) {
+    await store.createAssetStack("default", [ids[cover], ids[member]], { coverAssetId: ids[cover] });
+  }
+  for (const sort of SORTS) {
+    const options = { projectId: "default", collapseStacks: true, sort };
+    const full = await store.listAssetPage({ ...options, limit: 0 });
+    assert.equal(full.assets.length, 9);
+    const assets = [];
+    let cursor;
+    do {
+      const page = await store.listAssetPage({ ...options, limit: PAGE_SIZE, cursor });
+      assert.equal(page.page.total, full.page.total);
+      assets.push(...page.assets);
+      cursor = page.page.nextCursor;
+      assert.ok(assets.length <= full.assets.length);
+    } while (cursor);
+    assert.deepEqual(assets, full.assets, sort);
   }
 });
 
