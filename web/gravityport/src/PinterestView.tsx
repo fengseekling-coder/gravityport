@@ -720,12 +720,11 @@ export const PinterestView = forwardRef<PinterestViewHandle, PinterestViewProps>
 
   const connection = usePinterestConnection({ onConnected: (next) => setStatus(next) });
 
+  // Only this button fetches a failed page again; the pager ignores the
+  // sentinel and viewer navigation until then.
   const retryList = () => {
     const pager = board ? pinsPagerRef.current : boardsPagerRef.current;
-    const hasContent = board ? pinsState.items.length > 0 : visibleBoards.length > 0;
-    if (!pager) return;
-    if (hasContent) void pager.loadMore();
-    else void pager.loadFirst();
+    if (pager) void pager.retry();
   };
 
   let body: ReactNode;

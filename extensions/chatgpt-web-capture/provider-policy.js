@@ -65,9 +65,32 @@
     return VIDEO_PROVIDERS.has(String(provider || "").trim().toLowerCase());
   }
 
+  // Flow's image editor (2026-12: /project/<id>/edit/<id> on flow.google.com,
+  // the same tail under the /flow route on labs.google) paints the picture on
+  // a canvas, so a right-click there is not on an image and Chrome offers no
+  // image menu. The page-level menu item that saves the shown picture is
+  // limited to these pages.
+  const FLOW_EDITOR_PATH = /\/project\/[^/]+\/edit\/[^/]+\/?$/;
+  const FLOW_EDITOR_DOCUMENT_PATTERNS = Object.freeze([
+    "https://flow.google.com/project/*/edit/*",
+    "https://labs.google/flow/project/*/edit/*",
+    "https://labs.google/fx/*/flow/project/*/edit/*",
+  ]);
+
+  function isFlowEditorPageUrl(value) {
+    if (providerForPageUrl(value) !== "flow") return false;
+    try {
+      return FLOW_EDITOR_PATH.test(new URL(String(value)).pathname);
+    } catch {
+      return false;
+    }
+  }
+
   root.MosaProviderPolicy = Object.freeze({
+    FLOW_EDITOR_DOCUMENT_PATTERNS,
     FLOW_PATH,
     PINTEREST_DOCUMENT_PATTERNS,
+    isFlowEditorPageUrl,
     isFlowMediaRedirectUrl,
     providerForPageUrl,
     supportsVideo,

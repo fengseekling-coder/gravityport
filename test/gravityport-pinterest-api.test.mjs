@@ -663,7 +663,7 @@ describe("createPinterestPager — stale response protection", () => {
 });
 
 describe("createPinterestPager — error handling", () => {
-  it("sets error and resets loading, can retry", async () => {
+  it("sets error and resets loading; only retry() fetches again", async () => {
     let attemptCount = 0;
     const fakeFetch = async () => {
       attemptCount++;
@@ -679,9 +679,126 @@ describe("createPinterestPager — error handling", () => {
     assert.equal(state.loading, false);
 
     await pager.loadMore();
+    assert.equal(attemptCount, 1, "loadMore does not fetch a failed page again");
+    assert.equal(pager.state().error?.message, "network error");
+
+    await pager.retry();
     state = pager.state();
+    assert.equal(attemptCount, 2);
     assert.equal(state.error, null);
     assert.equal(state.items.length, 1);
+  });
+
+  // 2026-12-09: Pinterest refused the board list (403). Every state change
+  // re-observed the scroll sentinel, which fired at once and called
+  // loadMore(), so the refused request repeated without end and the message
+  // flickered between loading and error.
+  it("a sentinel that loads more on every state change does not repeat a refused request", async () => {
+    let calls = 0;
+    const pager = pinterestApi.createPinterestPager(async () => {
+      calls++;
+      // A cap so a pager that does loop ends the list and fails the count
+      // below instead of spinning until the process runs out of memory.
+      if (calls > 50) return { items: [], bookmark: "" };
+      throw Object.assign(new Error("Pinterest access denied"), { code: "PINTEREST_ACCESS_DENIED" });
+    });
+    const settled = [];
+    pager.subscribe((state) => {
+      if (!state.loading) settled.push(state.error?.code ?? null);
+      void pager.loadMore();
+    });
+    await pager.loadFirst();
+    for (let turn = 0; turn < 20; turn++) await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(calls, 1);
+    assert.deepEqual(settled, ["PINTEREST_ACCESS_DENIED"]);
+    assert.equal(pager.state().loading, false);
+  });
+
+  it("retry() after a later page fails continues from that page and keeps the loaded items", async () => {
+    const bookmarks = [];
+    let failSecond = true;
+    const pager = pinterestApi.createPinterestPager(async (bookmark) => {
+      bookmarks.push(bookmark);
+      if (bookmark === "") return { items: [{ id: "p1" }], bookmark: "b2" };
+      if (failSecond) {
+        failSecond = false;
+        throw new Error("network error");
+      }
+      return { items: [{ id: "p2" }], bookmark: "" };
+    });
+    await pager.loadFirst();
+    await pager.loadMore();
+    assert.equal(pager.state().error?.message, "network error");
+    await pager.loadMore();
+    await pager.retry();
+    assert.deepEqual(bookmarks, ["", "b2", "b2"]);
+    assert.deepEqual(pager.state().items.map((item) => item.id), ["p1", "p2"]);
+    assert.equal(pager.state().done, true);
+    assert.equal(pager.state().error, null);
+  });
+
+  it("retry() while a request is in flight does not start a second one", async () => {
+    let calls = 0;
+    let release;
+    const pager = pinterestApi.createPinterestPager(async () => {
+      calls++;
+      await new Promise((resolve) => { release = resolve; });
+      return { items: [{ id: "a1" }], bookmark: "" };
+    });
+    const first = pager.loadFirst();
+    const second = pager.retry();
+    release();
+    await Promise.all([first, second]);
+    assert.equal(calls, 1);
+  });
+
+  it("a disposed pager does not fetch on retry()", async () => {
+    let calls = 0;
+    const pager = pinterestApi.createPinterestPager(async () => {
+      calls++;
+      throw new Error("network error");
+    });
+    await pager.loadFirst();
+    pager.dispose();
+    await pager.retry();
+    assert.equal(calls, 1);
+  });
+});
+
+// 2026-12-09: PinterestView memoizes the visible boards on the items array it
+// was handed. The pager appended pages into that same array, so once a real
+// request finished after the loading render the memo never saw the boards and
+// the list said there were none.
+describe("createPinterestPager — subscribers get a new array for every change", () => {
+  it("never changes an items array it has already handed out", async () => {
+    const pages = { "": { items: [{ id: "b1" }], bookmark: "next" }, next: { items: [{ id: "b2" }], bookmark: "" } };
+    const pager = pinterestApi.createPinterestPager(async (bookmark) => pages[bookmark]);
+    const handed = [];
+    pager.subscribe((state) => handed.push({ items: state.items, ids: state.items.map((item) => item.id).join(",") }));
+    await pager.loadFirst();
+    await pager.loadMore();
+    for (const { items, ids } of handed) {
+      assert.equal(items.map((item) => item.id).join(","), ids, "an array handed to a subscriber changed afterwards");
+    }
+    const loadedFirst = handed.find(({ ids }) => ids === "b1");
+    const loadedBoth = handed.find(({ ids }) => ids === "b1,b2");
+    assert.ok(loadedFirst && loadedBoth);
+    assert.notEqual(loadedFirst.items, loadedBoth.items);
+  });
+
+  it("retry() after a refused first page hands out the loaded items in a new array", async () => {
+    let refuse = true;
+    const pager = pinterestApi.createPinterestPager(async () => {
+      if (refuse) throw new Error("Pinterest access denied");
+      return { items: [{ id: "b1" }], bookmark: "" };
+    });
+    await pager.loadFirst();
+    const refusedItems = pager.state().items;
+    refuse = false;
+    await pager.retry();
+    assert.equal(refusedItems.length, 0);
+    assert.notEqual(pager.state().items, refusedItems);
+    assert.deepEqual(pager.state().items.map((item) => item.id), ["b1"]);
   });
 });
 

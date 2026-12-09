@@ -3,7 +3,8 @@
 // in-page header) -> single-click a Pin (gallery selection outline, right column
 // 素材详情 with the Pin) -> double-click (shared viewer, "i / N") -> Esc/返回 back
 // to the Pin grid with its scroll position -> right-click menus on a Pin card
-// and in the viewer (open / link only, never store) -> ‹ back to the board list.
+// and in the viewer (open / link only, never store) -> ‹ back to the board list
+// -> a refused board list shows one steady message and asks again only on 重试.
 // Every Pinterest endpoint is faked inside the page: no real Pinterest call.
 export const name = "pinterest-browse";
 export const description = "Pinterest boards -> board Pins -> click: right column detail -> double-click: viewer -> back -> right-click Pin menus (card + viewer) -> board list, fake data only";
@@ -72,13 +73,20 @@ function pinterestBrowseSource() {
     ];
     const realFetch = window.fetch.bind(window);
     const pinterestCalls = [];
+    let refuseBoards = false;
     window.fetch = async (input, init) => {
       const url = typeof input === 'string' ? input : input.url;
       const path = new URL(url, location.href).pathname;
       if (!path.startsWith('/api/pinterest/')) return realFetch(input, init);
       pinterestCalls.push(path);
-      const json = (body) => new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
+      const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
       if (path === '/api/pinterest/status') return json({ connected: true, username: 'tester' });
+      // Board pages answer after a short delay, as Pinterest does: the list
+      // renders its loading state first and must still show the boards that
+      // arrive after it (2026-12-09: an instant fake hid a list that stayed
+      // empty on a real network).
+      if (path === '/api/pinterest/boards') await sleep(150);
+      if (path === '/api/pinterest/boards' && refuseBoards) return json({ code: 'PINTEREST_ACCESS_DENIED', pinterestCode: 29 }, 403);
       if (path === '/api/pinterest/boards') return json({ items: boards, bookmark: '' });
       if (/^\\/api\\/pinterest\\/boards\\/1001\\/pins$/.test(path)) return json({ items: pins, bookmark: '' });
       return json({ items: [], bookmark: '' });
@@ -229,6 +237,34 @@ function pinterestBrowseSource() {
     // 6. ‹ returns to the board list.
     q('.toolbar-left button[aria-label="后退"]').click();
     await waitFor(() => qa('.pinterest-board-card').length === 3 && !q('.toolbar .viewer-title') && !q('.details'), 'board list back');
+
+    // 7. A refused board list (2026-12-09: Pinterest answered 403 for a
+    // personal account) shows one steady message. The scroll sentinel must not
+    // fetch the refused page again on its own, or the request repeats without
+    // end and the message flickers; only 重试 asks once more.
+    refuseBoards = true;
+    navButton('所有素材').click();
+    await waitFor(() => !q('.pinterest-view'), 'left Pinterest');
+    const boardCallsBefore = pinterestCalls.filter((path) => path === '/api/pinterest/boards').length;
+    const boardCalls = () => pinterestCalls.filter((path) => path === '/api/pinterest/boards').length - boardCallsBefore;
+    const refusal = () => /未允许读取此账号的内容/.test(q('.pinterest-error-text')?.textContent || '');
+    const watchRefusal = async () => {
+      let missing = 0;
+      for (let sample = 0; sample < 20; sample += 1) { await sleep(50); if (!refusal()) missing += 1; }
+      return missing;
+    };
+    navButton('Pinterest').click();
+    await waitFor(refusal, 'refused board list message');
+    const missingBefore = await watchRefusal();
+    if (boardCalls() !== 1 || missingBefore) throw new Error('refused board list repeated itself: ' + boardCalls() + ' requests, message missing in ' + missingBefore + ' of 20 samples');
+    const retryButton = () => qa('.pinterest-inline-state button').find((button) => button.textContent.trim() === '重试');
+    retryButton().click();
+    await waitFor(() => boardCalls() === 2 && refusal(), '重试 asks Pinterest once more');
+    const missingAfter = await watchRefusal();
+    if (boardCalls() !== 2 || missingAfter) throw new Error('refused board list repeated itself after 重试: ' + boardCalls() + ' requests, message missing in ' + missingAfter + ' of 20 samples');
+    refuseBoards = false;
+    retryButton().click();
+    await waitFor(() => qa('.pinterest-board-card').length === 3 && !q('.pinterest-error-text'), 'board list after the refusal clears');
 
     window.fetch = realFetch;
     return { gutters, scrolledTo, scrollAfter, pinterestCalls: pinterestCalls.length, canCopyImage };

@@ -4,7 +4,7 @@
 // and the inspector (before a Pin is selected) stay hidden, and Settings → 连接
 // hosts the Pinterest connection card.
 export const name = "pinterest-entry";
-export const description = "Pinterest row -> guide page with shared top bar and a connect button, empty sidebar count slot, no local gallery search/inspector -> ⌘A+Delete touch nothing -> 打开设置 lands on 连接 with the connection card (last on the page, scrolled into view; 未连接 with a connect button) below the MCP card";
+export const description = "Pinterest row (即将上线 in the count slot) -> guide page with shared top bar, 即将上线 instead of a connect button, no local gallery search/inspector -> ⌘A+Delete touch nothing -> 打开设置 lands on 连接 with the connection card (last on the page, scrolled into view; 即将上线, no connect button) below the MCP card";
 
 export async function run(ctx) {
   await ctx.prepare();
@@ -53,13 +53,13 @@ function pinterestEntrySource() {
       && !document.querySelector('.details');
     if (!galleryHidden) throw new Error('local gallery chrome shown or shared top bar missing in the Pinterest guide view');
     const sidebarCount = navButton('Pinterest').querySelector('small')?.textContent ?? null;
-    if (sidebarCount !== '') throw new Error('Pinterest row should leave the count slot empty: ' + JSON.stringify(sidebarCount));
-    // First connections are open: the guide offers the connect button and no
-    // 即将上线 badge. The button is not clicked here; connecting needs the
-    // fixed callback port and would open the system browser.
-    if (document.querySelector('.pinterest-guide .pinterest-status-badge')) throw new Error('guide still shows a status badge in place of the connect button');
-    const guideConnect = document.querySelector('.pinterest-guide .pinterest-primary')?.textContent?.trim() ?? null;
-    if (guideConnect !== '连接 Pinterest') throw new Error('guide should offer 连接 Pinterest: ' + JSON.stringify(guideConnect));
+    if (sidebarCount !== '即将上线') throw new Error('Pinterest row should say 即将上线 in the count slot: ' + JSON.stringify(sidebarCount));
+    // First connections are closed until Pinterest lets the app read personal
+    // accounts (2026-12-09: 403 on a personal account's own boards): the guide
+    // says 即将上线 and offers nothing to click that starts a connection.
+    const guideSoon = document.querySelector('.pinterest-guide .pinterest-status-badge')?.textContent?.trim() ?? null;
+    if (guideSoon !== '即将上线') throw new Error('guide should say 即将上线 while connections are closed: ' + JSON.stringify(guideSoon));
+    if (document.querySelector('.pinterest-guide .pinterest-primary')) throw new Error('guide still offers a connect button while connections are closed');
 
     // ⌘A then Delete in the Pinterest view must not select or trash the
     // hidden gallery's assets.
@@ -101,10 +101,10 @@ function pinterestEntrySource() {
     await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     if (!cardInView()) throw new Error('Pinterest card left the viewport after the cards above finished loading');
     const connectScrollTop = Math.round(document.querySelector('.settings-modal .settings-page').scrollTop);
-    // Same in Settings once the status has loaded: 未连接 with a connect button.
-    await waitFor(() => document.querySelector('.settings-modal .pinterest-connection-card .pinterest-status-badge')?.textContent?.trim() === '未连接', 'connection card saying 未连接');
-    const cardConnect = document.querySelector('.settings-modal .pinterest-connection-card .pinterest-card-primary')?.textContent?.trim() ?? null;
-    if (cardConnect !== '连接 Pinterest') throw new Error('connection card should offer 连接 Pinterest: ' + JSON.stringify(cardConnect));
+    // Same in Settings once the status has loaded: 即将上线, no connect button.
+    await waitFor(() => document.querySelector('.settings-modal .pinterest-connection-card .pinterest-status-badge')?.textContent?.trim() === '即将上线', 'connection card saying 即将上线');
+    const cardSoon = true;
+    if (document.querySelector('.settings-modal .pinterest-connection-card .pinterest-card-primary')) throw new Error('connection card still offers a connect button while connections are closed');
     key({ key: 'Escape' });
     await waitFor(() => !document.querySelector('.settings-modal'), 'settings closed');
 
@@ -114,7 +114,7 @@ function pinterestEntrySource() {
     const selectedAfter = document.querySelectorAll('.asset-card.asset-selected').length;
     if (selectedAfter > baselineSelected) throw new Error('⌘A in the Pinterest view selected gallery cards: ' + selectedAfter + ' > ' + baselineSelected);
 
-    return { galleryHidden, sidebarCount, guideConnect, cardConnect, activeTab, connectScrollTop, baselineSelected, selectedAfter };
+    return { galleryHidden, sidebarCount, guideSoon, cardSoon, activeTab, connectScrollTop, baselineSelected, selectedAfter };
   })()
   `;
 }

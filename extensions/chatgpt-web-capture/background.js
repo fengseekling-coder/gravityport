@@ -2711,6 +2711,16 @@ async function refreshContextMenus() {
       ...(globalThis.MosaProviderPolicy?.PINTEREST_DOCUMENT_PATTERNS || []),
     ],
   });
+  // Flow's image editor paints the picture on a canvas, so the image item
+  // above never appears there; this one covers the editor page and saves the
+  // picture it shows. Chrome offers "page" items only where no more specific
+  // context (an image, a link, a selection, a text field) was right-clicked.
+  chrome.contextMenus.create({
+    id: "mosa-save-flow-editor-image",
+    title: "保存图片到 GravityPort",
+    contexts: ["page"],
+    documentUrlPatterns: [...globalThis.MosaProviderPolicy.FLOW_EDITOR_DOCUMENT_PATTERNS],
+  });
   chrome.contextMenus.create({
     id: "mosa-save-video",
     title: "保存视频到 GravityPort",
@@ -2756,6 +2766,10 @@ chrome.contextMenus?.onClicked?.addListener(async (info, tab) => {
         type: "mosa.capture.saveVideoWithPrompt",
         videoUrl: info.srcUrl || "",
       });
+      return;
+    }
+    if (info.menuItemId === "mosa-save-flow-editor-image") {
+      await chrome.tabs.sendMessage(tab.id, { type: "mosa.capture.saveFlowEditorImage" });
       return;
     }
     if (info.menuItemId === "mosa-save-image") {

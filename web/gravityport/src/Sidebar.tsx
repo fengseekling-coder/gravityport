@@ -84,8 +84,9 @@ export function Sidebar(props: SidebarProps) {
                     {label === "所有素材"
                       ? navigation?.total ?? 0
                       : label === "Pinterest"
-                        // The count slot stays empty while connections are open;
-                        // with the switch off it says 即将上线.
+                        // The count slot says 即将上线 while first connections are
+                        // closed (even once a connected account's boards have
+                        // loaded) and stays empty while they are open.
                         ? (PINTEREST_CONNECT_OPEN ? null : <span className="nav-soon">{tr("即将上线")}</span>)
                         : label === "待整理"
                           ? navigation?.unorganized ?? 0

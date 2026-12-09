@@ -151,10 +151,14 @@ test("task 466: with no token stored, background entrypoints never pair and inst
   try {
     await sleep(50);
 
-    // a. First install opens options page and creates both context menus immediately.
+    // a. First install opens options page and creates every context menu immediately.
     await withTimeout(harness.triggerInstalled({ reason: "install" }), 1000, "onInstalled");
     assert.equal(harness.isOptionsPageOpened(), true, "first install opens the options page");
-    assert.equal(harness.createdContextMenus.length, 2, "first install creates both context menus");
+    assert.deepEqual(
+      harness.createdContextMenus.map((menu) => menu.id).sort(),
+      ["mosa-save-flow-editor-image", "mosa-save-image", "mosa-save-video"],
+      "first install creates every context menu",
+    );
 
     // b. Periodic queue alarm.
     harness.fireAlarm();

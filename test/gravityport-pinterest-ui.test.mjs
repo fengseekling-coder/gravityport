@@ -347,9 +347,13 @@ describe("pinterestConnectAvailable", () => {
     assert.equal(connection.pinterestConnectAvailable({ connected: false }, true), true);
   });
 
-  it("is open now that Standard access is approved", () => {
-    assert.equal(connection.PINTEREST_CONNECT_OPEN, true);
-    assert.equal(connection.pinterestConnectAvailable({ connected: false }), true);
+  // 2026-12-09: Pinterest refuses our app reading personal accounts' boards
+  // (403, code 6410) until it approves pinner data access, so first
+  // connections are closed again; only the local dev switch opens them.
+  it("stays closed by default outside a browser", () => {
+    assert.equal(connection.PINTEREST_CONNECT_OPEN, false);
+    assert.equal(connection.pinterestConnectAvailable({ connected: false }), false);
+    assert.equal(connection.pinterestConnectAvailable({ connected: false, needsReconnect: true }), true);
   });
 });
 
@@ -398,11 +402,11 @@ describe("Sidebar Pinterest row", () => {
     openLearningLibraryMenu: noop,
   };
 
-  it("has a Pinterest row without 即将上线 while connections are open", () => {
-    assert.equal(connection.PINTEREST_CONNECT_OPEN, true);
+  it("has a Pinterest row that says 即将上线 while first connections are closed", () => {
+    assert.equal(connection.PINTEREST_CONNECT_OPEN, false);
     const html = renderStatic(React.createElement(sidebar.Sidebar, sidebarProps));
     assert.match(html, /aria-label="Pinterest"/);
-    assert.doesNotMatch(html, /即将上线|nav-soon/);
+    assert.match(html, /<span class="nav-soon">即将上线<\/span>/);
   });
 });
 

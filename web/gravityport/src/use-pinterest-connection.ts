@@ -14,10 +14,24 @@ import {
 } from "./pinterest-api.js";
 import { useEffect, useRef, useState } from "react";
 
-// Pinterest granted Standard access, so first connections are open. Setting
-// this to false brings back 即将上线 in place of the connect button and in the
-// sidebar row.
-export const PINTEREST_CONNECT_OPEN: boolean = true;
+function readPinterestConnectOpen(): boolean {
+  try {
+    return typeof localStorage !== "undefined" && localStorage.getItem("gravityport.dev.pinterest-connect") === "1";
+  } catch {
+    return false;
+  }
+}
+
+// First connections stay closed: the connect button gives way to 即将上线 on
+// the guide page and the settings card, and the sidebar row says 即将上线.
+// Standard access was granted on 2026-12-03, but Pinterest refuses apps
+// registered on or after 2026-09-14 (ours included) reading the boards of a
+// personal account until it approves pinner data access: on 2026-12-09 a
+// personal account connected and then got 403 (Pinterest code 6410) on its
+// own board list. Business accounts work. Open this once that access is
+// granted. Writing localStorage "gravityport.dev.pinterest-connect"="1" opens
+// first connections on one machine, for testing.
+export const PINTEREST_CONNECT_OPEN: boolean = readPinterestConnectOpen();
 
 /**
  * Whether the guide page and the settings card may offer a connect button.

@@ -1,10 +1,12 @@
 #!/usr/bin/env node
 // Apple's timestamp service, which `codesign --timestamp` calls for every file
 // a Developer ID build signs, now and then answers "The timestamp service is
-// not available." It is a short outage on Apple's side: the step fails before
-// anything is notarized or uploaded, and running it again a little later has
-// always gone through. This module runs such a step once more, and only for
-// that error.
+// not available.", or returns a signature without the timestamp, which
+// codesign reports as "A timestamp was expected but was not found." (seen
+// 2026-12-09 on a development-channel build). Both are short outages on
+// Apple's side: the step fails before anything is notarized or uploaded, and
+// running it again a little later has always gone through. This module runs
+// such a step once more, and only for those errors.
 //
 //   node scripts/apple-timestamp-retry.mjs <command> [args...]
 //     Runs the command with its output passed through unchanged. If it fails
@@ -18,7 +20,7 @@ import { spawn } from "node:child_process";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-export const APPLE_TIMESTAMP_UNAVAILABLE = /The timestamp service is not available/;
+export const APPLE_TIMESTAMP_UNAVAILABLE = /The timestamp service is not available|A timestamp was expected but was not found/;
 export const DEFAULT_RETRY_DELAY_MS = 30_000;
 // Output arrives in chunks; keep enough of the previous one that the message
 // is still found when a chunk boundary splits it.

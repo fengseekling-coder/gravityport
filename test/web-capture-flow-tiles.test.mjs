@@ -533,3 +533,95 @@ test("a card holding two Prompt elements yields no Prompt", async () => {
   assert.ok(payload, "the tile itself is still captured");
   assert.equal(payload.prompt, undefined, "two batches in one card are never guessed between");
 });
+
+// 2026-12-09 real editor page (flow.google.com/project/<uuid>/edit/<uuid>):
+// the picture is painted on a Konva canvas under the segment overlay, so the
+// page holds no <img> for it and Chrome offers no image menu there. The
+// history panel holds one flow-editor-history-step-image per step:
+// div.history-step > [flow-tile-container(.selected) > div.container >
+// flow-image-tile > div.container > img(data-media-id, /asb/<token>=s512-rw),
+// flow-expandable-prompt > div.expandable-prompt-container > div.prompt-text >
+// span.text-part]. The address's last id is not the image's media id.
+const FLOW_EDITOR = { host: "flow.google.com", pathname: "/project/p1/edit/e1" };
+
+function mountEditorHistory(harness, steps) {
+  const doc = harness.document;
+  const element = (tag, className, children = []) => {
+    const node = doc.createElement(tag);
+    if (className) node.className = className;
+    for (const child of children) node.appendChild(child);
+    return node;
+  };
+  const panel = element("flow-editor-history-panel");
+  for (const { token, mediaId, selected, prompt } of steps) {
+    const img = new FakeProviderImage({
+      src: asbTileUrl(token),
+      attrs: { "data-media-id": mediaId, draggable: "false" },
+      naturalWidth: 286,
+      naturalHeight: 512,
+      rect: visibleRect(108, 192),
+    });
+    doc.images.push(img);
+    const tile = element("flow-tile-container", selected ? "selected" : "", [element("div", "container", [
+      element("flow-image-tile", "", [element("div", "container", [img])]),
+    ])]);
+    const promptCard = element("flow-expandable-prompt", "expandable-prompt", [
+      element("div", "expandable-prompt-container", [element("div", "prompt-text", [element("span", "text-part", [textNode(prompt)])])]),
+    ]);
+    panel.appendChild(element("flow-editor-history-step-image", "", [element("div", "history-step", [tile, promptCard])]));
+  }
+  const stage = element("flow-image-stage-editor", "image-editor", [element("div", "stage-container", [element("canvas")])]);
+  doc.body.appendChild(element("flow-editor-page", "", [stage, panel]));
+}
+
+const editorSave = (harness) => harness.dispatchRuntimeMessage({ type: "mosa.capture.saveFlowEditorImage" });
+const OTHER_MEDIA_ID = "7d4e1c2b-9a8f-4e6d-b5c3-2f1a0e9d8c7b";
+
+test("the editor page's menu saves the selected history step as its =s0 original, with that step's Prompt", async () => {
+  const harness = await createProviderSitesHarness({ autoCapture: false, ...FLOW_EDITOR });
+  mountEditorHistory(harness, [
+    { token: "ANqvLO-token-step1", mediaId: MEDIA_ID, selected: false, prompt: "The first step" },
+    { token: "ANqvLO-token-step2", mediaId: OTHER_MEDIA_ID, selected: true, prompt: "The step on the stage" },
+  ]);
+  await harness.flush();
+
+  const response = await editorSave(harness);
+  assert.equal(response?.ok, true);
+  assert.equal(messagesOf(harness, "mosa.probeFlowMedia").length, 0, "an image tile needs no probe");
+  const ingests = messagesOf(harness, "mosa.ingest");
+  assert.equal(ingests.length, 1);
+  const payload = ingests[0].message.payload;
+  assert.equal(payload.imageUrl, asbOriginalUrl("ANqvLO-token-step2"), "the selected step's original, not the 512px rendition");
+  assert.equal(payload.captureMode, "manual");
+  assert.equal(payload.prompt, "The step on the stage");
+  assert.equal(payload.promptSource, "flow-visible-prompt");
+});
+
+test("the editor page's menu takes a lone unselected step, and refuses rather than guess or act off the editor", async () => {
+  const rejection = "无法保存：未找到当前显示的图片";
+
+  const lone = await createProviderSitesHarness({ autoCapture: false, ...FLOW_EDITOR });
+  mountEditorHistory(lone, [{ token: "ANqvLO-token-lone", mediaId: MEDIA_ID, selected: false, prompt: "Only step" }]);
+  await lone.flush();
+  assert.equal((await editorSave(lone))?.ok, true);
+  assert.equal(messagesOf(lone, "mosa.ingest")[0]?.message?.payload?.imageUrl, asbOriginalUrl("ANqvLO-token-lone"));
+
+  const unmarked = await createProviderSitesHarness({ autoCapture: false, ...FLOW_EDITOR });
+  mountEditorHistory(unmarked, [
+    { token: "ANqvLO-token-a", mediaId: MEDIA_ID, selected: false, prompt: "A" },
+    { token: "ANqvLO-token-b", mediaId: OTHER_MEDIA_ID, selected: false, prompt: "B" },
+  ]);
+  await unmarked.flush();
+  const unmarkedResponse = await editorSave(unmarked);
+  assert.equal(unmarkedResponse?.ok, false, "two steps and none selected: the shown picture is not known");
+  assert.equal(unmarkedResponse?.error, rejection);
+  assert.equal(messagesOf(unmarked, "mosa.ingest").length, 0);
+
+  const projectPage = await createProviderSitesHarness({ autoCapture: false, ...FLOW });
+  mountEditorHistory(projectPage, [{ token: "ANqvLO-token-p", mediaId: MEDIA_ID, selected: true, prompt: "P" }]);
+  await projectPage.flush();
+  const projectResponse = await editorSave(projectPage);
+  assert.equal(projectResponse?.ok, false, "only the editor page answers the editor item");
+  assert.equal(projectResponse?.error, rejection);
+  assert.equal(messagesOf(projectPage, "mosa.ingest").length, 0);
+});

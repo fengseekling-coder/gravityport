@@ -278,8 +278,15 @@ export function createPinterestPager<T extends { id: string }>(
     return loadMore();
   }
 
+  /**
+   * Fetch the next page. The automatic callers (the scroll sentinel, viewer
+   * navigation) come through here, so a page that failed is not fetched again
+   * until retry(). Otherwise each failure re-renders the list, the sentinel is
+   * observed anew and fires at once, and a refused request repeats without
+   * end while the message flickers (2026-12-09, a 403 on the board list).
+   */
   function loadMore(): Promise<void> {
-    if (disposed || done || loading) {
+    if (disposed || done || loading || error) {
       return currentRequest || Promise.resolve();
     }
 
@@ -296,14 +303,21 @@ export function createPinterestPager<T extends { id: string }>(
         const page = await fetchPage(lastBookmark, controller.signal);
         if (gen !== generation) return; // Response from old generation
 
+        // A new array every time: subscribers keep the one they were handed
+        // (PinterestView memoizes the visible boards on it), so appending to
+        // it in place would leave them showing the list as it was before this
+        // page arrived (2026-12-09: "no boards" once a real request finished
+        // after the loading render).
         const newItems = Array.isArray(page?.items) ? page.items : [];
-        const seenIds = new Set<string>(items.map((item) => item.id));
+        const merged = items.slice();
+        const seenIds = new Set<string>(merged.map((item) => item.id));
         for (const item of newItems) {
           if (!seenIds.has(item.id)) {
-            items.push(item);
+            merged.push(item);
             seenIds.add(item.id);
           }
         }
+        items = merged;
 
         lastBookmark = typeof page?.bookmark === "string" ? page.bookmark : "";
         done = !lastBookmark;
@@ -324,6 +338,15 @@ export function createPinterestPager<T extends { id: string }>(
 
     currentRequest = request;
     return request;
+  }
+
+  /** The retry button: fetch the page that failed again, keeping what loaded. */
+  function retry(): Promise<void> {
+    if (disposed || loading) {
+      return currentRequest || Promise.resolve();
+    }
+    error = null;
+    return loadMore();
   }
 
   function subscribe(listener: (state: PinterestPagerState<T>) => void) {
@@ -355,7 +378,7 @@ export function createPinterestPager<T extends { id: string }>(
     listeners.clear();
   }
 
-  return { state, loadFirst, loadMore, subscribe, dispose };
+  return { state, loadFirst, loadMore, retry, subscribe, dispose };
 }
 
 // ============================================================================

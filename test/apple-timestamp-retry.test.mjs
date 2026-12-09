@@ -59,8 +59,11 @@ function harness(runs) {
   return { options, calls: scripted.calls, out, err, sleeps, logs };
 }
 
+const MISSING_TIMESTAMP_ERROR = "/tmp/GravityPort.app/Contents/Frameworks/Electron Framework.framework/Versions/A/Resources/de.lproj/locale.pak: A timestamp was expected but was not found.\n";
+
 test("recognizes Apple's timestamp outage and nothing else", () => {
   assert.equal(isAppleTimestampUnavailable(TIMESTAMP_ERROR), true);
+  assert.equal(isAppleTimestampUnavailable(MISSING_TIMESTAMP_ERROR), true, "a signature that came back without its timestamp");
   assert.equal(isAppleTimestampUnavailable("errSecInternalComponent"), false);
   assert.equal(isAppleTimestampUnavailable(undefined), false);
 });
@@ -78,6 +81,17 @@ test("runs a command once more after it fails on the timestamp service, and pass
   assert.equal(h.out.text(), "❯ Finalizing package\n✔ Finalizing package\n");
   assert.equal(h.err.text(), TIMESTAMP_ERROR);
   assert.match(h.logs.join("\n"), /timestamp service was not available; running it once more in 30s/);
+});
+
+test("runs a command once more when a signature came back without its timestamp", async () => {
+  const h = harness([
+    { stderr: [MISSING_TIMESTAMP_ERROR], code: 1 },
+    { code: 0 },
+  ]);
+  const code = await runWithAppleTimestampRetry("electron-forge", ["package"], h.options);
+  assert.equal(code, 0);
+  assert.equal(h.calls.length, 2);
+  assert.deepEqual(h.sleeps, [30_000]);
 });
 
 test("finds the timestamp error when a chunk boundary splits it", async () => {
