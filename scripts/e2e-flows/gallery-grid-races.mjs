@@ -315,9 +315,16 @@ function scenes(config) {
       await loadAll(scene);
       // 1. a scroll onto the middle of the windowed list mounts real cards there.
       grid().scrollTop = Math.round((grid().scrollHeight - grid().clientHeight) / 2);
-      await sleep(400); /* e2e-sleep: a stale window listener shows as placeholders, give a working one time to mount */
+      // A working listener mounts real cards there within a few frames (the
+      // Windows runner's hidden window once drew one frame a second, so the
+      // wait is for the cards, not a fixed time); a stale one never does.
+      const realInView = () => {
+        const edges = grid().getBoundingClientRect();
+        return realCards().filter((card) => { const r = card.getBoundingClientRect(); return r.bottom > edges.top && r.top < edges.bottom; });
+      };
+      try { await waitFor(() => realInView().length >= 3, scene + ": real cards in the middle", 5000); } catch (error) { /* judged below */ }
       const box = grid().getBoundingClientRect();
-      const inView = realCards().filter((card) => { const r = card.getBoundingClientRect(); return r.bottom > box.top && r.top < box.bottom; });
+      const inView = realInView();
       const placeholders = Array.from(document.querySelectorAll(".asset-card-virtual-placeholder")).filter((card) => { const r = card.getBoundingClientRect(); return r.bottom > box.top && r.top < box.bottom; });
       result.rebindScroll = { realInView: inView.length, placeholdersInView: placeholders.length };
       if (inView.length < 3) note(scene, "after returning from Pinterest a scroll onto the middle shows " + inView.length + " real card(s) and " + placeholders.length + " placeholder(s)");

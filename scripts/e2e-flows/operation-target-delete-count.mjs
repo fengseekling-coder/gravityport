@@ -195,21 +195,28 @@ function flowSource(config) {
     checks.stackCardBeyondTheFirstPage = !cardById(config.coverId);
 
     // ── 1) A dialog opened inside the search debounce window is void when the new list lands ──
-    // Typing, picking and Backspace follow each other within a few
-    // milliseconds, far inside the 180 ms debounce: the dialog opens for the
-    // old list. flush() only lets React commit between the steps.
+    // Picking, typing and Backspace follow each other within a few
+    // milliseconds, inside the 180 ms debounce: the dialog opens for the old
+    // list. flush() only lets React commit between the steps. The premise is
+    // read from the grid itself: the old view is still live (the debounced
+    // search has not been applied) when the dialog is read. Elapsed time was
+    // a proxy that a slow runner overran (158 ms against a 150 ms bound).
     const flush = async () => { await sleep(0); await sleep(0); };
+    // The card is picked first, so only typing and Backspace fall inside the
+    // window; the search alone leaves the selection alone until it applies.
+    clickCard(cardById(config.namedId));
+    await flush();
     const typedAt = Date.now();
     setSearch('留下的搜索结果');
-    clickCard(cardById(config.namedId));
     await flush();
     press('Backspace');
     await flush();
     notes.dialogInsideWindow = dialogText();
     notes.msSinceTyping = Date.now() - typedAt;
+    notes.viewStateAtDialog = document.querySelector('.asset-grid')?.getAttribute('data-view-state') || '';
     notes.selectedAfterClick = document.querySelectorAll('.asset-card.asset-selected').length;
     checks.dialogOpenedInsideTheWindow = Boolean(dialog()) && notes.dialogInsideWindow.includes('count-named');
-    checks.stepsStayedInsideTheDebounceWindow = notes.msSinceTyping < 150;
+    checks.dialogOpenedBeforeTheSearchApplied = notes.viewStateAtDialog === 'live';
     // The new list lands: the search result is the only card, the old card is gone.
     await waitFor(() => cardById(config.keptId) && !cardById(config.namedId), 'the search result lands');
     checks.dialogVoidWhenTheNewListLands = await until(() => !dialog(), 4000);

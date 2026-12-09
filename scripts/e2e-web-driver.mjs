@@ -64,6 +64,12 @@ app.whenReady().then(async () => {
       spellcheck: false,
     },
   });
+  // On the Windows CI runner a never-shown window draws about one frame a
+  // second (six animation frames took 5-6 s in gallery-grid-races, against
+  // about 0.1 s on macOS), which starves every frame-paced check. Nobody uses
+  // that machine's screen, so the window is shown there, without activation.
+  // Everywhere else it stays hidden.
+  if (process.platform === "win32" && process.env.CI === "true") win.showInactive();
   // Windows clamps a new window to the screen: the windows-2022 runner's
   // 1024x768 display turned 1440 and 1280 requests into a 1008-wide page, so
   // flows silently ran in the narrow layout band. A resize after creation is

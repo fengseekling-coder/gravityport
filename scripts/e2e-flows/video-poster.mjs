@@ -80,10 +80,13 @@ ${pageWaitSource(40000)}
     await waitFor(liveCard, 'mkv card mounts');
     // The renderer picks a frame from an offscreen <video> and uploads it; the
     // SSE derivatives flush then swap the card to the stored poster <img>.
-    const posterImg = await waitFor(() => liveCard()?.querySelector('img.black-image'), 'mkv card renders poster <img>');
-    const src = posterImg.getAttribute('src') || '';
+    const firstImg = await waitFor(() => liveCard()?.querySelector('img.black-image'), 'mkv card renders poster <img>');
+    const src = firstImg.getAttribute('src') || '';
     if (!src.includes('/thumbnails/')) throw new Error('mkv poster img src is not a thumbnail derivative: ' + src);
-    await waitFor(() => posterImg.complete && posterImg.naturalWidth > 0, 'mkv poster img decoded');
+    await waitFor(() => {
+      const img = liveCard()?.querySelector('img.black-image');
+      return img && img.complete && img.naturalWidth > 0;
+    }, 'mkv poster img decoded');
     return { posterImg: true, decoded: true, src };
   })().catch((error) => ({ __pageError: String(error && error.message ? error.message : error) }))
   `;
@@ -101,10 +104,16 @@ ${pageWaitSource(25000)}
     await waitFor(liveCard, 'video card mounts');
     // The poster upload + SSE derivatives flush swap <video> for <img>; until
     // then the card legitimately shows the video fallback.
-    const posterImg = await waitFor(() => liveCard()?.querySelector('img.black-image'), 'card renders poster <img>');
-    const src = posterImg.getAttribute('src') || '';
+    const firstImg = await waitFor(() => liveCard()?.querySelector('img.black-image'), 'card renders poster <img>');
+    const src = firstImg.getAttribute('src') || '';
     if (!src.includes('/thumbnails/')) throw new Error('poster img src is not a thumbnail derivative: ' + src);
-    await waitFor(() => posterImg.complete && posterImg.naturalWidth > 0, 'poster img decoded');
+    // The <img> is looked up on every poll too: a remount after it first
+    // showed leaves the captured node detached, and a detached lazy image
+    // never loads.
+    const posterImg = await waitFor(() => {
+      const img = liveCard()?.querySelector('img.black-image');
+      return img && img.complete && img.naturalWidth > 0 ? img : null;
+    }, 'poster img decoded');
 
     // Sample the poster pixels: a poster stuck on the black intro would be dark.
     const canvas = document.createElement('canvas');
