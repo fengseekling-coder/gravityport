@@ -262,8 +262,6 @@ function scenes(config) {
       search.focus();
       await frames(2);
       delete g.scrollTop;
-      delete g.scrollHeight;
-      delete g.clientHeight;
       if (captured !== null) g.scrollTop = captured;
       await frames(20);
       const active = document.activeElement;
@@ -440,6 +438,18 @@ function appendScenes(config) {
         },
       });
       Object.defineProperty(g, "scrollHeight", { configurable: true, get() { sample("extent"); return nativeExtent.get.call(this); } });
+      // Calls that move a scroller without its scrollTop setter.
+      trace.calls = [];
+      const describe = (node) => node === g ? "grid" : (node && node.getAttribute && (node.getAttribute("data-asset-id") || node.className || node.tagName)) || String(node);
+      const hooked = [[Element.prototype, "scrollIntoView"], [Element.prototype, "scrollTo"], [Element.prototype, "scrollBy"], [HTMLElement.prototype, "focus"]];
+      const originals = hooked.map(([owner, name]) => owner[name]);
+      hooked.forEach(([owner, name], index) => {
+        const original = originals[index];
+        owner[name] = function (...args) {
+          if (trace.calls.length < 40) trace.calls.push({ t: stamp(), name, on: String(describe(this)).slice(0, 60), args: JSON.stringify(args).slice(0, 80), top: Math.round(nativeTop.get.call(g)) });
+          return original.apply(this, args);
+        };
+      });
       Object.defineProperty(g, "clientHeight", { configurable: true, get() { sample("height"); return nativeHeight.get.call(this); } });
       const traceScroll = () => {
         if (trace.scrolls.length < 40) trace.scrolls.push({ t: stamp(), top: Math.round(nativeTop.get.call(g)), extent: nativeExtent.get.call(g), height: nativeHeight.get.call(g), loaded: loaded() });
@@ -461,6 +471,9 @@ function appendScenes(config) {
       watching = false;
       g.removeEventListener("scroll", traceScroll);
       delete g.scrollTop;
+      delete g.scrollHeight;
+      delete g.clientHeight;
+      hooked.forEach(([owner, name], index) => { owner[name] = originals[index]; });
       const after = Math.round(grid().scrollTop);
       const box = grid().getBoundingClientRect();
       const cardsInView = Array.from(document.querySelectorAll(".asset-card")).filter((card) => {

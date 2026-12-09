@@ -294,14 +294,25 @@ function stockedLibrarySource() {
     // so the grid may not exist when this source starts. Re-query inside the
     // wait instead of capturing the element once.
     await waitFor(() => document.querySelector('.asset-grid') && mountedCards().length >= 100, 'first page ready', 30000);
-    const grid = document.querySelector('.asset-grid');
     // Scroll to the very bottom: pagination appends until the stock runs out.
+    // This is setup, not an assertion: while waiting the reader stays at the
+    // bottom like a user still scrolling. The restarted server is still
+    // backfilling dimensions, so cards grow after one scroll and the place it
+    // reached may no longer be near the end (a slow macOS runner waited 15 s
+    // here for a page that was never asked for). The grid is looked up live.
+    const liveGrid = () => document.querySelector('.asset-grid');
     for (let guard = 0; guard < 10 && mountedCards().length < ${STOCK_TOTAL}; guard += 1) {
       const before = mountedCards().length;
-      grid.scrollTop = grid.scrollHeight;
-      await waitFor(() => mountedCards().length > before, 'next page after scroll', 15000);
+      liveGrid().scrollTop = liveGrid().scrollHeight;
+      await waitFor(() => {
+        if (mountedCards().length > before) return true;
+        const g = liveGrid();
+        if (g) g.scrollTop = g.scrollHeight;
+        return false;
+      }, 'next page after scroll (cards ' + before + ')', 15000);
       await sleep(300);
     }
+    const grid = liveGrid();
     const scrollTopStart = grid.scrollTop;
     if (mountedCards().length < ${STOCK_TOTAL}) throw new Error('stock library never fully loaded: ' + mountedCards().length);
 
