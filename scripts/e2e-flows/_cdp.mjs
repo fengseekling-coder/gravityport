@@ -479,6 +479,23 @@ export async function connectCdp(port, expectedUrlPrefix, optionsOrTimeoutMs = {
   if (!cdp) {
     throw new Error(`no desktop CDP target on port ${port} matching ${expectedUrlPrefix}`);
   }
+  // The target list shows the URL a navigation is heading to before the new
+  // document commits. The desktop shell starts on desktop/startup.html and
+  // then loads the service, so the target matched the service while its
+  // document was still the startup page: the load-ended guard of a reload
+  // then passed on that page, and reloading it cut off the main process's
+  // loadURL() of the service (ERR_ABORTED "loading startup.html", a failed
+  // start, seen on the Windows runner in viewer-real-input). Hand the session
+  // over only once the document itself is on the expected URL.
+  try {
+    await waitForCdpExpression(cdp, `location.href.startsWith(${JSON.stringify(expectedUrlPrefix)})`, "the desktop document to leave the startup page", {
+      timeoutMs: Math.max(1000, deadline - Date.now()),
+      pollIntervalMs: 100,
+    });
+  } catch (error) {
+    cdp.close();
+    throw error;
+  }
   const ciLike = await applyCiLikeCpuThrottle(cdp);
   if (ciLike) {
     ciLikeSessions.set(cdp, { viewportLogged: false, windowVerified: false });
