@@ -14,7 +14,13 @@ import {
 } from "./pinterest-api.js";
 import { useEffect, useRef, useState } from "react";
 
+// The maintainer's own preview packages (the development channel, built with
+// GRAVITYPORT_LOCAL_AI=1; see web/gravityport/local-build-flags.mjs). Released
+// builds and CI never set it; unit tests and plain tsc have no such constant.
+declare const __GRAVITYPORT_LOCAL_AI_BUILD__: boolean | undefined
+
 function readPinterestConnectOpen(): boolean {
+  if (typeof __GRAVITYPORT_LOCAL_AI_BUILD__ === "boolean" && __GRAVITYPORT_LOCAL_AI_BUILD__) return true;
   try {
     return typeof localStorage !== "undefined" && localStorage.getItem("gravityport.dev.pinterest-connect") === "1";
   } catch {
@@ -29,8 +35,11 @@ function readPinterestConnectOpen(): boolean {
 // personal account until it approves pinner data access: on 2026-12-09 a
 // personal account connected and then got 403 (Pinterest code 6410) on its
 // own board list. Business accounts work. Open this once that access is
-// granted. Writing localStorage "gravityport.dev.pinterest-connect"="1" opens
-// first connections on one machine, for testing.
+// granted. The maintainer's preview packages keep first connections open, so
+// an account disconnected there can connect again (2026-12-09: with only a
+// reconnect after lost authorization allowed, a deliberate disconnect left no
+// way back). Writing localStorage "gravityport.dev.pinterest-connect"="1"
+// opens them on one machine, for testing.
 export const PINTEREST_CONNECT_OPEN: boolean = readPinterestConnectOpen();
 
 /**

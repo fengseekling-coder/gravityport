@@ -80,6 +80,9 @@ import {
 
 const SCRIPT_REPO = resolve(fileURLToPath(new URL("../..", import.meta.url)));
 const AI_SWITCH_KEY = "gravityport.dev.ai-generation";
+// Pinterest first connections follow the same build flag
+// (web/gravityport/src/use-pinterest-connection.ts).
+const PINTEREST_CONNECT_SWITCH_KEY = "gravityport.dev.pinterest-connect";
 
 const log = (...parts) => console.log(`[dev-channel ${new Date().toISOString().slice(11, 19)}]`, ...parts);
 class PublishError extends Error {}
@@ -298,9 +301,11 @@ async function verifyBuiltPackage({ buildDir, sha, version, config, primaryTrust
   for (const field of ["productVersion", "gitSha", "uiFingerprint", "runtimeFingerprint", "distribution"]) {
     if (packagedIdentity[field] !== identity[field]) die(`packaged build identity ${field} differs from the build tree`);
   }
-  // A local AI build compiles the localStorage switch away (see
-  // web/gravityport/local-build-flags.mjs); released builds still carry it.
-  if (readFileSync(asarPath).includes(AI_SWITCH_KEY)) die("the package still contains the AI switch key: GRAVITYPORT_LOCAL_AI=1 did not reach the build");
+  // A local AI build compiles the localStorage switches away (see
+  // web/gravityport/local-build-flags.mjs); released builds still carry them.
+  const packagedAsar = readFileSync(asarPath);
+  if (packagedAsar.includes(AI_SWITCH_KEY)) die("the package still contains the AI switch key: GRAVITYPORT_LOCAL_AI=1 did not reach the build");
+  if (packagedAsar.includes(PINTEREST_CONNECT_SWITCH_KEY)) die("the package still contains the Pinterest connect switch key: GRAVITYPORT_LOCAL_AI=1 did not reach the build");
 
   const plistVersion = run("/usr/libexec/PlistBuddy", ["-c", "Print :CFBundleShortVersionString", join(paths.appPath, "Contents", "Info.plist")]).trim();
   if (plistVersion !== version) die(`CFBundleShortVersionString ${plistVersion} is not ${version}`);
