@@ -1,6 +1,6 @@
 {
   "name": "gravityport-mcp",
-  "version": "0.3.19",
+  "version": "0.3.20",
   "type": "module",
   "bin": {
     "gravityport-mcp": "bin/gravityport-mcp.mjs"
