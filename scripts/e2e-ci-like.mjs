@@ -39,11 +39,13 @@ function parseIntegerInRange(raw, name, min, max) {
  * Parse and validate CI-like e2e and repeat-run environment switches.
  *
  * - `MOSA_E2E_CI_LIKE=1` (exact string `"1"` only): enables 4x renderer CPU
- *   throttling, the 1008x689 Windows CI desktop window size and reduced motion
- *   (macOS only). GitHub's macOS runner image turns Reduce Motion on
- *   (`defaults write com.apple.universalaccess reduceMotion -bool true` in
- *   actions/runner-images configure-system.sh), so CI pages match
- *   `prefers-reduced-motion: reduce` while a developer Mac usually does not.
+ *   throttling, the 1008x689 Windows CI desktop window size, reduced motion
+ *   and the light appearance (macOS only). GitHub's macOS runner image turns
+ *   Reduce Motion on (`defaults write com.apple.universalaccess reduceMotion
+ *   -bool true` in actions/runner-images configure-system.sh), so CI pages
+ *   match `prefers-reduced-motion: reduce`, and both runners render light
+ *   (the viewer stage measured 222,222,222 there), while a developer Mac is
+ *   often dark and moving.
  * - `MOSA_E2E_CPU_THROTTLE=<1..20>`: overrides the CPU throttle multiplier.
  * - `MOSA_E2E_REPEAT=<2..20>`: repeats each selected plugin flow N times;
  *   requires `MOSA_E2E_ONLY` with plugin flow names only, and forbids `--shard`.
@@ -90,21 +92,24 @@ export function ciLikeConfig(env = process.env, { platform = process.platform, s
     cpuThrottle,
     desktopWindow: [...CI_LIKE_DESKTOP_WINDOW],
     reducedMotion: enabled,
+    colorScheme: enabled ? "light" : null,
     repeat,
   };
 }
 
 /**
  * Apply the CI-like renderer conditions through one CDP `send(method, params)`
- * function: the CPU throttle and, like the macOS runner, reduced motion. Both
- * belong to the debugger session, so callers re-apply them after a reload.
+ * function: the CPU throttle and, like the runners, reduced motion and the
+ * light appearance. They belong to the debugger session, so callers re-apply
+ * them after a reload.
  */
 export async function applyCiLikeEmulation(send, config) {
   if (!config?.enabled) return;
   await send("Emulation.setCPUThrottlingRate", { rate: config.cpuThrottle });
-  if (config.reducedMotion) {
-    await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
-  }
+  const features = [];
+  if (config.reducedMotion) features.push({ name: "prefers-reduced-motion", value: "reduce" });
+  if (config.colorScheme) features.push({ name: "prefers-color-scheme", value: config.colorScheme });
+  if (features.length) await send("Emulation.setEmulatedMedia", { features });
 }
 
 /**
@@ -126,7 +131,7 @@ export function writeCiLikeWindowBounds(userDataDir) {
 
 export function formatCiLikeBanner(config) {
   const [width, height] = config.desktopWindow;
-  return `[e2e] CI-like: cpu x${config.cpuThrottle}, desktop window ${width}x${height} (windows-2022 runner), page-driver window unchanged (1280x800)${config.reducedMotion ? ", reduced motion (macOS runner)" : ""}`;
+  return `[e2e] CI-like: cpu x${config.cpuThrottle}, desktop window ${width}x${height} (windows-2022 runner), page-driver window unchanged (1280x800)${config.reducedMotion ? ", reduced motion (macOS runner)" : ""}${config.colorScheme ? `, ${config.colorScheme} appearance (runners)` : ""}`;
 }
 
 export function setActiveCiLikeFlow({ flowName = null, userDataDir = null } = {}) {

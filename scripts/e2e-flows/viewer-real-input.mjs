@@ -50,7 +50,11 @@ const SPECS = [
   { key: "E-blue", kind: "E", color: [90, 90, 220], width: 2400, height: 1600 },
   { key: "E-magenta", kind: "E", color: [220, 90, 220], width: 2400, height: 1600 },
   { key: "V-portrait-yellow", kind: "V", color: [220, 220, 90], width: 1200, height: 1800 },
-  { key: "V-wide-white", kind: "V", color: [220, 220, 220], width: 2400, height: 1350 },
+  // Sand, not white: the stage follows the system appearance (52,52,52 dark,
+  // 222,222,222 light on the CI runners), and a white picture was
+  // indistinguishable from the light stage. No grey clears the 90 margin to
+  // both stages; this colour does, and stays 65 from every other seed.
+  { key: "V-wide-sand", kind: "V", color: [200, 155, 105], width: 2400, height: 1350 },
   { key: "V-square-cyan", kind: "V", color: [90, 220, 220], width: 1800, height: 1800 },
 ];
 const COUNT = SPECS.length;

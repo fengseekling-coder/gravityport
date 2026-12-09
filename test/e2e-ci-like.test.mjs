@@ -20,6 +20,7 @@ test("MOSA_E2E_CI_LIKE only recognizes exact string '1'", () => {
       cpuThrottle: 1,
       desktopWindow: [1008, 689],
       reducedMotion: false,
+      colorScheme: null,
       repeat: 1,
     }, `${JSON.stringify(value)} must not enable CI-like mode`);
   }
@@ -30,15 +31,16 @@ test("MOSA_E2E_CI_LIKE only recognizes exact string '1'", () => {
     cpuThrottle: 4,
     desktopWindow: [1008, 689],
     reducedMotion: true,
+    colorScheme: "light",
     repeat: 1,
   });
   assert.equal(
     formatCiLikeBanner(enabled),
-    "[e2e] CI-like: cpu x4, desktop window 1008x689 (windows-2022 runner), page-driver window unchanged (1280x800), reduced motion (macOS runner)",
+    "[e2e] CI-like: cpu x4, desktop window 1008x689 (windows-2022 runner), page-driver window unchanged (1280x800), reduced motion (macOS runner), light appearance (runners)",
   );
 });
 
-test("CI-like emulation throttles the CPU and, like the macOS runner, reduces motion", async () => {
+test("CI-like emulation throttles the CPU and, like the runners, reduces motion and renders light", async () => {
   const sent = [];
   const send = async (method, params) => { sent.push([method, params]); };
   await applyCiLikeEmulation(send, ciLikeConfig({}, { platform: "darwin" }));
@@ -46,7 +48,7 @@ test("CI-like emulation throttles the CPU and, like the macOS runner, reduces mo
   await applyCiLikeEmulation(send, ciLikeConfig({ MOSA_E2E_CI_LIKE: "1", MOSA_E2E_CPU_THROTTLE: "6" }, { platform: "darwin" }));
   assert.deepEqual(sent, [
     ["Emulation.setCPUThrottlingRate", { rate: 6 }],
-    ["Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] }],
+    ["Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }, { name: "prefers-color-scheme", value: "light" }] }],
   ]);
 });
 
@@ -95,6 +97,7 @@ test("MOSA_E2E_REPEAT validates integer range 2..20 and pairing rules", () => {
     cpuThrottle: 1,
     desktopWindow: [1008, 689],
     reducedMotion: false,
+    colorScheme: null,
     repeat: 3,
   });
 
