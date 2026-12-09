@@ -26,12 +26,19 @@
   // Flow places a media grid and its Prompt card in the same generation row,
   // but that row is nested deeply beneath the individual image link. The
   // limit is deliberately just enough for that documented row boundary, not a
-  // page-wide search. Long prompts are normal for Flow, so preserve one card
-  // up to 20k characters rather than silently dropping it.
-  const FLOW_PROMPT_MAX_CHARS = 20_000;
+  // page-wide search. Flow Prompts are often long briefs (22k–24k characters
+  // seen on a real project page in 2026-12), and GravityPort stores Prompts
+  // of any length, so the character limit only bounds the page read.
+  const FLOW_PROMPT_MAX_CHARS = 100_000;
   const FLOW_PROMPT_MAX_ANCESTORS = 14;
   const FLOW_PROMPT_MAX_NODES = 96;
   const FLOW_PROMPT_ANCHOR = /reuse\s+prompt/i;
+  // Since 2026-12 a Flow project page renders each batch's info card
+  // (flow-batch-info) as the Prompt in a flow-expandable-prompt element, then
+  // the toolbar and a metadata row (model, date, aspect ratio). When a card
+  // holds exactly one such element, that element is the whole Prompt.
+  const FLOW_PROMPT_ELEMENT_TAG = "FLOW-EXPANDABLE-PROMPT";
+  const FLOW_PROMPT_ELEMENT_MAX_NODES = 4_000;
   const GEMINI_PROMPT_MAX_CHARS = 24_000;
   const GEMINI_MAX_PREVIOUS_TURNS = 8;
   // AI Studio Prompts are often long structured briefs (27k characters seen
@@ -502,9 +509,36 @@ function friendlyCaptureError(message) {
     return flowReusePromptAnchorCount(node) === 1;
   }
 
+  // Bounded breadth-first search for Prompt elements inside one card; stops at
+  // two, which already makes the card ambiguous.
+  function flowPromptElementsInCard(card) {
+    const matches = [];
+    const stack = [card];
+    let visited = 0;
+    while (stack.length && visited < FLOW_PROMPT_MAX_NODES && matches.length < 2) {
+      const current = stack.shift();
+      if (!current || current.nodeType !== 1) continue;
+      visited += 1;
+      if (String(current.tagName || "").toUpperCase() === FLOW_PROMPT_ELEMENT_TAG) {
+        matches.push(current);
+        continue;
+      }
+      for (const child of flowNodeChildren(current)) stack.push(child);
+    }
+    return matches;
+  }
+
+  // A card with one Prompt element yields only that element's text, read to
+  // the end or not at all; two Prompt elements in one card are two batches and
+  // yield nothing. A card without one keeps the plain whole-card read, which
+  // also never returns the first part of a card it could not read to the end.
   function flowPromptTextFromCard(card) {
     if (!flowNodeIsVisible(card)) return "";
-    const raw = flowTextFromNode(card);
+    const promptElements = flowPromptElementsInCard(card);
+    if (promptElements.length > 1) return "";
+    const raw = promptElements.length === 1
+      ? flowTextFromNode(promptElements[0], { maxNodes: FLOW_PROMPT_ELEMENT_MAX_NODES, requireComplete: true })
+      : flowTextFromNode(card, { requireComplete: true });
     if (!raw || raw.length > FLOW_PROMPT_MAX_CHARS) return "";
     const prompt = raw
       .replace(/^\s*prompt\s*:?\s*/i, "")

@@ -32,7 +32,8 @@
         "修复素材较多时，大图顶部显示的总数只计入已加载部分的问题。",
         "修复素材较多时，向下滚动加载更多素材后图库回到顶部的问题。",
         "修复在智能分组中查看某个来源时，其他来源的素材在内容更新后混入当前列表的问题。",
-        "Google AI Studio 新版页面上生成的图片可正常自动收录，长篇提示词完整保存。"
+        "Google AI Studio 新版页面上生成的图片可正常自动收录，长篇提示词完整保存。",
+        "Google Flow 上的长篇提示词可完整收录，提示词末尾不再混入模型、时间和画幅信息。"
       ]
     },
     "en": {
@@ -66,7 +67,8 @@
         "Fixed the total at the top of the viewer counting only the assets loaded so far in a large library.",
         "Fixed the library jumping back to the top when more assets loaded while scrolling down a large library.",
         "Fixed assets from other sources appearing in the list after an update while viewing one source under Smart Stacks.",
-        "Fixed automatic capture of images generated on the new Google AI Studio page; long prompts are saved in full."
+        "Fixed automatic capture of images generated on the new Google AI Studio page; long prompts are saved in full.",
+        "Fixed long Google Flow prompts not being captured, and the model, date and aspect ratio being added to the end of captured prompts."
       ]
     }
   },
