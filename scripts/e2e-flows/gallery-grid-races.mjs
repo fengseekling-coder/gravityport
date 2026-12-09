@@ -209,6 +209,11 @@ function scenes(config) {
       await closeViewer(scene);
       await waitFor(() => realCards().length >= 300, scene + ": 300 cards back in the grid");
       const shownId = await openCard(299, scene);
+      // The viewer's Delete acts only on a picture really on screen and is
+      // not queued: pressed while the picture was still loading (the Windows
+      // runner, thumbnails still being backfilled) it did nothing and no
+      // confirmation ever opened. The trash scene below waits the same way.
+      await waitFor(() => document.querySelector(".image-viewer img.viewer-image") && getComputedStyle(document.querySelector(".image-viewer img.viewer-image")).visibility !== "hidden", scene + ": the picture is on screen");
       window.__pageDelay = 2500;
       key({ key: "ArrowRight" });
       await sleep(150);
