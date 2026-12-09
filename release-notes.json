@@ -6,7 +6,9 @@
         "开放 Pinterest 连接：在设置的「连接」页连接账号后，可在侧栏实时浏览自己的画板和 Pin。"
       ],
       "improved": [
-        "调整备份范围：只包含库内已有素材的文件，不再带上尚未确认导入的上传文件。"
+        "调整备份范围：只包含库内已有素材的文件，不再带上尚未确认导入的上传文件。",
+        "加快大型素材库中堆叠图墙的加载、翻页和筛选，以及中文短词搜索。",
+        "加快跨页全选和导入后的相似素材检查，缩短粘贴搜索词、确认输入法选字和清空搜索后的等待。"
       ],
       "fixed": [
         "修复写备注、标为已整理或替换图片后，按标签搜不到该素材的问题；已受影响的素材库在打开时自动恢复。",
@@ -38,7 +40,9 @@
         "Opened Pinterest connections: after connecting an account on the Connect page in Settings, boards and Pins can be browsed live from the sidebar."
       ],
       "improved": [
-        "Narrowed the backup scope: a backup now includes only the files of assets already in the library, not uploaded files whose import has not been confirmed yet."
+        "Narrowed the backup scope: a backup now includes only the files of assets already in the library, not uploaded files whose import has not been confirmed yet.",
+        "Sped up loading, paging and filtering galleries with stacks, and searching for short Chinese terms in large libraries.",
+        "Sped up selecting across gallery pages and checking for similar assets after import, and shortened the wait after pasting a search, confirming input-method text or clearing the search."
       ],
       "fixed": [
         "Fixed assets not being found by tag after writing a note, marking as organized, or replacing the image; libraries already affected are repaired when opened.",
