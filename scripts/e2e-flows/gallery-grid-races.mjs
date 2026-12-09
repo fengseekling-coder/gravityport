@@ -262,6 +262,8 @@ function scenes(config) {
       search.focus();
       await frames(2);
       delete g.scrollTop;
+      delete g.scrollHeight;
+      delete g.clientHeight;
       if (captured !== null) g.scrollTop = captured;
       await frames(20);
       const active = document.activeElement;
@@ -411,22 +413,36 @@ function appendScenes(config) {
       // a few frames later still shows up as the lowest place seen.
       let lowest = at;
       // A failing step reports how it moved: every write to the scroller's
-      // place, every scroll event and every frame from the read until the page
-      // has settled (place, extent, loaded and drawn cards).
+      // place, every layout read of it (the app reads place, extent and height
+      // inside its commit, so a transient layout shows up there), every scroll
+      // event and every frame from the read until the page has settled.
       const t0 = performance.now();
       const stamp = () => Math.round(performance.now() - t0);
       const nativeTop = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop");
-      const trace = { dpr: window.devicePixelRatio, width: g.clientWidth, height: g.clientHeight, extentAtRead: g.scrollHeight, writes: [], scrolls: [], frames: [] };
+      const nativeExtent = Object.getOwnPropertyDescriptor(Element.prototype, "scrollHeight");
+      const nativeHeight = Object.getOwnPropertyDescriptor(Element.prototype, "clientHeight");
+      const trace = { dpr: window.devicePixelRatio, width: g.clientWidth, height: g.clientHeight, extentAtRead: g.scrollHeight, writes: [], reads: [], scrolls: [], frames: [] };
+      const sample = (via) => {
+        if (trace.reads.length >= 60) return;
+        const top = Math.round(nativeTop.get.call(g));
+        const extent = nativeExtent.get.call(g);
+        const height = nativeHeight.get.call(g);
+        const last = trace.reads[trace.reads.length - 1];
+        if (last && last.top === top && last.extent === extent && last.height === height) { last.n += 1; return; }
+        trace.reads.push({ t: stamp(), via, top, extent, height, n: 1, loaded: loaded(), cards: g.querySelectorAll(".asset-card").length, spacer: Boolean(g.querySelector(".gallery-window-spacer")) });
+      };
       Object.defineProperty(g, "scrollTop", {
         configurable: true,
-        get() { return nativeTop.get.call(this); },
+        get() { sample("top"); return nativeTop.get.call(this); },
         set(value) {
           if (trace.writes.length < 40) trace.writes.push({ t: stamp(), to: Math.round(value), from: Math.round(nativeTop.get.call(this)), loaded: loaded() });
           nativeTop.set.call(this, value);
         },
       });
+      Object.defineProperty(g, "scrollHeight", { configurable: true, get() { sample("extent"); return nativeExtent.get.call(this); } });
+      Object.defineProperty(g, "clientHeight", { configurable: true, get() { sample("height"); return nativeHeight.get.call(this); } });
       const traceScroll = () => {
-        if (trace.scrolls.length < 40) trace.scrolls.push({ t: stamp(), top: Math.round(nativeTop.get.call(g)), extent: g.scrollHeight, loaded: loaded() });
+        if (trace.scrolls.length < 40) trace.scrolls.push({ t: stamp(), top: Math.round(nativeTop.get.call(g)), extent: nativeExtent.get.call(g), height: nativeHeight.get.call(g), loaded: loaded() });
       };
       g.addEventListener("scroll", traceScroll, { passive: true });
       let watching = true;
@@ -434,7 +450,7 @@ function appendScenes(config) {
         if (!watching) return;
         const top = Math.round(grid()?.scrollTop ?? 0);
         lowest = Math.min(lowest, top);
-        if (trace.frames.length < 40) trace.frames.push({ t: stamp(), top, extent: grid()?.scrollHeight ?? 0, loaded: loaded(), cards: document.querySelectorAll(".asset-card").length });
+        if (trace.frames.length < 40) trace.frames.push({ t: stamp(), top, extent: grid()?.scrollHeight ?? 0, height: grid()?.clientHeight ?? 0, loaded: loaded(), cards: document.querySelectorAll(".asset-card").length });
         requestAnimationFrame(watch);
       };
       requestAnimationFrame(watch);

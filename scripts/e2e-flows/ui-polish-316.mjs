@@ -233,10 +233,15 @@ function zhScenes(config) {
       missingCard.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
       await waitFor(() => document.querySelector(".image-viewer"), "viewer opened");
       const stage = await waitFor(() => document.querySelector(".viewer-missing"), "viewer empty stage");
+      // The stage shows a general wording the moment the media fails; a file
+      // probe then names the cause. Read once the wording has settled (a slow
+      // runner read the general one); a probe that never answers keeps it.
+      const stageText = () => (document.querySelector(".viewer-missing p")?.textContent || "").trim();
+      try { await waitFor(() => stageText() && stageText() !== "这个素材暂时显示不了", "viewer empty stage names the cause", 5000); } catch (error) { /* judged by the caller */ }
       scenes.missingStage = {
         shown: true,
-        text: (stage.querySelector("p")?.textContent || "").trim(),
-        buttonLabel: (stage.querySelector("button")?.textContent || "").trim(),
+        text: stageText(),
+        buttonLabel: ((document.querySelector(".viewer-missing") || stage).querySelector("button")?.textContent || "").trim(),
       };
       await closeViewer();
 
