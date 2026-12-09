@@ -12,7 +12,7 @@
  * (buildPinterestPinMenu): Pinterest's API terms forbid storing its content.
  */
 
-import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   createPinterestPager,
   fetchPinterestStatus,
@@ -25,7 +25,7 @@ import {
   type PinterestStatus,
 } from "./pinterest-api.js";
 import { desktopAPI } from "./desktop.js";
-import { layoutPinColumns } from "./pinterest-layout.js";
+import { layoutPinColumns, visiblePinterestBoards } from "./pinterest-layout.js";
 import { pinterestFormat, pinterestText } from "./pinterest-strings.js";
 import { pinterestConnectAvailable, usePinterestConnection } from "./use-pinterest-connection.js";
 import type { Language } from "./i18n.js";
@@ -35,9 +35,6 @@ import "./pinterest.css";
 
 type BoardsPager = ReturnType<typeof createPinterestPager<PinterestBoard>>;
 type PinsPager = ReturnType<typeof createPinterestPager<PinterestPin>>;
-
-// 任务 359（SET-07o）：额度提示照定稿。
-const QUOTA_LOW_TEXT = "今日 Pinterest 浏览额度即将用完，明天恢复。";
 
 function errorCode(error: unknown): string {
   const code = error && typeof error === "object" ? (error as { code?: unknown }).code : undefined;
@@ -509,6 +506,8 @@ export const PinterestView = forwardRef<PinterestViewHandle, PinterestViewProps>
   const [boardsState, setBoardsState] = useState<PinterestPagerState<PinterestBoard>>(EMPTY_BOARDS_STATE);
   const [pinsState, setPinsState] = useState<PinterestPagerState<PinterestPin>>(EMPTY_PINS_STATE);
 
+  const visibleBoards = useMemo(() => visiblePinterestBoards(boardsState.items), [boardsState.items]);
+
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const boardsPagerRef = useRef<BoardsPager | null>(null);
   const pinsPagerRef = useRef<PinsPager | null>(null);
@@ -590,8 +589,8 @@ export const PinterestView = forwardRef<PinterestViewHandle, PinterestViewProps>
   // Sidebar badge: boards loaded so far, complete once paging is exhausted.
   useEffect(() => {
     if (!connected) return;
-    onBoardCountChangeRef.current?.(boardsState.items.length, boardsState.done);
-  }, [connected, boardsState.items.length, boardsState.done]);
+    onBoardCountChangeRef.current?.(visibleBoards.length, boardsState.done);
+  }, [connected, visibleBoards.length, boardsState.done]);
 
   // Restore the board-list scroll position when coming back from a board, and
   // the Pin scroll position when coming back from the viewer.
@@ -627,7 +626,7 @@ export const PinterestView = forwardRef<PinterestViewHandle, PinterestViewProps>
       setSelectedPinId(pins[next].id);
       // Close to the end of what is loaded: fetch the next page like scrolling does.
       const pager = pinsPagerRef.current;
-      if (pager && next >= pins.length - 3 && errorCode(pager.state().error) !== "PINTEREST_QUOTA_LOW") void pager.loadMore();
+      if (pager && next >= pins.length - 3) void pager.loadMore();
     },
     [pins, selectedIndex]
   );
@@ -682,7 +681,7 @@ export const PinterestView = forwardRef<PinterestViewHandle, PinterestViewProps>
   }, [boardName, boardPinCount, selectedPin, viewing, selectedIndex, pins.length]);
   useEffect(() => () => onChromeRef.current?.(PINTEREST_CHROME_IDLE), []);
 
-  // Infinite scroll sentinels; QUOTA_LOW stops automatic paging.
+  // Infinite scroll sentinels.
   useEffect(() => {
     if (board || !connected) return;
     const root = scrollRef.current;
@@ -692,7 +691,7 @@ export const PinterestView = forwardRef<PinterestViewHandle, PinterestViewProps>
       (entries) => {
         if (!entries.some((entry) => entry.isIntersecting)) return;
         const pager = boardsPagerRef.current;
-        if (!pager || errorCode(pager.state().error) === "PINTEREST_QUOTA_LOW") return;
+        if (!pager) return;
         void pager.loadMore();
       },
       { root, rootMargin: "240px" }
@@ -710,7 +709,7 @@ export const PinterestView = forwardRef<PinterestViewHandle, PinterestViewProps>
       (entries) => {
         if (!entries.some((entry) => entry.isIntersecting)) return;
         const pager = pinsPagerRef.current;
-        if (!pager || errorCode(pager.state().error) === "PINTEREST_QUOTA_LOW") return;
+        if (!pager) return;
         void pager.loadMore();
       },
       { root, rootMargin: "240px" }
@@ -723,7 +722,7 @@ export const PinterestView = forwardRef<PinterestViewHandle, PinterestViewProps>
 
   const retryList = () => {
     const pager = board ? pinsPagerRef.current : boardsPagerRef.current;
-    const hasContent = board ? pinsState.items.length > 0 : boardsState.items.length > 0;
+    const hasContent = board ? pinsState.items.length > 0 : visibleBoards.length > 0;
     if (!pager) return;
     if (hasContent) void pager.loadMore();
     else void pager.loadFirst();
@@ -756,14 +755,13 @@ export const PinterestView = forwardRef<PinterestViewHandle, PinterestViewProps>
       />
     );
   } else if (board) {
-    const pinsQuotaLow = errorCode(pinsState.error) === "PINTEREST_QUOTA_LOW";
     body = (
       <>
         <PinterestPinGrid
           language={language}
           columns={layoutPinColumns(pinsState.items, columns)}
           loading={pinsState.loading && pinsState.items.length === 0}
-          error={pinsState.error && !pinsQuotaLow ? t(pinterestErrorMessage(pinsState.error)) : ""}
+          error={pinsState.error ? t(pinterestErrorMessage(pinsState.error)) : ""}
           selectedPinId={selectedPinId}
           onSelectPin={(pin) => {
             setSelectedPinId(pin.id);
@@ -779,27 +777,26 @@ export const PinterestView = forwardRef<PinterestViewHandle, PinterestViewProps>
         {pinsState.loading && pinsState.items.length > 0 ? (
           <div className="pinterest-loading-more" role="status">{t("正在加载更多…")}</div>
         ) : null}
-        {pinsQuotaLow ? <div className="pinterest-quota-note">{t(QUOTA_LOW_TEXT)}</div> : null}
         <div ref={pinsSentinelRef} className="pinterest-sentinel" aria-hidden="true" />
       </>
     );
   } else {
-    const boardsQuotaLow = errorCode(boardsState.error) === "PINTEREST_QUOTA_LOW";
     body = (
       <>
         <PinterestBoardGrid
           language={language}
-          boards={boardsState.items}
+          boards={visibleBoards}
           columns={columns}
-          loading={boardsState.loading && boardsState.items.length === 0}
-          error={boardsState.error && !boardsQuotaLow ? t(pinterestErrorMessage(boardsState.error)) : ""}
+          // A loaded page may be all hidden boards: keep showing the loading
+          // state until a visible board arrives or paging ends.
+          loading={!boardsState.done && !boardsState.error && visibleBoards.length === 0}
+          error={boardsState.error ? t(pinterestErrorMessage(boardsState.error)) : ""}
           onOpenBoard={openBoard}
           onRetry={retryList}
         />
         {boardsState.loading && boardsState.items.length > 0 ? (
           <div className="pinterest-loading-more" role="status">{t("正在加载更多…")}</div>
         ) : null}
-        {boardsQuotaLow ? <div className="pinterest-quota-note">{t(QUOTA_LOW_TEXT)}</div> : null}
         <div ref={boardsSentinelRef} className="pinterest-sentinel" aria-hidden="true" />
       </>
     );
@@ -812,7 +809,7 @@ export const PinterestView = forwardRef<PinterestViewHandle, PinterestViewProps>
     const src = selectedPin.image?.url || selectedPin.thumbnail?.url || selectedPin.video_cover_url;
     return (
       <ImageViewer
-        key={selectedPin.id}
+        assetKey={selectedPin.id}
         width={selectedPin.image?.width || 1}
         height={selectedPin.image?.height || 1}
         src={src || undefined}

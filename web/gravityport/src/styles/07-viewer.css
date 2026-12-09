@@ -34,14 +34,15 @@
   cursor: grab;
 }.app .viewer-stage.dragging {
   cursor: grabbing;
-}.app .viewer-image {
+}.app .viewer-image,
+.app .viewer-underlay {
   position: absolute;
   left: 50%;
   top: 50%;
-  background: #000;
   border-radius: var(--radius-control);
   pointer-events: none;
 }.app video.viewer-image {
+  background: #000;
   /* Native controls need real pointer events (scrubber, volume, play). Images
      keep the none above so they stay drag-proof; the stage handlers also step
      aside for the video so panning never fights the controls. */
@@ -151,7 +152,12 @@
   width: 1px;
   margin: 0 var(--space-1);
   background: var(--ui-line);
-}.app .viewer-event {
+}/* The notice over an open viewer sits one step above the zoom bar (its bottom
+   edge + height) instead of on top of it. */
+.app .toast.toast-over-viewer {
+  bottom: calc(var(--space-3) + var(--space-10) + var(--space-3));
+}
+.app .viewer-event {
   position: absolute;
   z-index: 3;
   bottom: 64px;
@@ -210,6 +216,8 @@
   position: relative;
   z-index: 1;
 }img.viewer-image,
+img.viewer-underlay,
+canvas.viewer-underlay,
 video.viewer-image {
   /* The viewer sizes the media box itself (width/height x zoom); Tailwind's
      preflight max-width: 100% would squeeze a zoomed box to the stage width
@@ -217,6 +225,46 @@ video.viewer-image {
   max-width: none;
   max-height: none;
   object-fit: contain;
+}.app .viewer-placeholder {
+  /* No picture to copy yet: the gallery card's own unloaded colour marks the
+     box, with no spinner and no motion. */
+  background: #000;
+}.app .viewer-loading {
+  /* Only after 150ms with nothing to show: a small static ring, no motion. */
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: var(--space-6);
+  height: var(--space-6);
+  margin: calc(var(--space-6) / -2) 0 0 calc(var(--space-6) / -2);
+  border: 2px solid var(--ui-line);
+  border-top-color: var(--ui-secondary);
+  border-radius: 50%;
+  pointer-events: none;
+}.app .viewer-body {
+  position: absolute;
+  inset: 0;
+}.app .viewer-held-slot {
+  /* Holds the previous picture's own element, clipped to the stage's own box
+     so a zoomed-in picture never spills over the zoom bar or the side buttons. */
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 1;
+}.app .viewer-held {
+  /* The previous picture, kept until the next one has painted. */
+  position: absolute;
+  max-width: none;
+  object-fit: contain;
+  border-radius: var(--radius-control);
+  pointer-events: none;
+  z-index: 1;
+}img.viewer-image {
+  /* No black plate behind pictures: while a preview loads, the thumbnail
+     underlay (background-image set by the viewer) or the stage shows instead. */
+  background-color: transparent;
+}video.viewer-image {
   background: #000;
 }.stack-mark {
   position: absolute;
@@ -325,6 +373,14 @@ video.black-image,
   line-height: var(--space-5);
   resize: none;
   outline: none;
+}
+
+/* Under a note editor that reopened with a draft whose save did not go through. */
+.app .detail-editor-hint {
+  margin: var(--space-1) 0 0;
+  color: var(--ui-muted);
+  font-size: 12px;
+  line-height: var(--space-4);
 }
 
 /* Dragging across the gallery is the marquee, never a native text selection:

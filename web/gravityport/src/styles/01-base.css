@@ -147,6 +147,10 @@ textarea:focus-visible {
   min-height: 0;
   overflow: auto;
   align-items: stretch;
+  /* The app places the view itself (pages landing, list changes, column and
+     width changes, returning to a view); the browser's scroll anchoring must
+     not move it on top of that. */
+  overflow-anchor: none;
 }.asset-card {
   position: relative;
   padding: 0;

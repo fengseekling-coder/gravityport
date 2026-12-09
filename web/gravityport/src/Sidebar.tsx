@@ -6,6 +6,7 @@ import Icon from "./Icon"
 import ToolbarSelect from "./ToolbarSelect"
 import { SMART_SOURCE_GROUPS } from "./tag-display"
 import { PINTEREST_ENTRY } from "./SettingsDialog"
+import { PINTEREST_CONNECT_OPEN } from "./use-pinterest-connection"
 import { LEARNING_LIBRARY_ENTRY } from "./learning-library-entry"
 import type { MosaNavigation } from "./mosa-api"
 
@@ -83,10 +84,9 @@ export function Sidebar(props: SidebarProps) {
                     {label === "所有素材"
                       ? navigation?.total ?? 0
                       : label === "Pinterest"
-                        // Pinterest stays in Trial access (1,000 calls a day shared
-                        // by every user) until Standard access is approved, so the
-                        // count slot says 即将上线 even after boards have loaded.
-                        ? <span className="nav-soon">{tr("即将上线")}</span>
+                        // The count slot stays empty while connections are open;
+                        // with the switch off it says 即将上线.
+                        ? (PINTEREST_CONNECT_OPEN ? null : <span className="nav-soon">{tr("即将上线")}</span>)
                         : label === "待整理"
                           ? navigation?.unorganized ?? 0
                           : label === "收藏"

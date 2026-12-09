@@ -24,7 +24,7 @@ export const DISCORD_INVITE_URL = "https://discord.gg/rArXAShSkQ"
 export const GITHUB_DISCUSSIONS_URL = "https://github.com/fengseekling-coder/gravityport/discussions"
 
 // Pinterest browsing (tasks 135/138/147). The sidebar row and Settings → 连接
-// are shown, the row marked 即将上线 until Standard access; false hides
+// are shown (the row says 即将上线 only while PINTEREST_CONNECT_OPEN is off); false hides
 // both while the view, the connection card, and the local token API stay.
 export const PINTEREST_ENTRY = true
 

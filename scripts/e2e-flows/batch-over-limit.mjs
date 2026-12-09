@@ -116,12 +116,12 @@ function flowSource() {
 
     await waitFor(() => loadedCount() === PAGE_SIZE, 'the first page loads exactly');
 
-    // Count every batch POST and every select-all page from here on.
+    // Count the actual selection requests and mutation chunks.
     if (!window.__origFetch) window.__origFetch = window.fetch.bind(window);
     const previousFetch = window.__origFetch;
     window.__batchPosts = 0;
     window.__batchFailAt = -1;
-    window.__selectPages = 0;
+    window.__selectionRequests = 0;
     window.fetch = async (input, init) => {
       const url = typeof input === 'string' ? input : String(input.url || '');
       if (url.includes('/api/assets/batch')) {
@@ -131,14 +131,15 @@ function flowSource() {
             { status: 500, headers: { 'content-type': 'application/json' } });
         }
       }
-      if (url.includes('limit=250')) window.__selectPages += 1;
+      if (url.includes('fields=selection')) window.__selectionRequests += 1;
       return previousFetch(input, init);
     };
 
     // ── 1) Cross-page select-all picks up the whole 1001-asset result ──
     pressSelectAll();
     await waitFor(() => toastText() === '已选择 ' + TOTAL + ' 项', 'select-all announces the full result');
-    const selectAll = window.__selectPages >= 5 && loadedCount() === PAGE_SIZE;
+    const selectAll = window.__selectionRequests === 1 && loadedCount() === PAGE_SIZE
+      && mountedCards().every(card => card.classList.contains('asset-selected'));
 
     // ── 2) Favorite: two chunks, every row confirmed server-side ──
     await openContextMenu('收藏');
@@ -189,7 +190,7 @@ function flowSource() {
     const retryFinished = window.__batchPosts === 3;
 
     return { selectAll, favoriteChunked, groupChunked, partialTrashHonest, partialDetail, retryFinished,
-      selectPages: window.__selectPages, batchPosts: window.__batchPosts };
+      selectionRequests: window.__selectionRequests, batchPosts: window.__batchPosts };
   })()
   `;
 }

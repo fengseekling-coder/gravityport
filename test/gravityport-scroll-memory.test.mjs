@@ -168,3 +168,16 @@ describe("listChangedInPlace", () => {
     assert.equal(memory.listChangedInPlace(["a", "b"], ["b", "a"]), true);
   });
 });
+
+describe("listAppended", () => {
+  it("reports a page appended at the end", () => {
+    assert.equal(memory.listAppended(["a", "b"], ["a", "b", "c", "d"]), true);
+    assert.equal(memory.listAppended([], ["a"]), true);
+  });
+  it("ignores an identical list and any change before the end", () => {
+    assert.equal(memory.listAppended(["a", "b"], ["a", "b"]), false);
+    assert.equal(memory.listAppended(["a", "b", "c"], ["a", "c"]), false);
+    assert.equal(memory.listAppended(["b", "c"], ["a", "b", "c", "d"]), false);
+    assert.equal(memory.listAppended(["a", "b"], ["b", "a", "c"]), false);
+  });
+});

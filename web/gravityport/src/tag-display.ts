@@ -47,17 +47,6 @@ export function visibleTags(storedTags: string[], sourceType: string): string[] 
   return result
 }
 
-/** Remove one visible tag from the full stored list — hidden system tags and
- * the original order survive, because the delete button only ever names a
- * visible tag and the write-back must go through the complete stored list.
- * Case-insensitive duplicates go too: visibleTags collapsed them into the one
- * label the user clicked, so leaving one behind would make × look broken. */
-export function removeTagFromStored(storedTags: string[], tag: string): string[] {
-  const list = Array.isArray(storedTags) ? storedTags : []
-  const key = String(tag).toLocaleLowerCase()
-  return list.filter(item => String(item).toLocaleLowerCase() !== key)
-}
-
 export type TagFitInput = {
   /** Natural (nowrap) widths of every row item in order; itemWidths[0] is the
    * vendor name when the asset has one — a plain item for fitting purposes. */

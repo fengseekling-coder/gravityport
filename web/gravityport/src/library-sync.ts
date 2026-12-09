@@ -128,6 +128,9 @@ export interface LibrarySyncController {
   /** The view changed: drop the baseline, the pin and any buffered push. */
   reset(): void
   getBaseline(): number | null
+  /** The view no longer holds this card; it stays in the list only because
+   * the viewer is on it. */
+  isPinned(id: string): boolean
   /** True when the loaded window is exactly the library at the baseline:
    * nothing pinned by the viewer and no sync running, waiting or queued.
    * A view left in this state can be shown again as-is on return while the
@@ -162,6 +165,10 @@ const snapshotIsStale = (view: LibrarySyncView, fresh: LibrarySyncView, mutation
   if (fresh.generation !== view.generation) return true
   if (fresh.nextCursor !== view.nextCursor) return true
   if (freshEpoch !== mutationEpoch) return true
+  // The picture the viewer is on decides where a merge may move it: when the
+  // user paged on while the rows were being read, the answer was computed for
+  // a place the viewer has already left.
+  if ((view.viewerOpen || fresh.viewerOpen) && fresh.viewedId !== view.viewedId) return true
   if (fresh.cards.length !== view.cards.length) return true
   for (let index = 0; index < view.cards.length; index += 1) {
     if (fresh.cards[index] !== view.cards[index]) return true
@@ -170,7 +177,7 @@ const snapshotIsStale = (view: LibrarySyncView, fresh: LibrarySyncView, mutation
 }
 
 
-function parseRevisionCounter(token: unknown): number | null {
+export function parseRevisionCounter(token: unknown): number | null {
   const value = Number.parseInt(String(token ?? "").split(":")[0] ?? "", 10)
   return Number.isFinite(value) && value >= 0 ? value : null
 }
@@ -422,6 +429,13 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
           waitForMutationsToSettle()
           break
         }
+        // A local operation (the viewer's delete deciding where to go) took the
+        // stage while the rows were read: it decides first; this merge runs
+        // again once it is done.
+        if (deps.isPaused()) {
+          pendingAfterPause = true
+          break
+        }
 
         const previousIds = view.cards.map(card => card.id)
         // Pins expire when the card really left the library; the viewer
@@ -601,6 +615,9 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
     },
     getBaseline() {
       return baseline
+    },
+    isPinned(id) {
+      return pinned.has(id)
     },
     quiescent() {
       return baseline != null && pinned.size === 0 && !running && settleTimer == null

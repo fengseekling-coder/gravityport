@@ -320,7 +320,7 @@ test("GET /boards/:id/pins answers 400 PINTEREST_BAD_ID on a malformed percent-e
 const ERROR_MAP = [
   ["PINTEREST_NOT_CONNECTED", 401],
   ["PINTEREST_RECONNECT_REQUIRED", 401],
-  ["PINTEREST_QUOTA_LOW", 429],
+  ["PINTEREST_ACCESS_DENIED", 403],
   ["PINTEREST_RATE_LIMITED", 429],
   ["PINTEREST_BAD_ID", 400],
   ["PINTEREST_UNREACHABLE", 504],
@@ -350,3 +350,13 @@ for (const [method, path, routeName] of [
     });
   }
 }
+
+test("PINTEREST_ACCESS_DENIED returns 403 with the Pinterest code", async () => {
+  const error = Object.assign(new Error("denied"), { code: "PINTEREST_ACCESS_DENIED", pinterestCode: 29 });
+  const { handled, res } = await call("GET", "/api/pinterest/boards", {
+    pinterest: makePinterest({ listBoards() { throw error; } }),
+  });
+  assert.equal(handled, true);
+  assert.equal(res.statusCode, 403);
+  assert.deepEqual(JSON.parse(res.endBody), { code: "PINTEREST_ACCESS_DENIED", pinterestCode: 29 });
+});

@@ -26,13 +26,14 @@ import {
   fetchAssetCanvasStates,
   removeGenerationRelation,
   updateAssetCanvasState,
-  updateAssetNote,
   type MosaAsset,
   type MosaAssetCanvasState,
   type MosaAssetCanvasStatePatch,
   type MosaGenerationHistory,
   type MosaVersionRow,
 } from "./mosa-api"
+import { assetNoteDrafts } from "./asset-note-drafts"
+import { CURATION_NOTE_MAX_LENGTH } from "./note-limits"
 import Button from "./ui/Button"
 import Dialog from "./ui/Dialog"
 import Switch from "./ui/Switch"
@@ -79,7 +80,8 @@ type Props = {
   relationDrafts: Record<string, string>
   setRelationDrafts: Dispatch<SetStateAction<Record<string, string>>>
   mutateRelation: (action: () => Promise<unknown>) => Promise<void>
-  onAssetUpdated?: (asset: MosaAsset) => void
+  /** A note was saved from the canvas: the project it was sent for and the library's answer. */
+  onAssetUpdated?: (requestProject: string, asset: MosaAsset) => void
   onClose: () => void
   onOpenAsset: (id: string) => void
   /** Opens the asset's file location (Finder / Explorer), copying the path as a fallback. */
@@ -117,6 +119,12 @@ type NodeDraft = {
   marks?: CanvasMark[]
 }
 
+/** The newer of the card's note and the one this window last saw saved. */
+function newerNote(base: { note: string; noteRevision: string }, saved: { note: string; revision: string } | undefined): string {
+  if (!saved) return base.note
+  return Date.parse(saved.revision) >= Date.parse(base.noteRevision) || Number.isNaN(Date.parse(base.noteRevision)) ? saved.note : base.note
+}
+
 export default function VersionCanvas({
   asset,
   generationHistory,
@@ -151,15 +159,20 @@ export default function VersionCanvas({
   const [savedCanvasStates, setSavedCanvasStates] = useState<
     Record<string, MosaAssetCanvasState>
   >({})
-  const [savedNotes, setSavedNotes] = useState<Record<string, string>>({})
-  const savedNotesRef = useRef<Record<string, string>>({})
+  // The last note this window saw the library accept, with that record's
+  // update time. The note shown, and the one a save is compared with, is the
+  // newer of this and the card's own: a save from another window (or from the
+  // details panel) that the card already shows is never hidden behind it.
+  // The window keeps it (assetNoteDrafts.latestSaved), so a canvas opened after
+  // a save starts from it; the state only re-renders when one arrives.
+  const [savedNotes, setSavedNotes] = useState<Record<string, { note: string; revision: string }>>({})
   const [nodeDrafts, setNodeDrafts] = useState<Record<string, NodeDraft>>({})
   const nodes = useMemo(
     () =>
       doc.nodes.map((base) => {
         const saved = savedCanvasStates[base.assetId]
         const draft = nodeDrafts[base.id]
-        const hasSavedNote = Object.hasOwn(savedNotes, base.assetId)
+        const shownNote = newerNote(base, assetNoteDrafts.latestSaved(project, base.assetId) ?? undefined)
         const savedPosX =
           saved && typeof saved.pos_x === "number" && Number.isFinite(saved.pos_x)
             ? saved.pos_x
@@ -173,11 +186,11 @@ export default function VersionCanvas({
           x: draft?.x ?? savedPosX ?? base.x,
           y: draft?.y ?? savedPosY ?? base.y,
           final: draft?.final ?? (saved ? saved.is_final : base.final),
-          note: draft?.note ?? (hasSavedNote ? savedNotes[base.assetId] : base.note),
+          note: draft?.note ?? shownNote,
           marks: draft?.marks ?? (saved ? saved.marks : base.marks),
         }
       }),
-    [doc.nodes, nodeDrafts, savedCanvasStates, savedNotes],
+    [doc.nodes, nodeDrafts, savedCanvasStates, savedNotes, project],
   )
   const edges = doc.edges
   const [selected, setSelected] = useState<string[]>([
@@ -449,41 +462,55 @@ export default function VersionCanvas({
       })
   }
   const startNoteEdit = (target: CanvasNode) => {
-    const next = { nodeId: target.id, assetId: target.assetId, draft: target.note }
+    // A draft whose save did not go through (here or in the details panel) is
+    // what the editor opens with, not the note that is stored.
+    const kept = assetNoteDrafts.get(project, target.assetId)
+    const next = { nodeId: target.id, assetId: target.assetId, draft: kept ?? target.note }
+    assetNoteDrafts.keep(project, target.assetId, next.draft)
     noteEditRef.current = next
     setNoteEdit(next)
   }
+  // The note goes through the same queue as the details panel (assetNoteDrafts):
+  // one write per asset at a time, in the order they were asked for, so an
+  // older save can never land after a newer one. `seq` tells which commit of
+  // this asset is the newest; only that one decides what the card shows and
+  // whether to say anything, while the library's answers (earlier ones too) are
+  // always passed on, because they are what the library holds.
   const commitNote = (target: { nodeId: string; assetId: string; draft: string }) => {
     if (noteEditRef.current?.nodeId === target.nodeId) {
       noteEditRef.current = null
       setNoteEdit(null)
     }
-    const baseNote =
-      Object.hasOwn(savedNotesRef.current, target.assetId)
-        ? savedNotesRef.current[target.assetId]
-        : doc.nodes.find((item) => item.assetId === target.assetId)?.note || ""
+    const baseNode = doc.nodes.find((item) => item.assetId === target.assetId)
+    const baseNote = baseNode ? newerNote(baseNode, assetNoteDrafts.latestSaved(project, target.assetId) ?? undefined) : ""
     const next = target.draft.trim()
-    if (next === baseNote) return
+    assetNoteDrafts.keep(project, target.assetId, target.draft)
     const seq = (noteSeqRef.current[target.assetId] || 0) + 1
     noteSeqRef.current[target.assetId] = seq
-    patchNode(target.nodeId, { note: next })
-    void updateAssetNote(project, target.assetId, next)
-      .then((updated) => {
-        if (noteSeqRef.current[target.assetId] === seq) {
-          savedNotesRef.current[target.assetId] = updated.note
-          setSavedNotes((old) => ({ ...old, [target.assetId]: updated.note }))
-          clearNodeDraftFields(target.nodeId, ["note"])
-          notify("已保存")
-        }
-        onAssetUpdated?.(updated)
-      })
-      .catch(() => {
-        if (noteSeqRef.current[target.assetId] === seq) {
-          clearNodeDraftFields(target.nodeId, ["note"])
-        }
-        notify("没有保存成功")
-      })
+    if (next !== baseNote) patchNode(target.nodeId, { note: next })
+    void assetNoteDrafts.save(project, target.assetId, baseNote).then((outcome) => {
+      if (outcome.status === "saved") onAssetUpdated?.(project, outcome.saved)
+      if (outcome.status === "failed" && outcome.saved) onAssetUpdated?.(project, outcome.saved)
+      if (noteSeqRef.current[target.assetId] !== seq) return
+      // The card goes back to what the library holds (the saved note arrives
+      // through the subscription below); nothing optimistic stays behind.
+      clearNodeDraftFields(target.nodeId, ["note"])
+      if (outcome.status === "saved" && outcome.draftCleared) notify("已保存")
+      // A draft the user gave up (Esc) while the write was on its way is not
+      // brought back, and there is nothing to say about it.
+      if (outcome.status === "failed" && outcome.retryable) notify("备注没有保存成功，草稿已保留。")
+    })
   }
+  // A note the library accepted from this window, whichever surface saved it.
+  useEffect(
+    () =>
+      assetNoteDrafts.subscribe((notedProject, assetId, saved) => {
+        if (notedProject !== project) return
+        const entry = { note: saved.note, revision: saved.updated_at }
+        setSavedNotes((old) => ({ ...old, [assetId]: entry }))
+      }),
+    [project],
+  )
   const resetLayout = () => {
     const assetIds = docAssetIds
     const prevSavedPos = new Map<string, { pos_x: number | null; pos_y: number | null }>()
@@ -1158,11 +1185,12 @@ export default function VersionCanvas({
           </header>
           <section className={`vc-board-area vc-viewer ${viewerFullscreen ? "is-fullscreen" : ""}`}>
             <ImageViewer
-              key={viewingNode.id}
+              assetKey={viewingNode.id}
               width={viewingNode.width || 768}
               height={viewingNode.height || 1024}
               src={viewingAsset?.preview_url || viewingAsset?.image_url || viewingNode.image}
               originalSrc={viewingAsset?.mediaKind === "video" ? undefined : viewingAsset?.image_url}
+              thumbSrc={viewingAsset?.thumbnail_ready && viewingAsset.thumbnail_url !== viewingAsset.image_url ? viewingAsset.thumbnail_url : undefined}
               isVideo={viewingAsset?.mediaKind === "video"}
               animated={viewingAsset?.animated}
               language={language}
@@ -1680,7 +1708,10 @@ export default function VersionCanvas({
                     label={tr("编辑备注")}
                     placeholder={tr("添加备注")}
                     value={noteEdit.draft}
+                    maxLength={CURATION_NOTE_MAX_LENGTH}
+                    limitHint={tr("备注最多 4000 个字符。")}
                     onChange={(draft) => {
+                      assetNoteDrafts.keep(project, node.assetId, draft)
                       const next = noteEditRef.current
                         ? { ...noteEditRef.current, draft }
                         : { nodeId: node.id, assetId: node.assetId, draft }
@@ -1691,6 +1722,7 @@ export default function VersionCanvas({
                       if (noteEditRef.current) commitNote(noteEditRef.current)
                     }}
                     onCancel={() => {
+                      assetNoteDrafts.discard(project, node.assetId)
                       noteEditRef.current = null
                       setNoteEdit(null)
                     }}

@@ -48,7 +48,8 @@ function pinterestBrowseSource() {
     const image = seeded[0]?.thumbnail_url || seeded[0]?.image_url;
     if (!image) throw new Error('no seeded image url to stand in for Pin pictures');
 
-    // Fake Pinterest API: connected, 3 boards (one private, one without cover), 12 Pins.
+    // Fake Pinterest API: connected, 4 boards (one private, one without cover, one empty
+    // without cover that the list leaves out), 12 Pins.
     const dims = [[600, 900], [900, 600], [600, 600], [600, 800], [800, 600], [600, 900]];
     const pins = Array.from({ length: 12 }, (_, i) => ({
       id: 'p' + i,
@@ -67,6 +68,7 @@ function pinterestBrowseSource() {
       { id: '1001', name: 'Inspiration', description: '', privacy: 'PUBLIC', pin_count: 12, cover_url: image },
       { id: '1002', name: 'Secret board', description: '', privacy: 'SECRET', pin_count: 4, cover_url: image },
       { id: '1003', name: 'Quick saves', description: '', privacy: 'PUBLIC', pin_count: 0, cover_url: '' },
+      { id: '1004', name: 'No cover yet', description: '', privacy: 'PUBLIC', pin_count: 2, cover_url: '' },
     ];
     const realFetch = window.fetch.bind(window);
     const pinterestCalls = [];
@@ -85,6 +87,8 @@ function pinterestBrowseSource() {
     // 1. Board list: gallery top bar without extra buttons, gallery-style cards.
     navButton('Pinterest').click();
     await waitFor(() => qa('.pinterest-board-card').length === 3, 'three board cards');
+    const boardNames = qa('.pinterest-board-card .pinterest-board-name').map((node) => node.textContent.trim());
+    if (boardNames.includes('Quick saves') || !boardNames.includes('No cover yet')) throw new Error('board list should hide the empty coverless board only: ' + JSON.stringify(boardNames));
     if (q('.pinterest-board-header') || q('.pinterest-secondary')) throw new Error('board list still has the old in-page header/pill button');
     if (!qa('.pinterest-board-card .asset-card').length) throw new Error('board covers are not gallery cards');
     if (q('.toolbar .viewer-title') || q('.toolbar .search') || q('.toolbar .column-control')) throw new Error('board list top bar has extra controls: ' + toolbarTitle());

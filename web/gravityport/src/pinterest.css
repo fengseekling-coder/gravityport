@@ -250,13 +250,6 @@
   color: var(--ui-muted);
 }
 
-.pinterest-quota-note {
-  display: flex;
-  justify-content: center;
-  padding: var(--space-3) 0;
-  color: var(--ui-secondary);
-}
-
 .pinterest-sentinel {
   width: 100%;
   height: 1px;
@@ -281,13 +274,6 @@
 /* Shell, head row and buttons come from the shared settings card
    (.settings-section.settings-card, .settings-action-btn); the disconnect
    confirmation is the shared Dialog. */
-
-/* 今日用量：次要信息，说明下一行，数字等宽。 */
-.app .settings-card-desc.pinterest-connection-quota,
-.pinterest-connection-quota {
-  color: var(--ui-muted);
-  font-variant-numeric: tabular-nums;
-}
 
 .pinterest-status-badge {
   display: inline-flex;

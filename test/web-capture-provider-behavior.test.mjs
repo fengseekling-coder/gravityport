@@ -378,12 +378,31 @@ test("Flow prompt association uses the nearby card and fails closed between two 
   const filteredPayload = await capture(filtered);
   assert.equal(filteredPayload.prompt, "A red fox in the snow", "only the visible prose becomes the Prompt");
 
-  // (e) A card longer than 20k characters is not a Prompt source.
+  // (e) A long card is kept whole (Flow briefs run past 20k characters); one
+  // past the 100k read bound is rejected instead of truncated.
+  const long = await createProviderSitesHarness({ autoCapture: true, ...FLOW });
+  const longImage = new FakeProviderImage({ src: "https://lh3.googleusercontent.com/flow-e1.png", rect: visibleRect() });
+  mountFlowRow(long, longImage, [textNode("x".repeat(24_000)), reusePromptButton(long)]);
+  const longPayload = await capture(long);
+  assert.equal(longPayload?.prompt, "x".repeat(24_000), "a 24k-character card is the whole Prompt");
   const huge = await createProviderSitesHarness({ autoCapture: true, ...FLOW });
   const hugeImage = new FakeProviderImage({ src: "https://lh3.googleusercontent.com/flow-e.png", rect: visibleRect() });
-  mountFlowRow(huge, hugeImage, [textNode("x".repeat(20_001)), reusePromptButton(huge)]);
+  mountFlowRow(huge, hugeImage, [textNode("x".repeat(100_001)), reusePromptButton(huge)]);
   const hugePayload = await capture(huge);
   assert.equal(hugePayload, undefined, "an oversized card is rejected instead of truncating");
+
+  // (f) A plain card too large to read to the end yields no Prompt, never its
+  // first part.
+  const deep = await createProviderSitesHarness({ autoCapture: true, ...FLOW });
+  const deepImage = new FakeProviderImage({ src: "https://lh3.googleusercontent.com/flow-f.png", rect: visibleRect() });
+  const deepParts = Array.from({ length: 120 }, (_, index) => {
+    const span = deep.document.createElement("span");
+    span.appendChild(textNode(`part${index}`));
+    return span;
+  });
+  mountFlowRow(deep, deepImage, [...deepParts, reusePromptButton(deep)]);
+  const deepPayload = await capture(deep);
+  assert.equal(deepPayload, undefined, "an unread tail is never recorded as the whole Prompt");
 });
 
 test("generated videos on the AI Studio video surface are captured from media events", async () => {

@@ -197,7 +197,8 @@ test("preload path, module format, security settings, and API surface are stable
   // 10-29 Dependabot #317：smol-toml 1.8.0→1.9.0。
   // 任务 318 更新：加 @electron-forge/plugin-fuses 8.0.1 与 @electron/fuses 2.1.3
   // （打包保险丝：RunAsNode 保持、NodeOptions/Inspect 关、asar 完整性开）。
-  assert.equal(sha256(JSON.stringify(manifest.devDependencies)), "ff7b7f4ec3b91c94644be08f8fd8f1fb398fe432bcd825e342c1e728acf6988c", "package.json devDependencies were not changed by this phase");
+  // 12-02 Dependabot 告警 #28：@electron/asar 4.3.1→4.3.4（打包用的 glob 13→14.0.7）。
+  assert.equal(sha256(JSON.stringify(manifest.devDependencies)), "f50bccd330006d95b701303ef1d7861b9d812ac8a8f110cc054aa2b583d65e32", "package.json devDependencies were not changed by this phase");
   assertPackageLockMatchesManifest(lockfile, manifest, "package-lock.json must preserve dependency identity");
   assert.doesNotMatch(packageJson, /electron-preload-runtime-contract/);
 });

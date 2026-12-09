@@ -386,3 +386,48 @@ body.gp-card-dragging .toast {
 }.import-review .review-more:hover {
   color: var(--ui-text);
 }
+
+/* Operation targets: a view switch that has not returned (or failed) leaves
+   the previous view's cards on screen. The grid is inert in the markup, so
+   they take no click, focus or key; after a short wait they dim, and the
+   loading line or the error with 重试 floats over them. */
+.app .asset-grid {
+  transition: opacity var(--duration-control) var(--ease-out);
+}.app .asset-grid.view-pending {
+  opacity: .45;
+}.app .gallery-view-status {
+  position: absolute;
+  top: var(--space-14);
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--duration-control) var(--ease-out);
+}.app .gallery-view-status[data-shown="true"] {
+  opacity: 1;
+}.app .gallery-view-status .empty-state {
+  padding: var(--space-4) var(--space-6);
+  border-radius: var(--radius-panel);
+  background: var(--ui-raised);
+  box-shadow: var(--ui-shadow);
+}.app .gallery-view-status[data-shown="true"] .empty-state {
+  pointer-events: auto;
+}
+
+/* The move-to-trash confirmation names what it will move: the file for one
+   card, the number of assets for several. */
+.app .delete-modal p.delete-subject {
+  margin-bottom: var(--space-1);
+  color: var(--ui-text);
+  font-weight: 500;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}

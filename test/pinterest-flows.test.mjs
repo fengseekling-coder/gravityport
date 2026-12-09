@@ -16,12 +16,9 @@ function stopServer(server) {
   return new Promise((resolve) => server.close(() => resolve()));
 }
 
-// 7. 额度测试：计数到 900 后 listBoards 抛 PINTEREST_QUOTA_LOW；disconnect 不清零；跨 UTC 日期归零
-test("quota counting reaches soft limit and throws error", async (t) => {
-  const userDataDir = await mkdtemp(join(tmpdir(), "pinterest-quota-"));
-
-  await mkdir(userDataDir, { recursive: true });
-  await writeFile(join(userDataDir, "pinterest-auth.json"), JSON.stringify({
+// 7. 速率限制：没有本机按天计数；只按响应头 x-ratelimit-remaining / reset 暂停
+function seedToken(userDataDir) {
+  return writeFile(join(userDataDir, "pinterest-auth.json"), JSON.stringify({
     access_token: "token123",
     refresh_token: "refresh123",
     access_expires_at: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
@@ -29,128 +26,193 @@ test("quota counting reaches soft limit and throws error", async (t) => {
     scope: "test",
     username: "user1",
   }));
+}
 
-  let requestCount = 0;
-  const pinterest = createServer((req, res) => {
-    const auth = req.headers.authorization;
-    if (!auth?.includes("token")) {
-      res.writeHead(401);
-      res.end();
-      return;
-    }
-    requestCount++;
-    res.writeHead(200, { "Content-Type": "application/json" });
-    res.end(JSON.stringify({ items: [], bookmark: "next" }));
+function fakeFetch(responses, calls) {
+  return async (url) => {
+    calls.push(url);
+    const next = typeof responses === "function" ? responses(calls.length) : responses.shift();
+    const headers = new Map(Object.entries(next.headers || {}).map(([k, v]) => [k.toLowerCase(), v]));
+    return {
+      status: next.status ?? 200,
+      ok: (next.status ?? 200) >= 200 && (next.status ?? 200) < 300,
+      headers: { get: (name) => headers.get(name.toLowerCase()) ?? null },
+      json: async () => {
+        if (next.badJson) throw new Error("bad json");
+        return next.body ?? { items: [], bookmark: "" };
+      },
+    };
+  };
+}
+
+async function makeClient(options = {}) {
+  const userDataDir = await mkdtemp(join(tmpdir(), "pinterest-rate-"));
+  await seedToken(userDataDir);
+  return { userDataDir, client: createPinterestClient({ userDataDir, ...options }) };
+}
+
+test("a thousand-plus requests are never stopped by the local machine", async () => {
+  const calls = [];
+  const { userDataDir, client } = await makeClient({
+    fetchImpl: fakeFetch(() => ({ headers: { "x-ratelimit-remaining": "99", "x-ratelimit-reset": "1" } }), calls),
   });
-
-  const pinterestPort = await startServer(pinterest);
-  process.env.MOSA_PINTEREST_API_BASE = `http://127.0.0.1:${pinterestPort}`;
-
-  // Start with 890 quota used (using initialQuotaUsed)
-  const client = createPinterestClient({ userDataDir, initialQuotaUsed: 890 });
-
-  // First call uses quota 891-900 (10 calls with different bookmarks to bypass cache)
-  for (let i = 0; i < 10; i++) {
-    const result = await client.listBoards({ bookmark: `page_${i}` });
-    assert(result.items !== undefined);
+  for (let i = 0; i < 1100; i++) {
+    await client.listBoards({ bookmark: `page_${i}` });
   }
-
-  // 11th call should throw
-  await assert.rejects(
-    () => client.listBoards({ bookmark: "page_11" }),
-    (err) => err.code === "PINTEREST_QUOTA_LOW"
-  );
-
-  // Pinterest should not receive request after quota limit
-  const countBefore = requestCount;
-  await assert.rejects(() => client.listBoards({ bookmark: "page_12" }));
-  assert.equal(requestCount, countBefore);
-
-  delete process.env.MOSA_PINTEREST_API_BASE;
-  await stopServer(pinterest);
+  assert.equal(calls.length, 1100);
+  assert.equal("quota" in (await client.status()), false);
   await rm(userDataDir, { recursive: true, force: true });
 });
 
-test("disconnect does not reset quota", async (t) => {
-  const userDataDir = await mkdtemp(join(tmpdir(), "pinterest-quota-disconnect-"));
-
-  await mkdir(userDataDir, { recursive: true });
-  await writeFile(join(userDataDir, "pinterest-auth.json"), JSON.stringify({
-    access_token: "token123",
-    refresh_token: "refresh123",
-    access_expires_at: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
-    refresh_expires_at: new Date(Date.now() + 60 * 24 * 60 * 60 * 1000).toISOString(),
-    scope: "test",
-    username: "user1",
-  }));
-
-  const pinterest = createServer((req, res) => {
-    const auth = req.headers.authorization;
-    res.writeHead(auth ? 200 : 401, { "Content-Type": "application/json" });
-    res.end(JSON.stringify({ items: [], bookmark: "next" }));
+test("remaining 0 with a short reset waits that long before the next request", async () => {
+  const calls = [];
+  const sleeps = [];
+  let clock = 1_000_000;
+  const responses = [
+    { headers: { "x-ratelimit-limit": "100, 100;w=1, 1000;w=60", "x-ratelimit-remaining": "0", "x-ratelimit-reset": "3" } },
+    { headers: { "x-ratelimit-remaining": "99", "x-ratelimit-reset": "1" } },
+    { headers: { "x-ratelimit-remaining": "98", "x-ratelimit-reset": "1" } },
+  ];
+  const { userDataDir, client } = await makeClient({
+    fetchImpl: fakeFetch(responses, calls),
+    now: () => clock,
+    sleep: async (ms) => { sleeps.push(ms); clock += ms; },
   });
+  await client.listBoards({ bookmark: "a" });
+  assert.deepEqual(sleeps, []);
+  await client.listBoards({ bookmark: "b" });
+  assert.deepEqual(sleeps, [3000]);
+  assert.equal(calls.length, 2);
+  // The hold is spent once waited out.
+  await client.listBoards({ bookmark: "c" });
+  assert.deepEqual(sleeps, [3000]);
+  await rm(userDataDir, { recursive: true, force: true });
+});
 
-  const pinterestPort = await startServer(pinterest);
-  process.env.MOSA_PINTEREST_API_BASE = `http://127.0.0.1:${pinterestPort}`;
+test("a reset that reads like an epoch holds requests for one minute at most", async () => {
+  const calls = [];
+  let clock = 1_000_000;
+  const { userDataDir, client } = await makeClient({
+    fetchImpl: fakeFetch([{ headers: { "x-ratelimit-remaining": "0", "x-ratelimit-reset": "1796400000" } }, {}], calls),
+    now: () => clock,
+    sleep: async () => {},
+  });
+  await client.listBoards({ bookmark: "a" });
+  await assert.rejects(() => client.listBoards({ bookmark: "b" }), (err) => err.code === "PINTEREST_RATE_LIMITED");
+  clock += 60_000;
+  await client.listBoards({ bookmark: "b" });
+  assert.equal(calls.length, 2);
+  await rm(userDataDir, { recursive: true, force: true });
+});
 
-  const client = createPinterestClient({ userDataDir, initialQuotaUsed: 899 });
-
-  // Use one quota
-  await client.listBoards({ bookmark: "p1" });
-
-  // Disconnect
+test("remaining 0 with a reset beyond the wait limit throws without sending", async () => {
+  const calls = [];
+  const sleeps = [];
+  const clock = 1_000_000;
+  const { userDataDir, client } = await makeClient({
+    fetchImpl: fakeFetch([{ headers: { "x-ratelimit-remaining": "0", "x-ratelimit-reset": "45" } }], calls),
+    now: () => clock,
+    sleep: async (ms) => { sleeps.push(ms); },
+  });
+  await client.listBoards({ bookmark: "a" });
+  await assert.rejects(() => client.listBoards({ bookmark: "b" }), (err) => err.code === "PINTEREST_RATE_LIMITED");
+  assert.equal(calls.length, 1);
+  assert.deepEqual(sleeps, []);
+  // Disconnecting clears the hold.
   await client.disconnect();
-
-  // Try to call again - should still be at limit (cannot get new token, no auth)
-  // (in practice, it will fail because no token, but quota count stays at 900)
-
-  delete process.env.MOSA_PINTEREST_API_BASE;
-  await stopServer(pinterest);
+  await seedToken(userDataDir);
+  const second = createPinterestClient({ userDataDir, fetchImpl: fakeFetch([{}], calls), now: () => clock });
+  await second.listBoards({ bookmark: "c" });
+  assert.equal(calls.length, 2);
   await rm(userDataDir, { recursive: true, force: true });
 });
 
-test("quota resets on UTC date change", async (t) => {
-  const userDataDir = await mkdtemp(join(tmpdir(), "pinterest-quota-reset-"));
-
-  await mkdir(userDataDir, { recursive: true });
-  await writeFile(join(userDataDir, "pinterest-auth.json"), JSON.stringify({
-    access_token: "token123",
-    refresh_token: "refresh123",
-    access_expires_at: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
-    refresh_expires_at: new Date(Date.now() + 60 * 24 * 60 * 60 * 1000).toISOString(),
-    scope: "test",
-    username: "user1",
-  }));
-
-  const pinterest = createServer((req, res) => {
-    const auth = req.headers.authorization;
-    res.writeHead(auth ? 200 : 401, { "Content-Type": "application/json" });
-    res.end(JSON.stringify({ items: [], bookmark: "" }));
+test("disconnect clears a pending rate-limit hold", async () => {
+  const calls = [];
+  const clock = 1_000_000;
+  const { userDataDir, client } = await makeClient({
+    fetchImpl: fakeFetch([
+      { headers: { "x-ratelimit-remaining": "0", "x-ratelimit-reset": "45" } },
+      {},
+    ], calls),
+    now: () => clock,
   });
-
-  const pinterestPort = await startServer(pinterest);
-  process.env.MOSA_PINTEREST_API_BASE = `http://127.0.0.1:${pinterestPort}`;
-
-  const now1 = Date.now();
-  const client = createPinterestClient({ userDataDir, initialQuotaUsed: 899, now: () => now1 });
-
-  // Use to quota limit
-  await client.listBoards({ bookmark: "p1" });
-
-  // Should fail at limit
-  await assert.rejects(() => client.listBoards({ bookmark: "p2" }));
-
-  // Now simulate next UTC date (24 hours + 1 minute)
-  const now2 = now1 + 24 * 60 * 60 * 1000 + 60 * 1000;
-  const client2 = createPinterestClient({ userDataDir, now: () => now2 });
-
-  // Should succeed (quota reset)
-  const result = await client2.listBoards({ bookmark: "p3" });
-  assert(result.items !== undefined);
-
-  delete process.env.MOSA_PINTEREST_API_BASE;
-  await stopServer(pinterest);
+  await client.listBoards({ bookmark: "a" });
+  await client.disconnect();
+  await seedToken(userDataDir);
+  await client.listBoards({ bookmark: "b" });
+  assert.equal(calls.length, 2);
   await rm(userDataDir, { recursive: true, force: true });
+});
+
+test("missing or garbled rate-limit headers never block", async () => {
+  const calls = [];
+  const sleeps = [];
+  const garbled = [
+    {},
+    { headers: { "x-ratelimit-remaining": "0" } },
+    { headers: { "x-ratelimit-reset": "30" } },
+    { headers: { "x-ratelimit-remaining": "abc", "x-ratelimit-reset": "xyz" } },
+    { headers: { "x-ratelimit-remaining": "0", "x-ratelimit-reset": "soon" } },
+  ];
+  const { userDataDir, client } = await makeClient({
+    fetchImpl: fakeFetch([...garbled, {}], calls),
+    now: () => 1_000_000,
+    sleep: async (ms) => { sleeps.push(ms); },
+  });
+  for (let i = 0; i < garbled.length + 1; i++) {
+    await client.listBoards({ bookmark: `p${i}` });
+  }
+  assert.equal(calls.length, garbled.length + 1);
+  assert.deepEqual(sleeps, []);
+  await rm(userDataDir, { recursive: true, force: true });
+});
+
+test("403 throws PINTEREST_ACCESS_DENIED with the numeric Pinterest code and a clean log line", async () => {
+  const warnings = [];
+  const originalWarn = console.warn;
+  console.warn = (...args) => warnings.push(args.join(" "));
+  try {
+    const cases = [
+      { call: (c) => c.listBoards({ bookmark: "" }), kind: "boards" },
+      { call: (c) => c.listBoardPins("1234567890"), kind: "pins" },
+    ];
+    for (const { call, kind } of cases) {
+      const calls = [];
+      const { userDataDir, client } = await makeClient({
+        fetchImpl: fakeFetch([{ status: 403, body: { code: 29, message: "secret board text @someone" } }], calls),
+      });
+      await assert.rejects(() => call(client), (err) => err.code === "PINTEREST_ACCESS_DENIED" && err.pinterestCode === 29);
+      const line = warnings.at(-1);
+      assert.match(line, /403/);
+      assert.match(line, /29/);
+      assert.match(line, new RegExp(kind));
+      assert.doesNotMatch(line, /1234567890|token123|user1|secret|someone/);
+      await rm(userDataDir, { recursive: true, force: true });
+    }
+
+    // Unreadable body or non-numeric code: still denied, no code.
+    for (const next of [{ status: 403, badJson: true }, { status: 403, body: { code: "29" } }]) {
+      const { userDataDir, client } = await makeClient({ fetchImpl: fakeFetch([next], []) });
+      await assert.rejects(() => client.listBoards(), (err) => err.code === "PINTEREST_ACCESS_DENIED" && err.pinterestCode === undefined);
+      await rm(userDataDir, { recursive: true, force: true });
+    }
+
+    // 403 on the retry after a 401 (token refresh in between) and after a 429.
+    for (const sequence of [
+      [{ status: 401 }, { body: { access_token: "n", expires_in: 3600, refresh_token: "r" } }, { status: 403, body: { code: 7 } }],
+      [{ status: 429 }, { status: 403, body: { code: 7 } }],
+    ]) {
+      const { userDataDir, client } = await makeClient({
+        fetchImpl: fakeFetch(sequence, []),
+        sleep: async () => {},
+      });
+      await assert.rejects(() => client.listBoards(), (err) => err.code === "PINTEREST_ACCESS_DENIED" && err.pinterestCode === 7);
+      await rm(userDataDir, { recursive: true, force: true });
+    }
+  } finally {
+    console.warn = originalWarn;
+  }
 });
 
 // 8. 429 测试：Retry-After: 1 重试成功；连续两次 429 失败；日期字符串按 2 秒

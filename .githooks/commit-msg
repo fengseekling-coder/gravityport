@@ -1,0 +1,5 @@
+#!/bin/sh
+# Commit message gate: English conventional commits, and no version bump outside a release commit
+# (both only when the machine-local guards are on). Installed together with pre-commit.
+ROOT="$(git rev-parse --show-toplevel)"
+exec node "$ROOT/scripts/guard-commit-message.mjs" "$1"

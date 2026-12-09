@@ -146,6 +146,28 @@ MCP 导入接受任意本地绝对路径：`asset_create` 允许导入任意绝�
 - `generation_relation_record`、`generation_lineage`
 - `stack_create`、`stack_add_assets`、`stack_rename`、`stack_remove_assets`、`stack_dissolve`、`stack_get`、`stack_list`
 
+标签有三种写法（`lib/asset-tags.mjs`，HTTP `PATCH /api/assets/:projectId/:assetId` 与 `asset_update_metadata` 共用）：
+`addTags` / `removeTags`（MCP 为 `add_tags` / `remove_tags`）是对「写入时素材当前标签」的增减，在写事务里读取再应用，
+界面和 AI 助手同时改同一张图也都保留；HTTP 的 `tags` 加 `baseTags`（调用方读到的旧列表）先换算成同样的增减；
+只传 `tags` 仍是整组替换。已有的标签再加、没有的标签再删都不算改动，不写库也不发同步事件；
+同一个标签既加又删回 400（`TAG_CHANGE_CONFLICT`），增减字段与 `tags` 混用回 400（`TAG_CHANGE_INVALID`）。
+`tags`、`baseTags`、`addTags`、`removeTags` 只要出现就必须是字符串数组，显式 `null` 和别的类型一律 400
+（`TAG_CHANGE_INVALID`），不当作「没传」，也就不会有「求差请求悄悄变成整表替换」；只给 `baseTags` 不给 `tags` 同样 400。
+这套校验与下面的上限都在 `lib/asset-tags.mjs`，HTTP、MCP、两种存储后端共用：库里原来没有的标签，去首尾空白后最长 64 个字符
+（`TAG_TOO_LONG`，不截断）；写入若带进新标签，结果不得超过 200 个（`TAG_LIMIT_EXCEEDED`，增量添加也算；这条在写入事务内判断，不是素材的绝对上限）；
+请求里每个数组（`tags`、`baseTags`、`addTags`、`removeTags`）本身最多 1000 项（`TAG_CHANGE_INVALID`，防滥用的入口护栏，MCP `maxItems` 同为 1000），与 200 的结果上限分开。
+只删不加、整表原样写回、从超长列表里删减永远允许，无论库里已有多少标签；但标签多于 1000 个的素材，整表原样写回或带全量基线都会先被数组护栏拒绝，需要分批 `remove_tags` 删到 1000 以内。素材上已有的超长标签可以保留、随整表写回或删除。界面输入框的 32 字符上限比服务端更严，不动。
+整表 `tags` 经去空白、大小写合并后与库里现有列表完全相同（标签、顺序、拼写）时，不写库、不记版本；旧 JSON 后端的整表替换
+与 SQLite 一样去空白并合并大小写变体。整表写法仍是覆盖：持有旧列表的调用方会抹掉别人刚加的标签，所以 MCP 工具说明明确
+建议用 `add_tags` / `remove_tags`。
+
+备注（`PATCH /api/assets/:project/:asset/curation`，存为 `curation_note`）去首尾空白后最长 4000 个字符，超过回 400
+（`NOTE_TOO_LONG`），不截断；`normalizeAssetCuration` 里的截断只是内部路径的最后防线，目前没有别的写入口依赖它。
+通用元数据 PATCH 若带 `curation_note` 也走同一道长度检查（超长回 400、原备注不变）；界面和 MCP 都不经这条路写备注，它只是不留旁路。
+MCP 没有写备注的工具。界面把备注草稿存在 `assetNoteDrafts`（详情栏与版本画布共用）：同一素材同一时间只有一个写请求、
+按提交顺序写，每次提交在按下保存那一刻冻结文本，排队中的提交只发自己的文本，之后继续输入或按 Esc 只影响尚未提交的草稿；重试按钮绑定具体那次提交，被更新的提交取代或文本已被后来者写入后就不再出现、已出现的失效；回执只结清它冻结的那一份草稿（草稿一改就换新，同文的新草稿、`forget` 之后重开的草稿不被旧回执带走）；排在失败提交后面的提交不按「无变化」跳过，直接发送；草稿被结清、放弃或作废都会通知订阅方，已显示的重试提示随之撤下；本窗口最近成功保存的备注按项目加素材记在 `assetNoteDrafts`（最多 200 条），画布挂载时从它起步；画布与详情栏各自取「卡片当前备注」和「本窗口最近一次成功保存」中更新的一份显示，任一处保存成功都会关掉另一处过期的草稿编辑框；服务端返回的备注与发出的文本不一致就不清草稿、按保存失败处理；素材进回收站或被永久删除时草稿和挂起的重试一并作废。
+迟到的标签、备注响应只按字段、按服务端 `updated_at` 的先后、且只合并进发请求时的项目里同一素材的卡片（`asset-responses.ts`）。
+
 `asset_list` 与 `asset_search` 的返回在 MCP 输出层瘦身（#376）：每张素材只带固定字段的精简摘要
 （`id`、`file_name`、`media_kind`、`width`、`height`、`prompt_excerpt`（前 80 字）、`group`、
 `tags`、`rating`、`favorite`、`created_at`、`stack`（只留 `{ id, name }`，不在堆叠里就没有这个键）、

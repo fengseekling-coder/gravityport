@@ -21,7 +21,7 @@
 //
 // node rehearse-update.mjs --from-src <dir> --writer-src <dir> --root <dir>
 //   --from-version <v> --to-version <v> --zip <update zip> --identity <build-identity.json>
-//   --app-name <MOSA.app|GravityPort.app> --feed-url <url> --private-key <pem> [--port 43617]
+//   --app-name <MOSA.app|GravityPort.app> --feed-url <url> --private-key <pem> [--port 43717]
 import { execFileSync, spawn } from "node:child_process";
 import { createReadStream, existsSync, readFileSync, statSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
@@ -34,7 +34,7 @@ const { values: args } = parseArgs({
     "from-src": { type: "string" }, "writer-src": { type: "string" }, root: { type: "string" },
     "from-version": { type: "string" }, "to-version": { type: "string" }, zip: { type: "string" },
     identity: { type: "string" }, "app-name": { type: "string" }, "feed-url": { type: "string" },
-    "private-key": { type: "string" }, port: { type: "string", default: "43617" },
+    "private-key": { type: "string" }, port: { type: "string", default: "43717" },
   },
 });
 const root = resolve(args.root);

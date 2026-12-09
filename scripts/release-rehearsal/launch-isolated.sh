@@ -11,7 +11,7 @@ set -eu
 APP="$1"
 shift
 ROOT="${REHEARSAL_ROOT:?REHEARSAL_ROOT is required}"
-PORT="${REHEARSAL_PORT:-43617}"
+PORT="${REHEARSAL_PORT:-43717}"
 NAME=$(basename "$APP" .app)
 mkdir -p "$ROOT/user-data" "$ROOT/library" "$ROOT/logs"
 # Task 346: give every isolated launch its own packaged quiet token and write

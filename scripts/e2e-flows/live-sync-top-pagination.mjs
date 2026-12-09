@@ -64,28 +64,47 @@ ${PAGE_WAIT_SOURCE}
     const loadedCount = () => Number(grid()?.getAttribute('data-loaded-assets') || 0);
     const assetsPath = (name) => { try { return new URL(name).pathname } catch { return name } };
     const deltaCalls = (path) => performance.getEntriesByType('resource').filter(entry => assetsPath(entry.name) === path).length;
+    // Diagnostics for a failed run: every gallery page the app pulled (an
+    // observer, because the resource buffer stops at 250 entries and the
+    // settle loop below fills it) and the loaded count at each step.
+    const pagePulls = [];
+    new PerformanceObserver((list) => {
+      for (const entry of list.getEntries()) {
+        if (entry.name.includes('/api/assets?') && entry.name.includes('view=gallery') && entry.name.includes('cursor=')) pagePulls.push(Math.round(entry.startTime));
+      }
+    }).observe({ type: 'resource', buffered: true });
+    const timeline = [];
+    const mark = (step) => timeline.push({ step, t: Math.round(performance.now()), loaded: loadedCount(), pulls: pagePulls.length });
 
     // 1. 等待第一页加载完成
     await waitFor(() => loadedCount() === ${PAGE_SIZE}, 'first page loaded');
 
     // 2. 向下滚动使加载素材数量超过 320 张（激活虚拟化窗口）
+    // One page per nudge, and the reader leaves the bottom at once. A reader
+    // still at the bottom when a page lands makes the app pull the next one
+    // right after rendering it, before this loop looks again; a fast run then
+    // loaded the whole library here and left step 5 no page to pull (420 of
+    // 420 on both CI runners). A nudge the app ignores (a page still in flight,
+    // the window not settled yet) is simply repeated.
     const scroller = grid();
-    // Keep scrolling for the whole wait: a slow runner (still filling
-    // thumbnails) may need more than a few seconds per page, and a page that
-    // lands after the last nudge would otherwise never trigger the next one.
     const scrollDeadline = Date.now() + 30000;
     while (loadedCount() <= 320 && Date.now() < scrollDeadline) {
+      const before = loadedCount();
       scroller.scrollTop = scroller.scrollHeight;
       scroller.dispatchEvent(new Event('scroll'));
-      await sleep(180);
+      scroller.scrollTop = 0;
+      const pageDeadline = Math.min(scrollDeadline, Date.now() + 2000);
+      while (loadedCount() === before && Date.now() < pageDeadline) await sleep(50);
     }
     if (loadedCount() <= 320) throw new Error('Timed out waiting for loaded more than 320 cards (' + loadedCount() + ' loaded)');
     const topLoaded = loadedCount();
+    mark('past-320');
 
     // 3. 回到顶部
     scroller.scrollTop = 0;
     scroller.dispatchEvent(new Event('scroll'));
     await sleep(300);
+    mark('at-top');
 
     // 4. 收藏首张素材，统计期间 gallery-rows 请求数
     // The seeded cards queue derivative work that journals its own library
@@ -136,6 +155,7 @@ ${PAGE_WAIT_SOURCE}
       await sleep(300);
     };
     await waitAllSettled();
+    mark('settled');
     const beforeRows = deltaCalls('/api/gallery-rows');
     const beforeChanges = deltaCalls('/api/library-changes');
     await api('/api/assets/default/' + ${JSON.stringify(targetCardId)} + '/favorite', 'POST');
@@ -153,7 +173,9 @@ ${PAGE_WAIT_SOURCE}
     // 5. 再次滚到底部，验证翻页机制未卡死，能正常继续向下翻页加载
     // Keep scrolling for the whole wait (same as step 2): a page that lands
     // after the last nudge would otherwise read as pagination being stuck.
+    mark('favorited');
     const loadedBeforeScroll = loadedCount();
+    if (loadedBeforeScroll >= ${SEED_TOTAL}) throw new Error('premise: all ' + loadedBeforeScroll + ' cards were loaded before step 5, so there is no page left to pull; timeline ' + JSON.stringify(timeline) + ', page pulls at ' + JSON.stringify(pagePulls));
     const resumeDeadline = Date.now() + 30000;
     while (loadedCount() <= loadedBeforeScroll && Date.now() < resumeDeadline) {
       scroller.scrollTop = scroller.scrollHeight;
@@ -162,7 +184,8 @@ ${PAGE_WAIT_SOURCE}
     }
     const finalLoaded = loadedCount();
     const paginationContinued = finalLoaded > loadedBeforeScroll;
-    if (!paginationContinued) throw new Error('Timed out waiting for pagination to continue (' + finalLoaded + ' loaded, was ' + loadedBeforeScroll + ')');
+    mark('end');
+    if (!paginationContinued) throw new Error('Timed out waiting for pagination to continue (' + finalLoaded + ' loaded, was ' + loadedBeforeScroll + '); timeline ' + JSON.stringify(timeline) + ', page pulls at ' + JSON.stringify(pagePulls));
 
     return {
       topLoaded,
@@ -172,6 +195,7 @@ ${PAGE_WAIT_SOURCE}
       loadedBeforeScroll,
       finalLoaded,
       paginationContinued,
+      timeline,
     };
   })()`;
 }

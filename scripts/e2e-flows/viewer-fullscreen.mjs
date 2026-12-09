@@ -181,7 +181,7 @@ ${PAGE_WAIT_SOURCE}
     const stageFillsViewer = Math.abs(stageRect.bottom - viewerRect().bottom) <= 1;
     const controls = () => document.querySelector('.viewer-controls');
     await waitFor(() => controls()?.classList.contains('is-idle') && getComputedStyle(controls()).opacity === '0', 'zoom bar faded after the pointer rested', 6000);
-    document.querySelector('.image-viewer').dispatchEvent(new PointerEvent('pointermove', { bubbles: true, clientX: 200, clientY: 200 }));
+    document.querySelector('.image-viewer .viewer-stage').dispatchEvent(new PointerEvent('pointermove', { bubbles: true, clientX: 200, clientY: 200 }));
     await waitFor(() => !controls()?.classList.contains('is-idle'), 'zoom bar back on pointer movement');
     const controlsAutoHide = stageFillsViewer;
 

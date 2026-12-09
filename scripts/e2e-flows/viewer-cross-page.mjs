@@ -22,7 +22,9 @@ export async function run(ctx) {
       created += batch;
     }
     const result = await ctx.runInPage(server, crossPageSource(), { windowSize: [1440, 940] });
-    if (result?.initialTitle !== "100 / 100" || result?.crossedTitle !== "101 / 110") {
+    // The position counts the whole view (110) from the start, not the page
+    // loaded so far.
+    if (result?.initialTitle !== "100 / 110" || result?.crossedTitle !== "101 / 110") {
       throw new Error(`viewer-cross-page result: ${JSON.stringify(result)}`);
     }
     return result;

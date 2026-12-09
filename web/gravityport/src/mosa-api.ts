@@ -850,12 +850,15 @@ function buildAssetParams(q: AssetQuery, options: { limit: number; cursor?: stri
   return params
 }
 
-export async function fetchAssetPage(q: AssetQuery, options: { limit?: number; cursor?: string; includeTotal?: boolean; signal?: AbortSignal } = {}): Promise<AssetPage> {
-  const params = buildAssetParams(q, { limit: options.limit ?? 100, cursor: options.cursor, includeTotal: options.includeTotal })
-  const path = q.stackId
+function assetPagePath(q: AssetQuery, params: URLSearchParams) {
+  return q.stackId
     ? `/api/asset-stacks/${e(q.stackId)}/assets?${params}`
     : `/api/assets?${params}&view=gallery`
-  const data = await requestJson<JsonValue>(path, { signal: options.signal })
+}
+
+export async function fetchAssetPage(q: AssetQuery, options: { limit?: number; cursor?: string; includeTotal?: boolean; signal?: AbortSignal } = {}): Promise<AssetPage> {
+  const params = buildAssetParams(q, { limit: options.limit ?? 100, cursor: options.cursor, includeTotal: options.includeTotal })
+  const data = await requestJson<JsonValue>(assetPagePath(q, params), { signal: options.signal })
   const page = (data.page && typeof data.page === "object" ? data.page : {}) as JsonValue
   const stackRaw = data.stack && typeof data.stack === "object" ? (data.stack as JsonValue) : null
   return {
@@ -871,6 +874,23 @@ export async function fetchAssetPage(q: AssetQuery, options: { limit?: number; c
         cover_asset_id: stackRaw.cover_asset_id ? String(stackRaw.cover_asset_id) : null,
       }
       : null,
+  }
+}
+
+export async function fetchAssetSelectionPage(
+  q: AssetQuery,
+  options: { limit: number; cursor?: string; includeTotal: boolean; signal: AbortSignal },
+) {
+  const params = buildAssetParams(q, options)
+  params.set("fields", "selection")
+  const data = await requestJson<{
+    assets?: Array<{ id: string; image_path?: string; stack?: { id: string } }>
+    page?: { nextCursor?: string | null; total?: number | null }
+  }>(assetPagePath(q, params), { signal: options.signal })
+  return {
+    assets: Array.isArray(data.assets) ? data.assets : [],
+    nextCursor: data.page?.nextCursor ?? null,
+    total: data.page?.total ?? null,
   }
 }
 
@@ -969,9 +989,11 @@ export async function fetchGalleryRows(
     scope: query.scope,
     query: query.query,
     sort: query.sort,
-    facets: { group: query.group || "" },
+    // The source rides inside `facets`, where the server reads it; sent beside
+    // it, a source view reconciled against the whole project (foreign rows and
+    // the project's total).
+    facets: { group: query.group || "", ...(query.source ? { source: query.source } : {}) },
     ...(query.mediaKind !== "all" ? { mediaKind: query.mediaKind } : {}),
-    ...(query.source ? { source: query.source } : {}),
     ...(query.learningLibrary ? {
       learningLibrary: query.learningLibrary,
       ...(query.learningEntry ? { learningEntry: query.learningEntry } : {}),
@@ -1024,9 +1046,23 @@ export async function toggleAssetFavorite(project: string, id: string) {
   return normalizeAsset(result.asset || {}, project)
 }
 
-export async function updateAssetMetadata(project: string, id: string, patch: { tags?: string[]; prompt?: string; references?: MosaReference[] }) {
+export async function updateAssetMetadata(project: string, id: string, patch: { prompt?: string; references?: MosaReference[] }) {
   const result = await requestJson<{ asset?: JsonValue }>(`/api/assets/${e(project)}/${e(id)}`, {
     method: "PATCH", body: patch as JsonValue,
+  })
+  return normalizeAsset(result.asset || {}, project)
+}
+
+/** Adds and/or removes tags. Only the change is sent: the library applies it
+ * to the tags the asset has at that moment, so a tag added meanwhile from
+ * another window or by an assistant stays. The answer carries the resulting
+ * list, which may hold more than this window knew about. */
+export async function changeAssetTags(project: string, id: string, change: { add?: string[]; remove?: string[] }) {
+  const body: JsonValue = {}
+  if (change.add?.length) body.addTags = change.add
+  if (change.remove?.length) body.removeTags = change.remove
+  const result = await requestJson<{ asset?: JsonValue }>(`/api/assets/${e(project)}/${e(id)}`, {
+    method: "PATCH", body,
   })
   return normalizeAsset(result.asset || {}, project)
 }

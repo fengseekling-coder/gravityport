@@ -199,10 +199,12 @@ function pageSource(proresId, tiffB64, heicB64, heicAvailable) {
     videoCard.scrollIntoView({ block: 'center' });
     videoCard.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
     await waitFor(() => document.querySelector('.image-viewer'), 'viewer opens for the video');
-    const message = await waitFor(() => {
-      const stage = document.querySelector('.viewer-missing p');
-      return stage ? stage.textContent : null;
-    }, 'viewer error message appears');
+    const stageText = () => document.querySelector('.viewer-missing p')?.textContent || null;
+    await waitFor(() => stageText(), 'viewer error message appears');
+    // The stage shows the general wording the moment the media fails and
+    // names the cause once the probe has asked about the file: read that one.
+    try { await waitFor(() => stageText() && stageText() !== '这个素材暂时显示不了', 'viewer error message names the cause', 10000); } catch (error) { /* judged by the caller */ }
+    const message = stageText();
     scenes.proresImported = true;
     scenes.proresMessage = message;
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));

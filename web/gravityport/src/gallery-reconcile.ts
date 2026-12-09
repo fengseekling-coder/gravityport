@@ -453,3 +453,91 @@ export function focusAfterRemoval(
   if (originalIndex < 0) return ""
   return nextIds[Math.min(originalIndex, nextIds.length - 1)]
 }
+
+/** Where the open viewer lands when the card it shows leaves the list it pages
+ * through because of the user's own action (moved to the trash, restored out
+ * of the trash, permanently deleted). The card now sitting at its old
+ * position — the viewer's next — wins; after the last loaded card it is the
+ * nearest previous one. `needsMore` is true when no card after the viewed one
+ * survives: with another page still on the server the caller loads it first,
+ * so the viewer steps into it instead of stepping back. An empty result means
+ * nothing is left to show. */
+export function viewerSuccessorAfterRemoval(
+  previousIds: readonly string[],
+  viewedId: string,
+  removedIds: ReadonlySet<string>,
+): { id: string; needsMore: boolean } {
+  const index = previousIds.indexOf(viewedId)
+  if (index < 0) {
+    const first = previousIds.find(id => !removedIds.has(id))
+    return { id: first ?? "", needsMore: false }
+  }
+  for (let next = index + 1; next < previousIds.length; next += 1) {
+    if (!removedIds.has(previousIds[next])) return { id: previousIds[next], needsMore: false }
+  }
+  for (let before = index - 1; before >= 0; before -= 1) {
+    if (!removedIds.has(previousIds[before])) return { id: previousIds[before], needsMore: true }
+  }
+  return { id: "", needsMore: true }
+}
+
+/** How many cards the current view holds, for a "3 / N" position. The loaded
+ * window is the whole view once no page is pending; until then the server's
+ * count of the view stands in for the part not loaded yet, and never falls
+ * below what is already on hand. */
+export function viewCardTotal(loaded: number, hasMore: boolean, serverTotal: number | null | undefined): number {
+  if (!hasMore || serverTotal == null || !Number.isFinite(serverTotal)) return loaded
+  return Math.max(loaded, Math.floor(serverTotal))
+}
+
+/** How many cards a confirmed removal takes out of the view's count. A loaded
+ * card counts once, unless the view had already let it go and only the viewer
+ * was keeping it on screen (`heldOutside`): the server's count dropped it when
+ * it left. `oneCardPerId` is a view where every asset is its own card (inside
+ * a stack): there the removed ids beyond the loaded pages are cards of this
+ * view too, as a selection made across pages reaches them. */
+export function removedCardCount(input: {
+  loadedIds: readonly string[]
+  gone: ReadonlySet<string>
+  heldOutside: (id: string) => boolean
+  oneCardPerId: boolean
+}): number {
+  let count = 0
+  let loadedGone = 0
+  for (const id of input.loadedIds) {
+    if (!input.gone.has(id)) continue
+    loadedGone += 1
+    if (!input.heldOutside(id)) count += 1
+  }
+  if (input.oneCardPerId) count += input.gone.size - loadedGone
+  return count
+}
+
+/** May the total a later page carries replace the view's? Only when that page
+ * is no older than what the list has already merged (its revision is not
+ * behind the sync baseline), and none of this client's own writes moved while
+ * it was on its way: their effect is in the local count already and may be
+ * missing from the page. */
+export function pageTotalIsCurrent(input: {
+  pageRevision: number | null
+  baseline: number | null
+  epochAtRequest: number
+  epochNow: number
+}): boolean {
+  if (input.pageRevision == null || input.baseline == null) return false
+  if (input.epochAtRequest !== input.epochNow) return false
+  return input.pageRevision >= input.baseline
+}
+
+/** The loaded list with a freshly fetched page appended. A row already in the
+ * list is not added twice, and a row this client has removed since the page
+ * was requested (`removed`) is not added back: a slow page that was read before
+ * the removal must not bring it back to life. */
+export function mergeNextPage<T extends { id: string }>(
+  current: readonly T[],
+  pageRows: readonly T[],
+  removed: ReadonlySet<string>,
+): T[] {
+  const seen = new Set(current.map(item => item.id))
+  return [...current, ...pageRows.filter(item => !seen.has(item.id) && !removed.has(item.id))]
+}

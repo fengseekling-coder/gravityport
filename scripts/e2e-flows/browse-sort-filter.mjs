@@ -37,11 +37,11 @@ function browseSource() {
 ${PAGE_WAIT_SOURCE}
     const cardLabels = () => Array.from(document.querySelectorAll('.asset-card')).map((card) => card.getAttribute('aria-label') || '');
     const settled = () => !document.querySelector(".empty-state[role='status']");
-    function setSearch(value) {
-      const input = document.querySelector('.search input');
+    function setSearch(value, input = {}) {
+      const field = document.querySelector('.search input');
       const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
-      setter.call(input, value);
-      input.dispatchEvent(new Event('input', { bubbles: true }));
+      setter.call(field, value);
+      field.dispatchEvent(new InputEvent('input', { bubbles: true, ...input }));
     }
     ${TOOLBAR_SELECT_SOURCE}
     async function chooseToolbarOption(label, optionText) {
@@ -63,6 +63,17 @@ ${PAGE_WAIT_SOURCE}
     setSearch('browse flow');
     await waitFor(() => settled() && cardLabels().length === 3, 'search keeps all browse cards');
     const searchCount = cardLabels().length;
+
+    const searchField = document.querySelector('.search input');
+    searchField.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+    setSearch('unfinished-composition', { isComposing: true, data: 'unfinished-composition' });
+    await new Promise((resolve) => setTimeout(resolve, 300)); /* e2e-sleep: Cross the 180ms search debounce while composition is still active. */
+    if (cardLabels().length !== 3) throw new Error('Search replaced results during composition');
+    setSearch('browse flow alpha', { isComposing: true, data: 'alpha' });
+    searchField.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: 'alpha' }));
+    await waitFor(() => cardLabels().length === 1 && cardLabels()[0].includes('alpha'), 'IME commits the final search');
+    setSearch('browse flow', { inputType: 'insertFromPaste', data: 'browse flow' });
+    await waitFor(() => settled() && cardCount3(), 'pasting a search refreshes the gallery');
 
     // Media-kind filter: images stay, videos endpoint stays empty for seeds.
     await chooseToolbarOption('类型与排序', '视频');

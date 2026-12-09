@@ -433,3 +433,103 @@ test("automatic capture still ignores an enlarged /asb/ preview without a media 
   assert.equal(ingests.length, 1, "only the tile is captured; its preview would store the same image twice");
   assert.equal(ingests[0].message.payload.imageUrl, asbOriginalUrl("ANqvLO-token-1"));
 });
+
+// 2026-12-08 real project page (flow.google.com/project/<uuid>): a batch row
+// is div.batch-container > [div.batch-tiles-section (the tiles),
+// flow-batch-info]. flow-batch-info holds flow-expandable-prompt >
+// div.expandable-prompt-container (the Prompt, 22k–24k characters there),
+// then div.batch-toolbar (buttons), a chip, and div.below-toolbar >
+// div.metadata > div.metadata-row (model, date, a glyph, the aspect ratio).
+function mountBatch(harness, img, { promptChildren = [], promptElements = 1 } = {}) {
+  const doc = harness.document;
+  const element = (tag, className, children = []) => {
+    const node = doc.createElement(tag);
+    if (className) node.className = className;
+    for (const child of children) node.appendChild(child);
+    return node;
+  };
+  const grid = element("flow-grid-tile-container", "", [element("flow-tile-container", "", [element("div", "", [
+    element("flow-image-tile", "", [element("div", "", [img])]),
+  ])])]);
+  doc.images.push(img);
+  const tiles = element("div", "batch-tiles-section", [grid]);
+  const info = element("flow-batch-info");
+  for (let index = 0; index < promptElements; index += 1) {
+    info.appendChild(element("flow-expandable-prompt", "", [
+      element("div", "expandable-prompt-container", index === 0 ? promptChildren : [textNode("Another batch prompt")]),
+    ]));
+  }
+  const reuse = element("button", "", [textNode("Reuse prompt")]);
+  const more = element("button", "", [element("mat-icon", "", [textNode("more_vert")])]);
+  info.appendChild(element("div", "batch-toolbar", [reuse, more]));
+  info.appendChild(element("div", "chip", [textNode("Image")]));
+  const icon = element("mat-icon", "", [textNode("crop_9_16")]);
+  info.appendChild(element("div", "below-toolbar", [element("div", "metadata", [element("div", "metadata-row", [
+    element("span", "", [textNode("Nano Banana Pro")]),
+    element("span", "", [textNode("Dec 8, 2026 4:12 PM")]),
+    icon,
+    element("span", "", [textNode("9:16")]),
+  ])])]));
+  const row = element("div", "batch-container", [tiles, info]);
+  doc.body.appendChild(row);
+  return row;
+}
+
+const paragraph = (harness, text) => {
+  const node = harness.document.createElement("p");
+  node.appendChild(textNode(text));
+  return node;
+};
+
+const capturedPayload = async (harness) => {
+  await harness.flush();
+  await runScan(harness);
+  return messagesOf(harness, "mosa.ingest")[0]?.message?.payload;
+};
+
+test("a batch card yields only its Prompt element, not the toolbar, chip or metadata row", async () => {
+  const harness = await createProviderSitesHarness({ autoCapture: true, ...FLOW });
+  mountBatch(harness, newGridTileImage(), { promptChildren: [textNode("A cabin in the woods")] });
+  const payload = await capturedPayload(harness);
+  assert.ok(payload, "the tile is captured");
+  assert.equal(payload.prompt, "A cabin in the woods");
+  assert.equal(payload.promptStatus, "provider-visible-prompt");
+  assert.equal(payload.promptSource, "flow-visible-prompt");
+});
+
+test("a 24k-character Prompt in a batch card is captured whole", async () => {
+  const harness = await createProviderSitesHarness({ autoCapture: true, ...FLOW });
+  const sections = Array.from({ length: 16 }, (_, index) => `Section ${index}: ${"detail ".repeat(215).trim()}`);
+  mountBatch(harness, newGridTileImage(), { promptChildren: sections.map((text) => paragraph(harness, text)) });
+  const payload = await capturedPayload(harness);
+  const expected = sections.join(" ");
+  assert.ok(expected.length > 24_000, "the fixture is longer than the old 20k bound");
+  assert.equal(payload?.prompt, expected);
+});
+
+test("a Prompt element that cannot be read to the end is left out rather than cut", async () => {
+  const harness = await createProviderSitesHarness({ autoCapture: true, ...FLOW });
+  const parts = Array.from({ length: 2_100 }, (_, index) => paragraph(harness, `line ${index}`));
+  mountBatch(harness, newGridTileImage(), { promptChildren: parts });
+  const payload = await capturedPayload(harness);
+  assert.ok(payload, "the tile itself is still captured");
+  assert.equal(payload.prompt, undefined, "a partial Prompt is never recorded");
+  assert.equal(payload.promptStatus, "not-available");
+});
+
+test("an empty Prompt element does not fall back to the card's metadata row", async () => {
+  const harness = await createProviderSitesHarness({ autoCapture: true, ...FLOW });
+  mountBatch(harness, newGridTileImage(), { promptChildren: [] });
+  const payload = await capturedPayload(harness);
+  assert.ok(payload, "the tile itself is still captured");
+  assert.equal(payload.prompt, undefined, "model, date and aspect ratio are never the Prompt");
+  assert.equal(payload.promptStatus, "not-available");
+});
+
+test("a card holding two Prompt elements yields no Prompt", async () => {
+  const harness = await createProviderSitesHarness({ autoCapture: true, ...FLOW });
+  mountBatch(harness, newGridTileImage(), { promptChildren: [textNode("A cabin in the woods")], promptElements: 2 });
+  const payload = await capturedPayload(harness);
+  assert.ok(payload, "the tile itself is still captured");
+  assert.equal(payload.prompt, undefined, "two batches in one card are never guessed between");
+});

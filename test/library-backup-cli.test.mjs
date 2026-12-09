@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -9,11 +9,16 @@ import { createSqliteAssetStore } from "../lib/sqlite-asset-store.mjs";
 
 const root = resolve(import.meta.dirname, "..");
 
+// The CLI falls back to the default library folders when no library is named.
+// Point HOME at an empty temporary folder so those defaults never reach the real library.
+const cliHome = mkdtempSync(join(tmpdir(), "gp-backup-cli-home-"));
+test.after(() => rmSync(cliHome, { recursive: true, force: true }));
+
 function runCli(args) {
   return spawnSync(process.execPath, ["bin/mosa.mjs", ...args], {
     cwd: root,
     encoding: "utf8",
-    env: { ...process.env, MOSA_LIBRARY_DIR: "" },
+    env: { ...process.env, HOME: cliHome, USERPROFILE: cliHome, MOSA_LIBRARY_DIR: "" },
   });
 }
 

@@ -37,7 +37,7 @@ test("C1 local mode with all defaults plans the full isolated rehearsal", () => 
   // Real spelling of the temp dir (/private/var/… on macOS), see C7.
   assert.equal(plan.workDir, join(realpathSync(tmpdir()), "gp-rehearsal-local"));
   assert.equal(plan.rootDir, join(realpathSync(tmpdir()), "gp-rehearsal-local", "root"));
-  assert.equal(plan.port, 43617);
+  assert.equal(plan.port, 43717);
   assert.equal(plan.fromVersionSource, "runtime");
   assert.equal(plan.zipPath, join(build, "out/make/update/darwin/arm64/GravityPort-darwin-arm64-0.4.0.zip"));
   assert.equal(plan.identityPath, join(build, "web/gravityport/dist/build-identity.json"));
@@ -62,10 +62,10 @@ test("C1 local mode with all defaults plans the full isolated rehearsal", () => 
     join(plan.workDir, "from-src/web/gravityport/dist/build-identity.json"),
     join(plan.workDir, "root/from-identity.json"),
   ]);
-  assert.deepEqual(launch.env, { REHEARSAL_ROOT: plan.rootDir, REHEARSAL_PORT: "43617" });
+  assert.deepEqual(launch.env, { REHEARSAL_ROOT: plan.rootDir, REHEARSAL_PORT: "43717" });
   assert.equal(health.attempts, 60);
   assert.equal(health.intervalMs, 1000);
-  assert.equal(health.args.at(-1), "http://127.0.0.1:43617/api/health");
+  assert.equal(health.args.at(-1), "http://127.0.0.1:43717/api/health");
 
   const rehearse = plan.steps.find((step) => step.id === "rehearse-update");
   assert.equal(rehearse.command, "node");
@@ -81,11 +81,11 @@ test("C1 local mode with all defaults plans the full isolated rehearsal", () => 
     "--app-name", "GravityPort.app",
     "--feed-url", MOSA_UPDATE_FEED_URL,
     "--private-key", privateKey,
-    "--port", "43617",
+    "--port", "43717",
   ]);
 
   const stop = plan.steps.find((step) => step.id === "stop-rehearsal-app");
-  assert.equal(stop.port, 43617);
+  assert.equal(stop.port, 43717);
   assert.equal(stop.workDir, plan.workDir);
 });
 
@@ -108,7 +108,7 @@ test("C2 live mode runs the live script without key, zip, identity or writer-src
     "--app-name", "GravityPort.app",
     "--install-app", "GravityPort.app",
     "--feed-url", MOSA_UPDATE_FEED_URL,
-    "--port", "43617",
+    "--port", "43717",
   ]);
   assert.ok(!rehearse.args.includes("--private-key"));
   assert.ok(!rehearse.args.includes("--zip"));
@@ -250,7 +250,7 @@ test("C8 after a failure, stopping keeps going until the rollback relaunch is go
   // relaunches the old app one check later, then everything stays down.
   const sequence = [1, 0, 1, 0, 0, 0];
   const calls = [];
-  const total = await stopRehearsalAppUntilQuiet({ port: 43617, workDir: "/private/tmp/w" }, {
+  const total = await stopRehearsalAppUntilQuiet({ port: 43717, workDir: "/private/tmp/w" }, {
     stop: (step) => { calls.push(step.port); return sequence.shift() ?? 0; },
     wait: async () => {},
     intervalMs: 1000,
@@ -261,7 +261,7 @@ test("C8 after a failure, stopping keeps going until the rollback relaunch is go
 
   // A port that never goes quiet still ends at the timeout.
   let checks = 0;
-  await stopRehearsalAppUntilQuiet({ port: 43617, workDir: "/private/tmp/w" }, {
+  await stopRehearsalAppUntilQuiet({ port: 43717, workDir: "/private/tmp/w" }, {
     stop: () => { checks += 1; return 1; },
     wait: async () => {},
     intervalMs: 1000,

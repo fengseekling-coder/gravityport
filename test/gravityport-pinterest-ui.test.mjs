@@ -23,6 +23,7 @@ let apiModule;
 let connection;
 let view;
 let card;
+let sidebar;
 let renderStatic;
 let React;
 
@@ -61,6 +62,24 @@ before(async () => {
     { stdio: "pipe" }
   );
 
+  // The sidebar's imports reach files outside web/gravityport (via the
+  // settings dialog), so tsc nests its output: compile it on its own into a
+  // sibling directory.
+  execFileSync(
+    join(repositoryRoot, "node_modules", ".bin", "tsc"),
+    [
+      join(uiRoot, "src", "vite-env.d.ts"),
+      join(uiRoot, "src", "Sidebar.tsx"),
+      "--outDir", join(compileRoot, "sidebar"),
+      "--module", "esnext",
+      "--target", "es2022",
+      "--moduleResolution", "bundler",
+      "--jsx", "react-jsx",
+      "--skipLibCheck",
+    ],
+    { stdio: "pipe" }
+  );
+
   // The components do `import "./pinterest.css"`, which Vite handles in the
   // real build; short-circuit it for Node with a resolve hook (registered
   // before any component module is imported).
@@ -72,6 +91,14 @@ before(async () => {
       '    return { url: "data:text/javascript,export default null;", shortCircuit: true };',
       "  }",
       // The shared gallery pieces (Icon, ImageViewer) import siblings without an extension.
+      // Sidebar's flag modules drag in the whole settings window and
+      // import.meta.env; only their constants matter here.
+      '  if (specifier === "./SettingsDialog") {',
+      '    return { url: "data:text/javascript,export const PINTEREST_ENTRY = true;", shortCircuit: true };',
+      "  }",
+      '  if (specifier === "./learning-library-entry") {',
+      '    return { url: "data:text/javascript,export const LEARNING_LIBRARY_ENTRY = false;", shortCircuit: true };',
+      "  }",
       "  if (/^\\.\\.?\\/[^.]*$/.test(specifier)) return next(specifier + \".js\", context);",
       "  return next(specifier, context);",
       "}",
@@ -90,6 +117,7 @@ before(async () => {
   connection = await import(join(compileRoot, "use-pinterest-connection.js"));
   view = await import(join(compileRoot, "PinterestView.js"));
   card = await import(join(compileRoot, "PinterestConnectionCard.js"));
+  sidebar = await import(join(compileRoot, "sidebar", "web", "gravityport", "src", "Sidebar.js"));
 });
 
 after(async () => {
@@ -319,8 +347,62 @@ describe("pinterestConnectAvailable", () => {
     assert.equal(connection.pinterestConnectAvailable({ connected: false }, true), true);
   });
 
-  it("stays closed by default outside a browser", () => {
-    assert.equal(connection.PINTEREST_CONNECT_OPEN, false);
+  it("is open now that Standard access is approved", () => {
+    assert.equal(connection.PINTEREST_CONNECT_OPEN, true);
+    assert.equal(connection.pinterestConnectAvailable({ connected: false }), true);
+  });
+});
+
+describe("visiblePinterestBoards", () => {
+  const board = (id, pin_count, cover_url) => ({ id, name: id, description: "", privacy: "", pin_count, cover_url });
+
+  it("hides boards with no Pins and no cover, keeps the rest in order", () => {
+    const boards = [
+      board("empty", 0, ""),
+      board("cover-only", 0, "https://i.pinimg.com/c.jpg"),
+      board("pins-no-cover", 3, ""),
+      board("full", 5, "https://i.pinimg.com/d.jpg"),
+    ];
+    assert.deepEqual(layout.visiblePinterestBoards(boards).map((b) => b.id), ["cover-only", "pins-no-cover", "full"]);
+  });
+
+  it("returns an empty list when every board is empty", () => {
+    assert.deepEqual(layout.visiblePinterestBoards([board("a", 0, ""), board("b", 0, "")]), []);
+  });
+});
+
+describe("Sidebar Pinterest row", () => {
+  const sidebarProps = {
+    tr: (text) => text,
+    projects: ["默认"],
+    project: "默认",
+    switchProject: noop,
+    active: "所有素材",
+    goTo: noop,
+    setSelectedIds: noop,
+    cardDropSide: null,
+    navigation: { total: 7, unorganized: 1, favorites: 2, trash: 3, sourceTypes: [], groups: [], learningLibraries: [] },
+    expandedSections: [true, true],
+    setExpandedSections: noop,
+    createNamedGroup: noop,
+    createLearningLibrary: noop,
+    updateReadyLine: null,
+    restartPending: false,
+    restartToUpdate: async () => {},
+    installationId: "",
+    setSettings: noop,
+    preview: false,
+    settings: false,
+    importDroppedFiles: noop,
+    openGroupMenu: noop,
+    openLearningLibraryMenu: noop,
+  };
+
+  it("has a Pinterest row without 即将上线 while connections are open", () => {
+    assert.equal(connection.PINTEREST_CONNECT_OPEN, true);
+    const html = renderStatic(React.createElement(sidebar.Sidebar, sidebarProps));
+    assert.match(html, /aria-label="Pinterest"/);
+    assert.doesNotMatch(html, /即将上线|nav-soon/);
   });
 });
 
@@ -567,27 +649,16 @@ describe("PinterestConnectionCardView", () => {
     assert.doesNotMatch(html, /即将上线/);
   });
 
-  it("shows the username and quota when connected", () => {
+  it("shows the username and no usage line when connected", () => {
     const html = renderStatic(
       React.createElement(card.PinterestConnectionCardView, {
         ...cardBase,
-        status: {
-          connected: true,
-          username: "mika",
-          quota: { usedToday: 12, limit: 100, softLimit: 90 },
-        },
+        status: { connected: true, username: "mika" },
       })
     );
     assert.match(html, /已连接 @mika/);
-    assert.match(html, /今天已用 12 \/ 100 次/);
     assert.match(html, /断开/);
-    // The title row carries the name and the state only; today's usage is a
-    // line of its own under the description.
-    const titleRow = /<div class="settings-card-title[^"]*">([\s\S]*?)<\/div>/.exec(html)?.[1] || "";
-    assert.match(titleRow, /已连接 @mika/);
-    assert.doesNotMatch(titleRow, /今天已用/);
-    assert.ok(html.indexOf("浏览 Pinterest 账号里的画板和 Pin。") < html.indexOf("今天已用 12 / 100 次"), "usage follows the description");
-    assert.match(html, /<p class="[^"]*pinterest-connection-quota[^"]*">今天已用 12 \/ 100 次<\/p>/);
+    assert.doesNotMatch(html, /今天已用|pinterest-connection-quota/);
   });
 
   it("shows Needs reconnection + Reconnect when stale", () => {
@@ -711,7 +782,7 @@ describe("English rendering contains no Chinese characters", () => {
         React.createElement(card.PinterestConnectionCardView, {
           ...cardBase,
           language: en,
-          status: { connected: true, username: "ada", quota: { usedToday: 1, limit: 10, softLimit: 9 } },
+          status: { connected: true, username: "ada" },
         })
       ),
       renderStatic(

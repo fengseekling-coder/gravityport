@@ -26,18 +26,30 @@
   // Flow places a media grid and its Prompt card in the same generation row,
   // but that row is nested deeply beneath the individual image link. The
   // limit is deliberately just enough for that documented row boundary, not a
-  // page-wide search. Long prompts are normal for Flow, so preserve one card
-  // up to 20k characters rather than silently dropping it.
-  const FLOW_PROMPT_MAX_CHARS = 20_000;
+  // page-wide search. Flow Prompts are often long briefs (22k–24k characters
+  // seen on a real project page in 2026-12), and GravityPort stores Prompts
+  // of any length, so the character limit only bounds the page read.
+  const FLOW_PROMPT_MAX_CHARS = 100_000;
   const FLOW_PROMPT_MAX_ANCESTORS = 14;
   const FLOW_PROMPT_MAX_NODES = 96;
   const FLOW_PROMPT_ANCHOR = /reuse\s+prompt/i;
+  // Since 2026-12 a Flow project page renders each batch's info card
+  // (flow-batch-info) as the Prompt in a flow-expandable-prompt element, then
+  // the toolbar and a metadata row (model, date, aspect ratio). When a card
+  // holds exactly one such element, that element is the whole Prompt.
+  const FLOW_PROMPT_ELEMENT_TAG = "FLOW-EXPANDABLE-PROMPT";
+  const FLOW_PROMPT_ELEMENT_MAX_NODES = 4_000;
   const GEMINI_PROMPT_MAX_CHARS = 24_000;
   const GEMINI_MAX_PREVIOUS_TURNS = 8;
-  const AI_STUDIO_PROMPT_MAX_CHARS = 24_000;
-  // AI Studio renders Markdown with a deeply expanded Angular node tree. This
-  // budget applies only inside the already-selected single user-prompt block.
-  const AI_STUDIO_PROMPT_MAX_NODES = 12_000;
+  // AI Studio Prompts are often long structured briefs (27k characters seen
+  // on a real image conversation). GravityPort stores Prompts of any length,
+  // so this only bounds the page walk.
+  const AI_STUDIO_PROMPT_MAX_CHARS = 100_000;
+  // AI Studio renders Markdown with a deeply expanded Angular node tree (about
+  // 0.36 nodes per character on that conversation). This budget applies only
+  // inside the already-selected single user-prompt block, and a Prompt that
+  // does not fit is dropped whole rather than cut.
+  const AI_STUDIO_PROMPT_MAX_NODES = 48_000;
   const AI_STUDIO_MAX_PREVIOUS_TURNS = 16;
   // A "generation block" is a maximal run of consecutive user turns followed
   // by its model turns. The block id anchors on the run's first turn id because
@@ -440,11 +452,19 @@ function friendlyCaptureError(message) {
     return !rect || (rect.width >= 1 && rect.height >= 1);
   }
 
-  function flowTextFromNode(node, { includeControls = false, maxNodes = FLOW_PROMPT_MAX_NODES } = {}) {
+  // With requireComplete, a walk that runs out of its node budget before the
+  // subtree ends yields "" rather than the first part of the text, so a cut-off
+  // Prompt is never recorded as if it were the whole Prompt.
+  function flowTextFromNode(node, { includeControls = false, maxNodes = FLOW_PROMPT_MAX_NODES, requireComplete = false } = {}) {
     const parts = [];
     let visited = 0;
+    let exhausted = false;
     function visit(current) {
-      if (!current || visited >= maxNodes) return;
+      if (!current) return;
+      if (visited >= maxNodes) {
+        exhausted = true;
+        return;
+      }
       visited += 1;
       if (current.nodeType === 3) {
         const value = String(current.nodeValue || "").replace(/\s+/g, " ").trim();
@@ -457,6 +477,7 @@ function friendlyCaptureError(message) {
       for (const child of Array.from(current.childNodes || [])) visit(child);
     }
     visit(node);
+    if (requireComplete && exhausted) return "";
     return parts.join(" ").replace(/\s+/g, " ").trim();
   }
 
@@ -488,9 +509,36 @@ function friendlyCaptureError(message) {
     return flowReusePromptAnchorCount(node) === 1;
   }
 
+  // Bounded breadth-first search for Prompt elements inside one card; stops at
+  // two, which already makes the card ambiguous.
+  function flowPromptElementsInCard(card) {
+    const matches = [];
+    const stack = [card];
+    let visited = 0;
+    while (stack.length && visited < FLOW_PROMPT_MAX_NODES && matches.length < 2) {
+      const current = stack.shift();
+      if (!current || current.nodeType !== 1) continue;
+      visited += 1;
+      if (String(current.tagName || "").toUpperCase() === FLOW_PROMPT_ELEMENT_TAG) {
+        matches.push(current);
+        continue;
+      }
+      for (const child of flowNodeChildren(current)) stack.push(child);
+    }
+    return matches;
+  }
+
+  // A card with one Prompt element yields only that element's text, read to
+  // the end or not at all; two Prompt elements in one card are two batches and
+  // yield nothing. A card without one keeps the plain whole-card read, which
+  // also never returns the first part of a card it could not read to the end.
   function flowPromptTextFromCard(card) {
     if (!flowNodeIsVisible(card)) return "";
-    const raw = flowTextFromNode(card);
+    const promptElements = flowPromptElementsInCard(card);
+    if (promptElements.length > 1) return "";
+    const raw = promptElements.length === 1
+      ? flowTextFromNode(promptElements[0], { maxNodes: FLOW_PROMPT_ELEMENT_MAX_NODES, requireComplete: true })
+      : flowTextFromNode(card, { requireComplete: true });
     if (!raw || raw.length > FLOW_PROMPT_MAX_CHARS) return "";
     const prompt = raw
       .replace(/^\s*prompt\s*:?\s*/i, "")
@@ -646,65 +694,73 @@ function friendlyCaptureError(message) {
     if (!userContainer || !nodeIsRendered(userContainer)) return "";
     const promptBlocks = descendantsWithClass(userContainer, "user-prompt-container");
     if (promptBlocks.length !== 1 || !nodeIsRendered(promptBlocks[0])) return "";
-    const prompt = flowTextFromNode(promptBlocks[0], { maxNodes: AI_STUDIO_PROMPT_MAX_NODES });
+    const prompt = flowTextFromNode(promptBlocks[0], { maxNodes: AI_STUDIO_PROMPT_MAX_NODES, requireComplete: true });
     if (!prompt || prompt.length > AI_STUDIO_PROMPT_MAX_CHARS) return "";
     return prompt;
   }
 
-  function aiStudioVisibleUserPromptForImage(image) {
-    if (currentProvider() !== "google-ai-studio" || !isVisibleGeneratedImage(image)) return null;
-    const imageTurn = ancestorWithTag(image, "ms-chat-turn");
-    const sessionContent = imageTurn?.parentElement;
-    if (!imageTurn || !sessionContent?.classList?.contains("chat-session-content")
-      || !directTurnContainer(imageTurn, "model")) return null;
-    let previous = imageTurn.previousElementSibling;
+  // AI Studio mounts a conversation's turns either directly in
+  // .chat-session-content or, in its 2026-12 markup, inside one
+  // div.chat-turn-exchange per exchange (the user turns and the model turns
+  // that answer them). Exactly these two shapes count as the conversation.
+  function aiStudioTurnIsInConversation(turn) {
+    const parent = turn?.parentElement;
+    if (parent?.classList?.contains("chat-session-content")) return true;
+    return Boolean(parent?.classList?.contains("chat-turn-exchange")
+      && parent.parentElement?.classList?.contains("chat-session-content"));
+  }
+
+  // The Prompt of a model turn's own block: walk back over its model turns to
+  // the user turns that asked for it, and stop at the model turn before those,
+  // so a block whose own Prompt cannot be read never borrows an earlier one.
+  function aiStudioVisibleUserPromptForMedia(media) {
+    const turn = ancestorWithTag(media, "ms-chat-turn");
+    if (!turn || !aiStudioTurnIsInConversation(turn) || !directTurnContainer(turn, "model")) return null;
+    let previous = turn.previousElementSibling;
+    let reachedUserTurns = false;
     for (let count = 0; previous && count < AI_STUDIO_MAX_PREVIOUS_TURNS; count += 1) {
-      if (String(previous.tagName || "").toLowerCase() === "ms-chat-turn") {
+      const role = aiStudioTurnRole(previous);
+      if (role === "user") {
+        reachedUserTurns = true;
         const prompt = aiStudioPromptFromUserTurn(previous);
         if (prompt) return {
           prompt,
           promptStatus: "provider-visible-prompt",
           promptSource: "google-ai-studio-visible-user-prompt",
         };
+      } else if (role === "model" && reachedUserTurns) {
+        break;
       }
       previous = previous.previousElementSibling;
     }
     return null;
+  }
+
+  function aiStudioVisibleUserPromptForImage(image) {
+    if (currentProvider() !== "google-ai-studio" || !isVisibleGeneratedImage(image)) return null;
+    return aiStudioVisibleUserPromptForMedia(image);
   }
 
   function aiStudioVisibleUserPromptForVideo(video) {
     if (currentProvider() !== "google-ai-studio" || !isVisibleGeneratedVideo(video)) return null;
-    const videoTurn = ancestorWithTag(video, "ms-chat-turn");
-    const sessionContent = videoTurn?.parentElement;
-    if (!videoTurn || !sessionContent?.classList?.contains("chat-session-content")
-      || !directTurnContainer(videoTurn, "model")) return null;
-    let previous = videoTurn.previousElementSibling;
-    for (let count = 0; previous && count < AI_STUDIO_MAX_PREVIOUS_TURNS; count += 1) {
-      if (String(previous.tagName || "").toLowerCase() === "ms-chat-turn") {
-        const prompt = aiStudioPromptFromUserTurn(previous);
-        if (prompt) return {
-          prompt,
-          promptStatus: "provider-visible-prompt",
-          promptSource: "google-ai-studio-visible-user-prompt",
-        };
-      }
-      previous = previous.previousElementSibling;
-    }
-    return null;
+    return aiStudioVisibleUserPromptForMedia(video);
   }
 
+  // A rendered turn names its role on its container. In the 2026-12 markup a
+  // collapsed turn is an empty host that keeps only its user-turn or
+  // agent-turn class, so that class stands in for the missing container.
   function aiStudioTurnRole(turn) {
     if (String(turn?.tagName || "").toUpperCase() !== "MS-CHAT-TURN") return "";
     if (directTurnContainer(turn, "user")) return "user";
     if (directTurnContainer(turn, "model")) return "model";
+    if (turn.classList?.contains("user-turn")) return "user";
+    if (turn.classList?.contains("agent-turn")) return "model";
     return "";
   }
 
   function aiStudioMediaTurn(media) {
     const turn = ancestorWithTag(media, "ms-chat-turn");
-    const sessionContent = turn?.parentElement;
-    if (!turn || !sessionContent?.classList?.contains("chat-session-content")) return null;
-    return turn;
+    return turn && aiStudioTurnIsInConversation(turn) ? turn : null;
   }
 
   // The generation block id is the id of the first turn of the consecutive
@@ -990,8 +1046,7 @@ function friendlyCaptureError(message) {
     }
     if (provider === "google-ai-studio") {
       const turn = ancestorWithTag(img, "ms-chat-turn");
-      return Boolean(turn?.parentElement?.classList?.contains("chat-session-content")
-        && directTurnContainer(turn, "model"));
+      return Boolean(aiStudioTurnIsInConversation(turn) && directTurnContainer(turn, "model"));
     }
     if (provider === "flow") {
       return Boolean(flowNearbyPromptCard(img));
@@ -1017,8 +1072,7 @@ function friendlyCaptureError(message) {
           ].join(" ")));
       }
       const turn = ancestorWithTag(video, "ms-chat-turn");
-      return Boolean(turn?.parentElement?.classList?.contains("chat-session-content")
-        && directTurnContainer(turn, "model"));
+      return Boolean(aiStudioTurnIsInConversation(turn) && directTurnContainer(turn, "model"));
     }
     if (provider === "flow") {
       return Boolean(flowNearbyPromptCard(video));

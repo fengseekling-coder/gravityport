@@ -84,6 +84,10 @@ export interface AssetPage {
   };
 }
 
+type AssetSelectionPage = Omit<AssetPage, 'assets'> & {
+  assets: Array<Pick<StoredAsset, 'id' | 'image_path'> & { stack?: { id: string } }>;
+};
+
 export interface AssetStackSummary {
   id: string;
   name?: string;
@@ -129,11 +133,13 @@ export interface GroupInfo {
 
 export interface SqliteAssetStore {
   listAssets(filters: AssetListFilters): Promise<StoredAsset[]>;
+  listAssetPage(filters: AssetListFilters & { selectionOnly: true }): Promise<AssetSelectionPage>;
   listAssetPage(filters: AssetListFilters): Promise<AssetPage>;
   getAssetStack(projectId: string, stackId: string): Promise<AssetStackSummary>;
   getAssetStackMemberships(projectId: string, assetIds: string[]): Promise<Record<string, AssetStackSummary>>;
   listAssetStacks(projectId: string, options?: { query?: string; limit?: number }): Promise<{ stacks: AssetStackSummary[]; truncated: boolean }>;
-  listAssetStackAssets(projectId: string, stackId: string, filters?: AssetListFilters): Promise<{ stack: AssetStackSummary; assets: StoredAsset[]; page: { total: number | null; nextCursor: string | null; limit: number; sort: string } }>;
+  listAssetStackAssets(projectId: string, stackId: string, filters: AssetListFilters & { selectionOnly: true }): Promise<AssetSelectionPage & { stack: AssetStackSummary }>;
+  listAssetStackAssets(projectId: string, stackId: string, filters?: AssetListFilters): Promise<AssetPage & { stack: AssetStackSummary }>;
   createAssetStack(projectId: string, assetIds: string[], options?: { coverAssetId?: string }): Promise<AssetStackSummary>;
   addAssetsToStack(projectId: string, stackId: string, assetIds: string[]): Promise<AssetStackSummary>;
   applySessionTitle(projectId: string, sessionKey: string, title: string): Promise<{ stackId: string; renamed: boolean }>;
@@ -204,7 +210,13 @@ export interface SqliteAssetStore {
   /** Server-side re-verification for /api/import/resolve; { ok: false, code } rejects without touching anything. */
   verifyImportResolve(projectId: string, action: Record<string, unknown>): Promise<{ ok: boolean; code?: string }>;
   createAsset(params: Record<string, unknown>, options?: Record<string, unknown>): Promise<StoredAsset>;
-  updateMetadata(projectId: string, assetId: string, metadata: Record<string, unknown>): Promise<StoredAsset>;
+  /**
+   * `options.tagChange` adds/removes tags against the list read inside the write transaction instead of
+   * replacing it (cannot be combined with `metadata.tags`); a change that alters nothing returns the asset untouched.
+   */
+  updateMetadata(projectId: string, assetId: string, metadata: Record<string, unknown>, options?: { tagChange?: { add?: string[]; remove?: string[] } }): Promise<StoredAsset>;
+  /** Atomic tag add/remove: concurrent editors each keep their changes. Adding a present tag or removing a missing one is a no-op. */
+  updateAssetTags(projectId: string, assetId: string, change: { add?: string[]; remove?: string[] }): Promise<StoredAsset>;
   updateCuration(projectId: string, assetId: string, input: Record<string, unknown>): Promise<StoredAsset>;
   getAssetCanvasStates(projectId: string, assetIds: string[]): Promise<Record<string, StoredAssetCanvasState>>;
   updateAssetCanvasState(projectId: string, assetId: string, input: StoredAssetCanvasStatePatch): Promise<StoredAssetCanvasState>;

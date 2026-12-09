@@ -92,6 +92,53 @@ test("stack members page by stable manual position without changing the total", 
   );
 });
 
+test("selection pages preserve gallery cards, stack membership, paths and cursors", async (t) => {
+  const store = await createFixtureStore(t);
+  const stack = await store.createAssetStack("default", ["a", "b", "c"], { coverAssetId: "b" });
+  await store.updateMetadata("default", "c", { favorite: true });
+  await store.updateMetadata("default", "d", { favorite: true });
+  await store.updateMetadata("default", "b", { prompt: "零件 松鸦" });
+
+  async function comparePages(fetchPage, filters) {
+    let cursor;
+    do {
+      const full = await fetchPage({ ...filters, cursor, limit: 1 });
+      const selection = await fetchPage({ ...filters, cursor, limit: 1, selectionOnly: true });
+      assert.deepEqual(selection.page, full.page);
+      assert.deepEqual(
+        selection.assets.map((asset) => [asset.id, asset.image_path, asset.stack?.id]),
+        full.assets.map((asset) => [asset.id, asset.image_path, asset.stack?.id]),
+      );
+      for (const asset of selection.assets) {
+        assert.deepEqual(Object.keys(asset).sort(), asset.stack
+          ? ["id", "image_path", "stack"]
+          : ["id", "image_path"]);
+      }
+      cursor = full.page.nextCursor;
+    } while (cursor);
+  }
+
+  const list = (filters) => store.listAssetPage({ projectId: "default", ...filters });
+  await comparePages(list, { collapseStacks: true, sort: "newest" });
+  await comparePages(list, { collapseStacks: true, favorite: true, sort: "name" });
+  await comparePages(list, { query: "松鸦", stackCoverAnnotations: false });
+  await comparePages(list, { query: "fixture a", stackCoverAnnotations: false, includeTotal: false });
+  await comparePages((filters) => store.listAssetStackAssets("default", stack.id, filters), { sort: "manual" });
+});
+
+test("a search page fetched while scrolling does not hide the total on a later reload", async (t) => {
+  const store = await createFixtureStore(t);
+  const options = { projectId: "default", query: "fixture", limit: 1 };
+  const first = await store.listAssetPage(options);
+  const cursor = first.page.nextCursor;
+  assert.ok(cursor);
+  const scrolled = await store.listAssetPage({ ...options, cursor, includeTotal: false });
+  assert.equal(scrolled.page.total, null);
+  const reloaded = await store.listAssetPage({ ...options, cursor });
+  assert.deepEqual(reloaded.assets, scrolled.assets);
+  assert.equal(reloaded.page.total, 4);
+});
+
 // Once a project has a Stack, the plain root gallery takes the collapsed fast
 // path. Its cursors must carry the same time-filter key the parser checks, or
 // page two and boundary-aware row reconciliation both fail with 400.

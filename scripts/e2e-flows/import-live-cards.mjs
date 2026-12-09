@@ -6,6 +6,9 @@
 // position, must not fire a single gallery page request while running, and
 // the toast offers 查看 to jump to the streamed cards; after the import the
 // suppressed refreshes resume and the new cards end up on derivatives.
+import { mkdir } from "node:fs/promises";
+import { join } from "node:path";
+
 export const name = "import-live-cards";
 export const description = "empty library: first batch live before batch 2 + true ratios; stocked library: scroll held, zero page pulls during import, 查看 jumps to the new cards, derivatives land";
 
@@ -69,7 +72,13 @@ async function runEmptyLibraryScenario(ctx) {
 }
 
 async function runStockedLibraryScenario(ctx) {
-  const server = await ctx.startServer();
+  // A library of its own: the flow's default library already holds the empty
+  // scenario's imports, and the stock on top of them crossed the gallery's
+  // mount-all threshold (500 > 320), so the cards counted below were only the
+  // visible window and the setup never saw the whole stock mounted.
+  const libraryDir = join(ctx.libraryDir, "..", "stocked-library");
+  await mkdir(libraryDir, { recursive: true });
+  const server = await ctx.startServer({ libraryDir });
   try {
     // Seed the stock through /api/assets/create (always creates, unlike the
     // import route) and let its derivatives finish before the UI round, so
@@ -294,14 +303,33 @@ function stockedLibrarySource() {
     // so the grid may not exist when this source starts. Re-query inside the
     // wait instead of capturing the element once.
     await waitFor(() => document.querySelector('.asset-grid') && mountedCards().length >= 100, 'first page ready', 30000);
-    const grid = document.querySelector('.asset-grid');
     // Scroll to the very bottom: pagination appends until the stock runs out.
+    // This is setup, not an assertion: while waiting the reader stays at the
+    // bottom like a user still scrolling. The restarted server is still
+    // backfilling dimensions, so cards grow after one scroll and the place it
+    // reached may no longer be near the end (a slow macOS runner waited 15 s
+    // here for a page that was never asked for). The grid is looked up live.
+    const liveGrid = () => document.querySelector('.asset-grid');
     for (let guard = 0; guard < 10 && mountedCards().length < ${STOCK_TOTAL}; guard += 1) {
       const before = mountedCards().length;
-      grid.scrollTop = grid.scrollHeight;
-      await waitFor(() => mountedCards().length > before, 'next page after scroll', 15000);
+      liveGrid().scrollTop = liveGrid().scrollHeight;
+      try {
+        await waitFor(() => {
+          if (mountedCards().length > before) return true;
+          const g = liveGrid();
+          if (g) g.scrollTop = g.scrollHeight;
+          return false;
+        }, 'next page after scroll (cards ' + before + ')', 15000);
+      } catch (error) {
+        const g = liveGrid();
+        const grids = document.querySelectorAll('.asset-grid').length;
+        const pulls = performance.getEntriesByType('resource').filter((entry) => entry.name.includes('view=gallery')).map((entry) => (entry.name.includes('cursor=') ? 'next@' : 'first@') + Math.round(entry.startTime));
+        throw new Error(error.message + '; guard ' + guard + ', grids ' + grids + ', loaded ' + g?.getAttribute('data-loaded-assets') + ', state ' + g?.getAttribute('data-view-state') + ', inert ' + Boolean(g?.inert)
+          + ', scroll ' + Math.round(g?.scrollTop || 0) + '/' + Math.round(g?.scrollHeight || 0) + '/' + Math.round(g?.clientHeight || 0) + ', gallery requests ' + JSON.stringify(pulls));
+      }
       await sleep(300);
     }
+    const grid = liveGrid();
     const scrollTopStart = grid.scrollTop;
     if (mountedCards().length < ${STOCK_TOTAL}) throw new Error('stock library never fully loaded: ' + mountedCards().length);
 

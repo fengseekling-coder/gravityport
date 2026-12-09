@@ -604,8 +604,15 @@ async function stackMembers(origin, stackId, token) {
 }
 
 // Right-click a point of the asset grid that no card covers: the blank ground
-// the blank-area menu lives on.
+// the blank-area menu lives on. Until the view just entered has its own list
+// the grid is inert and the blank menu stays shut by design, so the click
+// waits for the live view (a slow runner can still be loading a stack's
+// members when the double click's menu-free frame has settled).
 async function rightClickBlank(cdp) {
+  await waitForCdp(cdp, `(() => {
+    const grid = document.querySelector(".asset-grid");
+    return Boolean(grid) && grid.getAttribute("data-view-state") === "live" && !grid.inert;
+  })()`, "asset grid live for the blank right-click", { timeoutMs: 12000 });
   const point = await cdp.evaluate(`(() => {
     const grid = document.querySelector(".asset-grid");
     if (!grid) return null;

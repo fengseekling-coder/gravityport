@@ -1,9 +1,10 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { flushSync } from "react-dom"
 import Icon from "./Icon"
 import ToolbarSelect from "./ToolbarSelect"
 import ColumnControl from "./ColumnControl"
 import ImageViewer from "./ImageViewer"
+import { clearWarmedViewerPreviews, neighborPreviewSources, neighborThumbSources, type ViewerWarmItem } from "./viewer-preload"
 import { PINTEREST_CHROME_IDLE, PinterestPinDetail, PinterestView, openExternalPinterestLink, type PinterestChrome, type PinterestViewHandle } from "./PinterestView"
 import { pinterestFormat, pinterestText } from "./pinterest-strings"
 import type { PinterestPin, PinterestStatus } from "./pinterest-api"
@@ -24,6 +25,7 @@ import { importVisibleInActiveView, pasteImportDecision, renameSynthesizedPasteF
 import { trashRemainingDays } from "./trash-ui"
 import { desktopAPI, type UpdateReadyState } from "./desktop"
 import { focusSelection, logicalSelection, pruneSelection, replaceSelection, toggleModifierSelection } from "./selection"
+import { captureMenuTarget, deleteSubject, expandDeleteTargets, galleryViewKey, galleryViewState, menuTargetStillValid, type DeleteSubject, type MenuTarget } from "./operation-target"
 import { boxFromPoints, boxesIntersect, marqueeAutoScrollDelta, marqueeAutoScrollStep, marqueeSelection, masonryCardBoxes, MARQUEE_AUTO_SCROLL_TICK_MS, MARQUEE_DRAG_THRESHOLD_PX, type Box } from "./marquee"
 import { resolvePromptSaveTarget, type PromptEditTarget } from "./prompt-edit"
 import { isEditableTarget } from "./keyboard"
@@ -43,13 +45,14 @@ import {
 } from "./gallery-window"
 import { readStoredColumns, resolveInitialColumns, writeStoredColumns } from "./gallery-columns"
 import {
-  buildScrollRecord, GalleryScrollMemory, listChangedInPlace, resolveRestoredScrollTop, revealCardScrollTop,
-  type GalleryScrollRecord,
+  buildScrollRecord, GalleryScrollMemory, listAppended, listChangedInPlace, pickLayoutAnchor, resolveLayoutAnchorScrollTop,
+  resolveRestoredScrollTop, revealCardScrollTop, shouldSmoothScrollToTop,
+  type GalleryScrollRecord, type LayoutAnchor,
 } from "./gallery-scroll-memory"
 import { deriveEmptyState } from "./empty-state"
 import { describeGroupStats } from "./group-stats"
-import { createLibrarySync, type LibrarySyncCommit, type LibrarySyncController, type LibrarySyncHooks, type LibrarySyncView } from "./library-sync"
-import { focusAfterRemoval, followedGroupRename, stackViewDead } from "./gallery-reconcile"
+import { createLibrarySync, parseRevisionCounter, type LibrarySyncCommit, type LibrarySyncController, type LibrarySyncHooks, type LibrarySyncView } from "./library-sync"
+import { focusAfterRemoval, followedGroupRename, mergeNextPage, pageTotalIsCurrent, removedCardCount, stackViewDead, viewCardTotal, viewerSuccessorAfterRemoval } from "./gallery-reconcile"
 import {
   checkVersionConsistency,
   createReadyGate,
@@ -60,7 +63,7 @@ import {
   type UpdateUiState,
 } from "./app-lifecycle"
 import {
-  fetchAssetPage, fetchAsset, fetchNavigation, fetchLibraryLocation, fetchHealth,
+  fetchAssetPage, fetchAssetSelectionPage, fetchAsset, fetchNavigation, fetchLibraryLocation, fetchHealth,
   fetchProjects, fetchAssetVersions, fetchAssetGenerationHistory, setAssetsFavorite, setAssetsCurated,
   toggleAssetFavorite, updateAssetMetadata, uploadVideoPoster, moveAssetsToTrash, setAssetsGroup,
   createGroup, renameGroup, recolorGroup, reorderGroups, fetchGroupStats, deleteGroupKeepingAssets, mergeGroups, fetchRawGroupAssets,
@@ -75,6 +78,8 @@ import {
   fetchWebCapturePairRequests, decideWebCapturePairRequest, type MosaWebCapturePairRequest,
   fetchLiveDeletionRequests, decideLiveDeletionRequest, reportViewerPresence, type MosaLiveDeletionRequest,
 } from "./mosa-api"
+import { assetNoteDrafts } from "./asset-note-drafts"
+import { createAssetResponseGate, isCardOf, mergeAssetField, type AssetField } from "./asset-responses"
 import { type AuthorizationResult } from "./AuthorizationModal"
 import { ConfirmDialogs } from "./ConfirmDialogs"
 import ImportReviewDialog, { type ImportReviewData, type ImportReviewDecision } from "./ImportReviewDialog"
@@ -118,6 +123,14 @@ const PROVIDER_LABELS: Record<string, string> = {
 // Task 146 card dragging.
 const CARD_DRAG_THRESHOLD_PX = 8
 const NATIVE_DRAG_MAX_FILES = 512
+
+// A press can end without this window seeing its release (released over
+// another window, or a system mouse move arriving between another input
+// source's press and release). A system move that reports the primary button
+// up means the press is over, so a card drag or marquee must end rather than
+// follow the cursor. Script-dispatched events carry no button state and are
+// left alone.
+const primaryPressEnded = (event: PointerEvent) => event.isTrusted && (event.buttons & 1) === 0
 
 type CardDragGesture = {
   pointerId: number
@@ -167,6 +180,8 @@ const GALLERY_PAGE_SIZE = 100
 // the DOM (real cards in the hydrate zone, same-geometry placeholders in the
 // warm zone) and top/bottom spacers preserve the scroll extent.
 const GALLERY_MOUNT_ALL_THRESHOLD = 320
+/** Duration of the back-to-top glide (a trip of up to three screens). */
+const GALLERY_TO_TOP_GLIDE_MS = 360
 const GALLERY_WINDOW_WARMUP_PX = 1200
 const GALLERY_HYDRATE_WARMUP_PX = 400
 const GALLERY_MAX_MOUNTED_CARDS = 380
@@ -192,6 +207,7 @@ type ViewReturnSnapshot = {
 const VIEW_RETURN_CACHE_LIMIT = 3
 const WARM_DECODE_BUDGET_MS = 150
 const WARM_DECODE_MAX_IMAGES = 48
+const IMPORT_REVIEW_EARLY_RETRIES_MS = [100, 200, 400, 800]
 
 function onScreenThumbSources(grid: HTMLElement | null): string[] {
   if (!grid) return []
@@ -277,7 +293,7 @@ type NavSnapshot = {
 }
 
 /** One toast action button (task 142): the undo affordance on trash toasts. */
-type ToastAction = { label: string; run: () => void }
+type ToastAction = { label: string; run: () => void; valid?: () => boolean }
 
 type ToastState = { text: string; action?: ToastAction; duration?: number; overViewer?: boolean } | null
 
@@ -308,8 +324,16 @@ export default function App() {
   const [importReviewBusy, setImportReviewBusy] = useState(false)
 // 任务 359（S-03 / EMPTY-02）：loadError 存错误本身，渲染时再翻译——
 // version-mismatch 与 project-switch 各有固定句且前者不显示「重试」。
+type NextPageResult =
+  | { status: "merged"; merged: MosaAsset[] }
+  | { status: "end" | "busy" | "stale" | "failed" }
+type ViewerOp = { id: number; project: string; viewKey: string; session: number; assetId: string }
 type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } | { kind: "load"; error: unknown } | null
   const [loadError, setLoadError] = useState<LoadErrorState>(null)
+  // The view key of the list the grid holds (set when a load commits). The
+  // cards take gestures only while it equals the view the sidebar, search and
+  // filters ask for right now; see operation-target.ts.
+  const [cardsViewKey, setCardsViewKey] = useState("")
   const [nextCursor, setNextCursor] = useState<string | null>(null)
   const [pageTotal, setPageTotal] = useState<number | null>(null)
   const [refreshKey, setRefreshKey] = useState(0)
@@ -410,6 +434,38 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   const [tagDraft, setTagDraft] = useState("")
   const [tagError, setTagError] = useState("")
   const [preview, setPreview] = useState(false)
+  // Mirrors of the viewer for async work that finishes after the user has
+  // moved on: whether it is open now, and the picture a delete started from
+  // while its request is still in flight (a second delete waits for the next
+  // picture to be on screen).
+  const previewRef = useRef(false)
+  previewRef.current = preview
+  // The one operation (delete, restore, permanent delete) the viewer has in
+  // flight. Everything an operation does when its request answers is judged by
+  // its own record: the project and view it started in, and the viewer
+  // session. Only the operation that holds this slot can free it.
+  const viewerOpRef = useRef<ViewerOp | null>(null)
+  const viewerOpSeqRef = useRef(0)
+  const viewerSessionRef = useRef(0)
+  // The latest page-turn of the viewer, and the picture and session a delete
+  // confirmation was opened for (see navigateAsset and confirmDelete).
+  const navigateSeqRef = useRef(0)
+  // The page-boundary fetch a press has on its way: the viewer session, the picture it started from and the list it saw.
+  const crossingPageRef = useRef<{ session: number; fromId: string | undefined; count: number; page: Promise<MosaAsset[] | null> } | null>(null)
+  const deleteViewerRef = useRef<{ session: number; assetId: string } | null>(null)
+  // The asset the open viewer has really drawn (or whose failure it shows):
+  // null from the moment another asset takes the stage until it is on screen.
+  // Delete, restore and permanent delete in the viewer act on this one only.
+  const viewerShownIdRef = useRef<string | null>(null)
+  // The picture really on screen in the open viewer (the last one reported shown), for the presence report.
+  const [viewerShownId, setViewerShownId] = useState<string | null>(null)
+  // Rows this client has removed from the view (trash, restore, permanent
+  // delete) since the list was last loaded: a page that was already on its way
+  // never puts them back.
+  const removedLocallyRef = useRef<Set<string>>(new Set())
+  // A video the viewer lets go of before its file is deleted (a playing video
+  // holds its file open, which blocks the delete on Windows).
+  const [releasedMediaId, setReleasedMediaId] = useState("")
   // Task 177: in-app viewer fullscreen (window stays a window — the OS
   // fullscreen API is deliberately untouched). Never persisted: it resets
   // whenever the viewer closes.
@@ -417,7 +473,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   // The context menu carries its target with it: stack menus act on the
   // right-clicked stack without touching the selection, so the handlers read
   // the menu state instead of guessing from the focused asset.
-  const [menu, setMenu] = useState<{ x: number; y: number; entries: MenuEntry[]; target: MenuContext["target"] | "group" | "learning-library" | "pinterest-pin"; selectionCount: number; stackId: string; stackName: string; stackCount: number; groupName?: string; learningLibrary?: { id: string; name: string }; pin?: PinterestPin } | null>(null)
+  const [menu, setMenu] = useState<{ x: number; y: number; entries: MenuEntry[]; target: MenuContext["target"] | "group" | "learning-library" | "pinterest-pin"; selectionCount: number; stackId: string; stackName: string; stackCount: number; groupName?: string; learningLibrary?: { id: string; name: string }; pin?: PinterestPin; frozen?: { target: MenuTarget; asset?: MosaAsset } } | null>(null)
   // The menu clamps into the window by its real rendered size, not a row
   // estimate: the effect measures after mount and corrects before paint.
   const menuRef = useRef<HTMLDivElement>(null)
@@ -431,8 +487,14 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     })
   }, [menu])
   const [deleting, setDeleting] = useState(false)
+  // The ids the move-to-trash confirmation was opened for. The dialog names
+  // them and confirming moves exactly them, whatever is selected by then.
+  const [deleteTargetIds, setDeleteTargetIds] = useState<string[]>([])
+  // What the open confirmation names, fixed together with its target.
+  const [deleteSubjectNow, setDeleteSubjectNow] = useState<DeleteSubject | null>(null)
   const [query, setQuery] = useState("")
   const [debouncedQuery, setDebouncedQuery] = useState("")
+  const [searchComposing, setSearchComposing] = useState(false)
   const [columns, setColumns] = useState(() => resolveInitialColumns(readStoredColumns(columnsStorage()), window.innerWidth))
   const [toast, setToast] = useState<ToastState>(null)
   const [expandedSections, setExpandedSections] = useState([true, true, true])
@@ -445,7 +507,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   // and neither honors the 「不再提醒」 suppression.
   const [permanentDeleteIds, setPermanentDeleteIds] = useState<string[] | null>(null)
   const [emptyTrashConfirm, setEmptyTrashConfirm] = useState(false)
-  const [groupCreateWithSelection, setGroupCreateWithSelection] = useState<{ target: "asset" | "stack"; targetStackId?: string; draft: string } | null>(null)
+  const [groupCreateWithSelection, setGroupCreateWithSelection] = useState<{ target: "asset" | "stack"; targetStackId?: string; ids?: string[]; draft: string } | null>(null)
   const [groupCreateError, setGroupCreateError] = useState("")
   const [groupStats, setGroupStats] = useState<{ name: string; values: Record<string, unknown> } | null>(null)
   const [groupDeleteConfirm, setGroupDeleteConfirm] = useState<string | null>(null)
@@ -562,7 +624,12 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   } | null>(null)
   const appRef = useRef<HTMLDivElement>(null)
   const sentinelRef = useRef<HTMLDivElement>(null)
-  const gridRef = useRef<HTMLDivElement>(null)
+  const gridRef = useRef<HTMLDivElement | null>(null)
+  // The grid element itself, as state: every listener that belongs to the grid
+  // is bound to this node (its mount and unmount), never to what a view toggle
+  // (the viewer, Pinterest, the version canvas) happens to leave in `preview`.
+  const [gridNode, setGridNode] = useState<HTMLDivElement | null>(null)
+  const bindGrid = useCallback((node: HTMLDivElement | null) => { gridRef.current = node; setGridNode(node) }, [])
   const assetsRef = useRef<MosaAsset[]>([])
   // Task 248 — one serial poster queue per app run; it tracks which assets
   // were already attempted so nothing retries within this run.
@@ -616,6 +683,8 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   const schemaNoticeRef = useRef(schemaNoticeOpen)
   const loadingRef = useRef(loading)
   deletingRef.current = deleting
+  const permanentDeleteRef = useRef(permanentDeleteIds)
+  permanentDeleteRef.current = permanentDeleteIds
   settingsRef.current = settings
   renameNoticeRef.current = renameNoticeOpen
   schemaNoticeRef.current = schemaNoticeOpen
@@ -662,12 +731,12 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     // discards it instead of letting it drain into the new selection.
     setPromptEdit(null)
   }, [selected])
-  // Search input is debounced so each keystroke does not hit the store; the
-  // request sequence guard below still owns stale-response protection.
+  // Keep ordinary keystrokes debounced, and wait for the IME to commit.
   useEffect(() => {
+    if (searchComposing || query === debouncedQuery) return
     const timer = setTimeout(() => setDebouncedQuery(query), 180)
     return () => clearTimeout(timer)
-  }, [query])
+  }, [query, debouncedQuery, searchComposing])
   const scope: Scope = active === "收藏" ? "favorite" : active === "待整理" ? "unorganized" : active === "回收站" ? "trash" : "all"
   // The Pinterest row browses the user's live boards (PinterestView), not
   // local assets; the gallery underneath stays mounted but out of reach.
@@ -704,7 +773,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       fetchRows: (query, assetIds, boundaryCursor, stackIds) => fetchGalleryRows(query, assetIds, boundaryCursor, stackIds),
       readMutationState: () => readMutationState(),
       readView: () => syncViewProviderRef.current(),
-      isPaused: () => galleryLoadingRef.current || importingRef.current,
+      isPaused: () => galleryLoadingRef.current || importingRef.current || viewerOpRef.current !== null,
     })
   }
   // The view snapshot the controller reads at request and commit time; the
@@ -734,7 +803,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     // A same-view refresh (a sync fallback, the 刷新 menu) must re-fetch the
     // WHOLE loaded window: collapsing back to the first page would throw away
     // the user's scrolled pages. Incremental syncs never come through here.
-    const viewKey = JSON.stringify([project, active, debouncedQuery, sortOrder, assetType, stackId, learnFilterKey])
+    const viewKey = galleryViewKey({ project, active, query: debouncedQuery, sortOrder, assetType, stackId, learnFilterKey })
     const windowRefresh = viewKeyRef.current === viewKey && assetsRef.current.length > GALLERY_PAGE_SIZE
     // Task 152 scroll restore: a real view switch owes the next committed load
     // a restore (recorded position, or the top when the view was never
@@ -910,10 +979,14 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         // restore consumption key off it, so anything still in flight files
         // under the outgoing view.
         committedViewKeyRef.current = viewKey
+        setCardsViewKey(viewKey)
         setAssets(collected)
         setNextCursor(page.nextCursor)
         setPageTotal(page.total)
         loadGenerationRef.current += 1
+        // The list now comes straight from the server: nothing this client
+        // removed earlier can reappear in it, so the page filter starts over.
+        removedLocallyRef.current = new Set()
         // Keep only the selection entries the fresh view still contains; the
         // inspector re-lands on a member of the surviving selection, or —
         // when the view change emptied it — on the view's first card, the
@@ -1365,7 +1438,76 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   nextCursorRef.current = nextCursor
   const pageTotalRef = useRef<number | null>(null)
   pageTotalRef.current = pageTotal
+  // Do the cards on screen belong to the view the user asked for? A switch
+  // that has not returned yet, or one whose read failed, leaves the previous
+  // view's cards in the grid: they stay visible (so the wait does not flash)
+  // but take no gesture, and the loading or error state sits over them.
+  const requestedViewKey = galleryViewKey({ project, active, query: debouncedQuery, sortOrder, assetType, stackId, learnFilterKey })
+  const viewState = galleryViewState({ cardsViewKey, requestedViewKey, loadFailed: !loading && loadError !== null })
+  const cardsStale = viewState !== "live"
+  // A wait that ends within a beat should not flash anything: the dimming and
+  // the loading line show up only after 200 ms. A failed read shows at once.
+  const [pendingShown, setPendingShown] = useState(false)
+  useEffect(() => {
+    if (viewState !== "loading") { setPendingShown(false); return }
+    const timer = window.setTimeout(() => setPendingShown(true), 200)
+    return () => window.clearTimeout(timer)
+  }, [viewState, requestedViewKey])
+  const pendingVisible = viewState === "failed" || (viewState === "loading" && pendingShown)
+  // The same question for event handlers, read from the refs the load effect
+  // flips the moment a switch starts (state would lag a render behind).
+  const cardsLiveNow = () => committedViewKeyRef.current !== "" && committedViewKeyRef.current === viewKeyRef.current
+  // Answers of tag and note writes are put onto the card field by field (see
+  // asset-responses.ts): a slow answer never undoes a newer one, and an answer
+  // for another project's asset with the same id never reaches the grid.
+  const projectRef = useRef(project)
+  projectRef.current = project
+  const [assetResponseGate] = useState(createAssetResponseGate)
+  const applyAssetResponse = (requestProject: string, updated: MosaAsset, field: AssetField): boolean => {
+    if (projectRef.current !== requestProject) return false
+    if (!assetResponseGate.accept(requestProject, updated, field)) return false
+    setAssets(old => old.map(a => isCardOf(a, requestProject, updated.id) ? mergeAssetField(a, updated, field) : a))
+    return true
+  }
   const asset = assets.find((a) => a.id === selected) || assets[0]
+  // The picture the viewer shows right now, read from the refs so a handler
+  // that runs between renders still names the picture on screen.
+  const shownAssetNow = (): MosaAsset | undefined => {
+    const list = assetsRef.current
+    return list.find(item => item.id === selectionRef.current.selected) || list[0]
+  }
+  // What the viewer reports about its stage (see ImageViewer): `null` while the
+  // asset that just took the stage has nothing on screen yet.
+  const viewerPictureShown = (key: string | undefined | null) => {
+    viewerShownIdRef.current = key ?? null
+    if (key) setViewerShownId(key)
+  }
+  // The one rule behind the viewer's delete, restore and permanent delete: they
+  // act on the picture that is really on screen, never on one that is only
+  // selected and still loading behind the previous frame. A press or click
+  // that finds nothing on screen does nothing (it is not queued).
+  const viewerShownAsset = (): MosaAsset | null => {
+    if (!previewRef.current) return null
+    const current = shownAssetNow()
+    return current && viewerShownIdRef.current === current.id ? current : null
+  }
+  // ... and only while no other viewer operation is still waiting for its answer.
+  const viewerActionTarget = (): MosaAsset | null => viewerOpRef.current ? null : viewerShownAsset()
+  const beginViewerOp = (assetId: string): ViewerOp => {
+    const op: ViewerOp = { id: ++viewerOpSeqRef.current, project: projectRef.current, viewKey: viewKeyRef.current, session: viewerSessionRef.current, assetId }
+    viewerOpRef.current = op
+    return op
+  }
+  const endViewerOp = (op: ViewerOp | null) => {
+    if (!op || viewerOpRef.current !== op) return
+    viewerOpRef.current = null
+    // The sync was held back while the operation decided where the viewer goes.
+    librarySyncRef.current?.schedule()
+  }
+  useEffect(() => {
+    if (preview) viewerSessionRef.current += 1
+    else { viewerShownIdRef.current = null; setViewerShownId(null) }
+  }, [preview])
   useEffect(() => {
     if (canvasOpen && !asset) setCanvasOpen(false)
   }, [canvasOpen, asset])
@@ -1386,9 +1528,43 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   const tagItemsKey = tagItems.join("\n")
   const collapsedTagCount = expandedTags ? tagItems.length : Math.max(1, Math.min(tagFitCount, tagItems.length))
   const visible = assets
+  const viewerList = visible
+  // What "3 / N" and "N 个素材" count: the whole view, not just the pages
+  // loaded so far.
+  const viewTotal = viewCardTotal(visible.length, Boolean(nextCursor), pageTotal)
+  // The stack's own count for its title. Until the members arrive (or when
+  // reading them failed) the grid still holds the view the stack was opened
+  // from: its card for this stack carries the count, and with no such card the
+  // title shows the name alone rather than a number from another view.
+  const stackTitleCount = !cardsStale ? viewTotal : (visible.find(a => a.stack?.id === stackId)?.stack?.count ?? null)
+  // Previews of the assets the arrow keys reach next, decoded ahead by the viewer.
+  const shownModelRef = useRef<MasonryModel | null>(null)
+  // The gallery card's own picture (same src, candidates and size hint), so the
+  // viewer's underlay and warm-ups are files the card already loaded.
+  const cardWarmItem = (a: MosaAsset, index: number): ViewerWarmItem | null => {
+    if (!a.thumbnail_url || a.mediaKind === "video") return null
+    return { src: a.thumbnail_url, srcSet: galleryImageSrcSet(a) || undefined, sizes: galleryImageSizes(shownModelRef.current?.placements[index]?.width ?? 0) }
+  }
+  const viewerPrefetchKey = preview && asset
+    ? JSON.stringify([
+      ...neighborPreviewSources(visible, asset.id),
+      ...neighborThumbSources(visible, asset.id, cardWarmItem),
+    ])
+    : ""
+  const viewerPrefetchSrcs = useMemo(() => viewerPrefetchKey ? JSON.parse(viewerPrefetchKey) as (string | ViewerWarmItem)[] : [], [viewerPrefetchKey])
+  const viewerAssetIndex = preview && asset ? visible.findIndex(item => item.id === asset.id) : -1
+  const viewerUnderlay = viewerAssetIndex >= 0 && asset ? cardWarmItem(asset, viewerAssetIndex) : null
+  useEffect(() => {
+    if (!preview) clearWarmedViewerPreviews()
+  }, [preview])
   const notify = (text: string) => setToast({ text: tr(text) })
-  const notifyWithAction = (text: string, action: ToastAction, duration = 6000) =>
-    setToast({ text: tr(text), action, duration })
+  // A toast whose action stopped being valid (a note retry whose submission
+  // was superseded or given up) is taken down.
+  useEffect(() => assetNoteDrafts.subscribeChanges(() => {
+    setToast(old => old?.action?.valid && !old.action.valid() ? null : old)
+  }), [])
+  const notifyWithAction = (text: string, action: ToastAction, duration = 6000, overViewer = false) =>
+    setToast({ text: tr(text), action, duration, ...(overViewer ? { overViewer: true } : {}) })
   // Task 333 — pairing queue refetch and decision. Every server-side change
   // (create, decide, expire) pushes web-capture-pair-requests; the list is
   // refetched and the dialog shows the head of the queue. When the request
@@ -1495,14 +1671,15 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   // next ask skips the dialog.
   useEffect(() => {
     if (!preview) return
-    const assetId = asset?.id
+    // The picture that is on screen, not the one only selected and still loading behind the previous frame.
+    const assetId = viewerShownId
     if (!assetId) return
     reportViewerPresence(project, assetId).catch(() => {})
     const refresh = setInterval(() => {
       reportViewerPresence(project, assetId).catch(() => {})
     }, 10_000)
     return () => clearInterval(refresh)
-  }, [preview, project, asset?.id])
+  }, [preview, project, viewerShownId])
   useEffect(() => {
     if (preview) return
     reportViewerPresence(project, null).catch(() => {})
@@ -1586,8 +1763,14 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   // same-tick re-entrancy (scroll listener + IntersectionObserver firing
   // together), which used to send duplicate page requests with one cursor.
   const loadingMoreRef = useRef(false)
-  const fetchNextPage = async (): Promise<MosaAsset[] | null> => {
-    if (!nextCursor || loadingMoreRef.current || loading) return null
+  // The next page, with an answer that says what happened: merged (the rows are
+  // in the list), end (no cursor left), busy (a page is already on its way),
+  // stale (the view changed under the request), failed (the request failed:
+  // that is not the end of the list).
+  const loadNextPage = async (): Promise<NextPageResult> => {
+    const requestCursor = nextCursorRef.current
+    if (!requestCursor) return { status: "end" }
+    if (loadingMoreRef.current || galleryLoadingRef.current) return { status: "busy" }
     // The request is pinned to the view it was issued for: a project, search,
     // filter or sort change (or a same-view window reload) aborts it outright
     // and the post-await checks discard anything that still slipped through,
@@ -1595,34 +1778,56 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     // no longer belongs to.
     const requestViewKey = viewKeyRef.current
     const requestGeneration = loadGenerationRef.current
-    const requestCursor = nextCursor
     const baselineAtStart = librarySyncRef.current?.getBaseline() ?? null
+    const epochAtRequest = readMutationState().epoch
     const controller = new AbortController()
     paginationAbortRef.current = controller
     loadingMoreRef.current = true
     setLoadingMore(true)
     try {
+      // Every page asks for the view's count: the check below takes it when it
+      // is current, so the count does not wait for the live sync.
       const page = await fetchAssetPage(buildQuery(requestCursor), { cursor: requestCursor, signal: controller.signal })
       if (controller.signal.aborted || viewKeyRef.current !== requestViewKey
-        || loadGenerationRef.current !== requestGeneration) return null
+        || loadGenerationRef.current !== requestGeneration) return { status: "stale" }
       // Compute outside setState: the updater runs at render time, long after
-      // the viewer needs the merged list to step across the boundary.
-      const seen = new Set(assetsRef.current.map(item => item.id))
-      const merged = [...assetsRef.current, ...page.assets.filter(item => !seen.has(item.id))]
+      // the viewer needs the merged list to step across the boundary. Rows this
+      // client has since removed never come back with a page that was already
+      // on its way.
+      const merged = mergeNextPage(assetsRef.current, page.assets, removedLocallyRef.current)
+      assetsRef.current = merged
+      nextCursorRef.current = page.nextCursor
       setAssets(merged)
       setNextCursor(page.nextCursor)
+      // The page counted the view as well: take its count when it is at least
+      // as fresh as the list, so "101 / N" does not wait for the live sync.
+      if (page.total != null && pageTotalIsCurrent({
+        pageRevision: parseRevisionCounter(page.revision),
+        baseline: librarySyncRef.current?.getBaseline() ?? null,
+        epochAtRequest,
+        epochNow: readMutationState().epoch,
+      })) setPageTotal(page.total)
       // The window now covers the library up to this page's revision too.
       librarySyncRef.current?.notePageRevision(page.revision, baselineAtStart)
-      return merged
+      return { status: "merged", merged }
     } catch (error) {
-      if (!controller.signal.aborted) notify(errorMessage(error, language))
-      return null
+      if (controller.signal.aborted) return { status: "stale" }
+      notify(errorMessage(error, language))
+      return { status: "failed" }
     }
     finally {
       loadingMoreRef.current = false
       setLoadingMore(false)
     }
   }
+  const fetchNextPage = async (): Promise<MosaAsset[] | null> => {
+    const result = await loadNextPage()
+    return result.status === "merged" ? result.merged : null
+  }
+  // Async work that outlives a render (a delete stepping the viewer onto the
+  // next page) always calls the freshest closure, never the one it started in.
+  const loadNextPageRef = useRef(loadNextPage)
+  loadNextPageRef.current = loadNextPage
   // ── gallery windowing ──
   // Above the threshold only masonry items near the viewport stay mounted.
   const windowingActive = assets.length > GALLERY_MOUNT_ALL_THRESHOLD
@@ -1646,7 +1851,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     }
     return () => observer.disconnect()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [nextCursor, loadingMore, loading, preview, isWindowSettled])
+  }, [nextCursor, loadingMore, loading, preview, isWindowSettled, gridNode])
   // The grid is its own scroll container; a scroll-position check makes
   // pagination deterministic even where IntersectionObserver timing is not.
   // The same handler re-derives the mounted gallery window. preview rides the
@@ -1665,8 +1870,12 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     if (isWindowSettled) onScroll()
     return () => grid.removeEventListener("scroll", onScroll)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [nextCursor, loadingMore, loading, preview, isWindowSettled])
+  }, [nextCursor, loadingMore, loading, preview, isWindowSettled, gridNode])
   const rowModelRef = useRef<{ key: string; model: MasonryModel } | null>(null)
+  // The model the window was last derived from: while the grid is being
+  // resized it is still the layout the user was looking at.
+  const gridWidthRef = useRef(0)
+  const layoutAnchorFnsRef = useRef<{ holdForWidth: () => void; landNow: () => void }>({ holdForWidth: () => {}, landNow: () => {} })
   const updateGalleryWindowRef = useRef<() => void>(() => {})
   const galleryRowModel = (): MasonryModel | null => {
     const grid = gridRef.current
@@ -1686,6 +1895,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     if (!grid) return
     const model = galleryRowModel()
     if (!model) return
+    shownModelRef.current = model
     if (!windowingActive || model.placements.length === 0) {
       if (model.placements.length === 0) {
         setGalleryWindow(old => old === null ? old : null)
@@ -1705,10 +1915,14 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     // about to land on instead.
     const maxScroll = Math.max(0, model.totalHeight - grid.clientHeight)
     const scrollTop = Math.min(grid.scrollTop, maxScroll)
-    const mounted = locateMasonryWindow(model, scrollTop, grid.clientHeight,
-      GALLERY_WINDOW_WARMUP_PX, GALLERY_MAX_MOUNTED_CARDS)
-    const hydrated = locateMasonryWindow(model, scrollTop, grid.clientHeight,
-      GALLERY_HYDRATE_WARMUP_PX, GALLERY_MAX_HYDRATED_CARDS)
+    // The card keyboard focus is being handed back to stays mounted wherever it is.
+    const pinned = focusPinRef.current && focusPinRef.current === selectionRef.current.selected
+      ? assets.findIndex(item => item.id === focusPinRef.current) : -1
+    const withPinned = (list: number[]) => pinned >= 0 && !list.includes(pinned) ? [...list, pinned].sort((a, b) => a - b) : list
+    const mounted = withPinned(locateMasonryWindow(model, scrollTop, grid.clientHeight,
+      GALLERY_WINDOW_WARMUP_PX, GALLERY_MAX_MOUNTED_CARDS))
+    const hydrated = withPinned(locateMasonryWindow(model, scrollTop, grid.clientHeight,
+      GALLERY_HYDRATE_WARMUP_PX, GALLERY_MAX_HYDRATED_CARDS))
     const same = (left: number[], right: number[]) =>
       left.length === right.length && left.every((value, index) => value === right[index])
     setGalleryWindow(old => (
@@ -1802,9 +2016,9 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   // written back after the list commits, again once the masonry window (one
   // render late) commits, and once more in the next frame. Cards before a
   // removed one keep their placement, so the same scrollTop is the same view.
-  const scrollBeforeListRef = useRef<{ assets: MosaAsset[]; scrollTop: number } | null>(null)
+  const scrollBeforeListRef = useRef<{ assets: MosaAsset[]; scrollTop: number; clientHeight: number } | null>(null)
   if (scrollBeforeListRef.current?.assets !== assets) {
-    scrollBeforeListRef.current = { assets, scrollTop: gridRef.current?.scrollTop ?? 0 }
+    scrollBeforeListRef.current = { assets, scrollTop: gridRef.current?.scrollTop ?? 0, clientHeight: gridRef.current?.clientHeight ?? 0 }
   }
   const pendingHoldRef = useRef<{ viewKey: string; scrollTop: number } | null>(null)
   const applyGalleryHold = () => {
@@ -1830,7 +2044,17 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     // top there is nothing to hold.
     const hold = viewKey && previous.viewKey === viewKey && listChangedInPlace(previous.ids, ids)
       && !owed?.reveal && before > 0
-    if (hold) {
+    // A page appended at the end leaves every earlier card where it was, so
+    // the reader's place is the same scrollTop. On the macOS runners the
+    // browser was still seen to move it 8px up within the commit that lands
+    // the page (reader at the bottom, no script write, scroll anchoring off),
+    // so the place is held through this commit and the masonry window commit
+    // that follows it, both before paint. Not into the next frame: pages land
+    // while the reader is scrolling on, and a write then would pull them back.
+    // A restore owed to the view decides the place itself.
+    const holdAppend = !hold && viewKey && previous.viewKey === viewKey && listAppended(previous.ids, ids)
+      && !owed && before > 0
+    if (hold || holdAppend) {
       // A plain restore still owed to this view is stale: the user has
       // scrolled here since, and it would land on an anchor the change moved.
       if (owed?.viewKey === viewKey) pendingScrollRestoreRef.current = null
@@ -1847,11 +2071,20 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         pendingHoldRef.current = null
         updateGalleryWindow()
       })
+    } else if (holdAppend) {
+      applyGalleryHold()
+      const held = pendingHoldRef.current
+      // The masonry window queued above commits synchronously at the end of
+      // this commit and re-applies the hold in its layout pass; a microtask
+      // runs after that and before the next frame.
+      queueMicrotask(() => {
+        if (pendingHoldRef.current === held) pendingHoldRef.current = null
+      })
     }
     // preview toggles remount the grid, so the window must be re-derived for
     // the fresh (top-of-gallery) scroll position — and any restore owed by the
     // toggle settles before the first paint.
-  }, [assets, columns, windowingActive, preview])
+  }, [assets, columns, windowingActive, preview, gridNode])
   // The masonry window for a changed list commits one render after the list:
   // only then does the scroller have its full extent, so re-apply a held
   // position here, still before paint.
@@ -1859,16 +2092,28 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     applyGalleryHold()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [galleryWindow])
-  // The observer is bound to the grid element, which remounts when the
-  // preview opens/closes: re-run the binding on every preview toggle or the
-  // fresh grid keeps no size observer and window updates go blind.
+  // The observer is bound to the grid element, which is replaced by the viewer,
+  // the Pinterest view and the version canvas: it follows the node's own mount
+  // (`gridNode`) or a fresh grid keeps no size observer and window updates go blind.
   useEffect(() => {
     const grid = gridRef.current
     if (!grid || typeof ResizeObserver === "undefined") return
     // Mounted card coordinates are CSS container-relative, so native window
     // resizes cannot leave a stale absolute pixel width while Electron is
     // backgrounded. JS only recalculates shortest columns and virtual range.
-    const onResize = () => updateGalleryWindowRef.current()
+    gridWidthRef.current = grid.clientWidth
+    const onResize = () => {
+      // A change of the grid's width (detail pane, window edge) re-flows every
+      // card like a column change does: the card in view is anchored from the
+      // layout still shown, and put back before this frame paints.
+      const width = grid.clientWidth
+      const widthChanged = width !== gridWidthRef.current
+      const hadWidth = gridWidthRef.current > 0
+      gridWidthRef.current = width
+      if (widthChanged && hadWidth) layoutAnchorFnsRef.current.holdForWidth()
+      updateGalleryWindowRef.current()
+      if (layoutAnchorRef.current) layoutAnchorFnsRef.current.landNow()
+    }
     const observer = new ResizeObserver(onResize)
     observer.observe(grid)
     window.addEventListener("resize", onResize)
@@ -1876,19 +2121,212 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       observer.disconnect()
       window.removeEventListener("resize", onResize)
     }
-  }, [preview])
-  // The window must follow the scroll position even after pagination is done
-  // (nextCursor exhausted): a gallery-wide jump otherwise lands the viewport
-  // on nothing but spacer rows.
+  }, [gridNode])
+  // A column-count change re-lays the whole masonry out, so the same scrollTop
+  // would show other cards (or clamp to the bottom). The anchor is read
+  // synchronously before the change, from the model's placements, and the card
+  // is scrolled back to the same offset once the new layout is in. During a
+  // slider drag the anchor of the FIRST step is kept (re-reading it after each
+  // step would accumulate the rounding and clamping of every step); it expires
+  // after the drag goes quiet or the user scrolls.
+  const arrowFocusTokenRef = useRef(0)
+  // A card that stays mounted although it sits outside the gallery window (focus is handed back to it).
+  const focusPinRef = useRef("")
+  const layoutAnchorRef = useRef<{ anchor: LayoutAnchor; timer: number; selected: string } | null>(null)
+  const layoutAnchorTokenRef = useRef(0)
+  const layoutAnchorWrittenRef = useRef<number | null>(null)
+  const holdLayoutAnchor = () => {
+    const grid = gridRef.current
+    if (!grid || pinterestActive) return
+    let held = layoutAnchorRef.current
+    // A selection moved since the anchor was taken (a click or arrow key
+    // between two column steps): the card the user now follows is the anchor.
+    if (held && held.selected !== selectionRef.current.selected) { window.clearTimeout(held.timer); layoutAnchorRef.current = null; held = null }
+    let anchor = held?.anchor ?? null
+    if (!anchor) {
+      const model = galleryRowModel()
+      if (!model) return
+      anchor = pickLayoutAnchor(model, assetsRef.current.map(item => item.id), grid.scrollTop, grid.clientHeight, selectionRef.current.selected)
+    }
+    if (!anchor) return
+    if (held) window.clearTimeout(held.timer)
+    if (!held) layoutAnchorWrittenRef.current = null
+    layoutAnchorRef.current = { anchor, selected: selectionRef.current.selected, timer: window.setTimeout(() => { layoutAnchorRef.current = null }, 1500) }
+  }
+  const releaseLayoutAnchor = () => {
+    if (layoutAnchorRef.current) window.clearTimeout(layoutAnchorRef.current.timer)
+    layoutAnchorRef.current = null
+  }
+  const changeColumns = (value: number) => {
+    // A back-to-top glide in flight would write its old start over the new layout.
+    glideRef.current = null
+    holdLayoutAnchor()
+    setColumns(value)
+    writeStoredColumns(columnsStorage(), value)
+  }
+  // Land the held anchor in the new layout: after the masonry extent has
+  // committed (one render late), in the animation callback and before paint,
+  // then render the window for the landing position in the same frame.
+  const landLayoutAnchor = (held: { anchor: LayoutAnchor }, grid: HTMLElement, attempt = 0) => {
+    // The model and the ids come from the same list: this render's.
+    const ids = assets.map(item => item.id)
+    const model = galleryRowModel()
+    if (!model || model.placements.length !== ids.length) return
+    // The scroller's real limit can still be the old layout's: derive it from
+    // the new model (plus the grid padding) so the target is not clamped short.
+    const gridStyle = getComputedStyle(grid)
+    const padY = (Number.parseFloat(gridStyle.paddingTop) || 0) + (Number.parseFloat(gridStyle.paddingBottom) || 0)
+    const maxScrollTop = Math.max(grid.scrollHeight - grid.clientHeight, model.totalHeight + padY - grid.clientHeight)
+    const target = resolveLayoutAnchorScrollTop(model, ids, held.anchor, grid.scrollTop, grid.clientHeight, maxScrollTop)
+    grid.scrollTop = target
+    layoutAnchorWrittenRef.current = grid.scrollTop
+    // Clamped short because the extent is not committed yet: land again next frame.
+    if (grid.scrollTop < target - 1 && attempt < 6) {
+      const token = ++layoutAnchorTokenRef.current
+      restoringScrollRef.current = true
+      requestAnimationFrame(() => {
+        if (token !== layoutAnchorTokenRef.current) return
+        try {
+          // The latest render's version: a page that arrived meanwhile is part of the model it lands against.
+          if (gridRef.current === grid && layoutAnchorRef.current === held) landLayoutAnchorRef.current(held, grid, attempt + 1)
+        } finally {
+          if (token === layoutAnchorTokenRef.current) restoringScrollRef.current = false
+        }
+      })
+    }
+    const landed = buildScrollRecord(model, ids, grid.scrollTop, ids.length, selectionRef.current.selected)
+    if (landed && committedViewKeyRef.current) liveScrollRef.current = { key: committedViewKeyRef.current, record: landed }
+    setShowToTop(grid.scrollTop > grid.clientHeight)
+    flushSync(() => updateGalleryWindow())
+  }
+  const landLayoutAnchorRef = useRef(landLayoutAnchor)
+  landLayoutAnchorRef.current = landLayoutAnchor
+  const applyLayoutAnchor = () => {
+    const held = layoutAnchorRef.current
+    const grid = gridRef.current
+    if (!held || !grid) return
+    const token = ++layoutAnchorTokenRef.current
+    restoringScrollRef.current = true
+    requestAnimationFrame(() => {
+      if (token !== layoutAnchorTokenRef.current) return
+      try {
+        if (gridRef.current !== grid || layoutAnchorRef.current?.anchor !== held.anchor) return
+        landLayoutAnchorRef.current(held, grid)
+      } finally {
+        if (token === layoutAnchorTokenRef.current) restoringScrollRef.current = false
+      }
+    })
+  }
+  // Width changes arrive from a resize callback that runs before paint, with
+  // the layout already new but the scroll position still the old number: the
+  // anchor comes from the model last shown (and the scroll position recorded
+  // before the change, since the browser may already have clamped the live
+  // one), and the landing is synchronous. The first anchor of a run of
+  // resizes is kept, like the first step of a slider drag.
+  layoutAnchorFnsRef.current = {
+    holdForWidth: () => {
+      const grid = gridRef.current
+      if (!grid || pinterestActive) return
+      let held = layoutAnchorRef.current
+      if (held && held.selected !== selectionRef.current.selected) { window.clearTimeout(held.timer); layoutAnchorRef.current = null; held = null }
+      let anchor = held?.anchor ?? null
+      if (!anchor) {
+        const ids = assetsRef.current.map(item => item.id)
+        const model = shownModelRef.current
+        if (!model || model.placements.length !== ids.length) return
+        const live = liveScrollRef.current
+        const scrollTop = live && live.key === committedViewKeyRef.current ? live.record.scrollTop : grid.scrollTop
+        anchor = pickLayoutAnchor(model, ids, scrollTop, grid.clientHeight, selectionRef.current.selected)
+      }
+      if (!anchor) return
+      if (held) window.clearTimeout(held.timer)
+      if (!held) layoutAnchorWrittenRef.current = null
+      layoutAnchorRef.current = { anchor, selected: selectionRef.current.selected, timer: window.setTimeout(() => { layoutAnchorRef.current = null }, 1500) }
+    },
+    landNow: () => {
+      const held = layoutAnchorRef.current
+      const grid = gridRef.current
+      if (!held || !grid) return
+      ++layoutAnchorTokenRef.current
+      restoringScrollRef.current = true
+      try {
+        flushSync(() => updateGalleryWindow())
+        landLayoutAnchor(held, grid)
+      } finally {
+        restoringScrollRef.current = false
+      }
+    },
+  }
+  useLayoutEffect(() => {
+    applyLayoutAnchor()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [columns])
+  // The user taking the scroller over (wheel, keys, a jump button) ends any
+  // held anchor: a scroll that does not land where the anchor write left the
+  // scroller is not ours.
   useEffect(() => {
     const grid = gridRef.current
     if (!grid) return
-    const onScroll = () => updateGalleryWindowRef.current()
+    const onScroll = () => {
+      // Scrolls the layout change itself provokes (the browser's clamp) arrive
+      // while the anchor write is still owed.
+      if (restoringScrollRef.current) return
+      const written = layoutAnchorWrittenRef.current
+      if (layoutAnchorRef.current && (written === null || Math.abs(grid.scrollTop - written) > 2)) releaseLayoutAnchor()
+    }
     grid.addEventListener("scroll", onScroll, { passive: true })
     return () => grid.removeEventListener("scroll", onScroll)
-  }, [preview])
-  // Task 152: the recording listener rides the same element, which remounts
-  // on preview and Pinterest toggles — rebind alongside them.
+  }, [gridNode])
+  // Back to top: a short trip glides; a long one jumps, because a glide through
+  // many screens mounts and decodes every card on the way and crawls. The
+  // window is rendered for the top in the same frame, so no blank screen. The
+  // glide is driven here (a fixed 360ms ease-out) instead of by the browser's
+  // smooth scroll, whose duration grows with distance and passes a second for
+  // three screens. The user scrolling meanwhile takes the scroller back.
+  const glideRef = useRef<{ token: number; written: number } | null>(null)
+  const scrollGalleryToTop = () => {
+    const grid = gridRef.current
+    if (!grid) return
+    releaseLayoutAnchor()
+    const reduced = typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    if (shouldSmoothScrollToTop(grid.scrollTop, grid.clientHeight, reduced)) {
+      const from = grid.scrollTop
+      const startedAt = performance.now()
+      const token = (glideRef.current?.token ?? 0) + 1
+      glideRef.current = { token, written: from }
+      const step = (now: number) => {
+        const glide = glideRef.current
+        if (!glide || glide.token !== token || gridRef.current !== grid) return
+        if (Math.abs(grid.scrollTop - glide.written) > 2) { glideRef.current = null; return }
+        const progress = Math.min(1, (now - startedAt) / GALLERY_TO_TOP_GLIDE_MS)
+        grid.scrollTop = from * Math.pow(1 - progress, 3)
+        glide.written = grid.scrollTop
+        if (progress < 1) requestAnimationFrame(step)
+        else glideRef.current = null
+      }
+      requestAnimationFrame(step)
+      return
+    }
+    glideRef.current = null
+    grid.scrollTop = 0
+    flushSync(() => updateGalleryWindow())
+    setShowToTop(false)
+  }
+  // The window must follow the scroll position even after pagination is done
+  // (nextCursor exhausted): a gallery-wide jump otherwise lands the viewport
+  // on nothing but spacer rows. Bound to the grid node, like every listener here.
+  useEffect(() => {
+    const grid = gridRef.current
+    if (!grid) return
+    const onScroll = () => {
+      // The user taking the scroller over lets go of a card that was kept mounted for focus.
+      focusPinRef.current = ""
+      updateGalleryWindowRef.current()
+    }
+    grid.addEventListener("scroll", onScroll, { passive: true })
+    return () => grid.removeEventListener("scroll", onScroll)
+  }, [gridNode])
+  // Task 152: the recording listener rides the same element — rebind with it.
   useEffect(() => {
     const grid = gridRef.current
     if (!grid) return
@@ -1899,7 +2337,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     grid.addEventListener("scroll", onScroll, { passive: true })
     setShowToTop(grid.scrollTop > grid.clientHeight)
     return () => grid.removeEventListener("scroll", onScroll)
-  }, [preview, pinterestActive])
+  }, [gridNode])
   // Project switching is a transaction: everything project-scoped reloads
   // through the project-keyed effects, view-scoped state resets first, and a
   // failed load for the new project restores the previous project verbatim.
@@ -1964,7 +2402,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   // pushing: a view that died under the user (stack dissolved, group deleted
   // or renamed elsewhere) rewrites itself into its exit target, so going back
   // never returns to the dead view (review 中10).
-  const goTo = (partial: Partial<NavSnapshot>, options?: { replace?: boolean }) => {
+  const goTo = (partial: Partial<NavSnapshot>, options?: { replace?: boolean; keepViewer?: boolean }) => {
     setNavHistory(old => {
       const next: NavSnapshot = { active, stackId, stackName, query: debouncedQuery, sortOrder, assetType, ...partial }
       if (options?.replace) {
@@ -1983,15 +2421,18 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     if (partial.query !== undefined) { setQuery(partial.query); setDebouncedQuery(partial.query) }
     if (partial.sortOrder !== undefined) setSortOrder(partial.sortOrder)
     if (partial.assetType !== undefined) setAssetType(partial.assetType)
-    setPreview(false)
+    if (!options?.keepViewer) setPreview(false)
     if (partial.active !== undefined || partial.stackId !== undefined || partial.query !== undefined) setCanvasOpen(false)
   }
   // The stack view is gone (dissolved, emptied, or was never there again):
   // back to the pre-stack view — same active/search/sort, stackId cleared —
   // replacing the current history entry.
-  const exitStackReplace = () => {
+  const exitStackReplace = (keepViewer = false) => {
     if (!stackId) return
-    goTo({ stackId: "", stackName: "" }, { replace: true })
+    // The viewer's picture is handed to the outer page as the one to show, so
+    // the view change does not reset the selection off it.
+    if (keepViewer && selectionRef.current.selected) pendingInspectRef.current = selectionRef.current.selected
+    goTo({ stackId: "", stackName: "" }, { replace: true, keepViewer })
   }
   // The viewed group no longer exists (deleted elsewhere, or renamed away by
   // a batch this client dropped): fall back to 所有素材, replacing the
@@ -2077,6 +2518,9 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     setSelected(nextSelected)
   }
   const clearSelection = () => applySelection([], selectionRef.current.selected)
+  // A batch action is done: the batch is dropped. The viewer keeps its picture
+  // (it is the selected one), the gallery drops the focus as it always did.
+  const clearBatchSelection = () => applySelection([], previewRef.current ? selectionRef.current.selected : "")
   // Every explicit focus switch outside the version fetch (related
   // recommendation, double-click preview, viewer arrows, right-click refocus)
   // commits through here: the inspector lands on an asset the batch selection
@@ -2094,6 +2538,144 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     const next = focusSelection(selectionRef.current.selectedIds, selectionRef.current.selected, id)
     applySelection(next.selectedIds, next.selected)
   }
+  // Keyboard focus and the selection ring are one thing. A card that Tab (or
+  // Shift+Tab) lands on becomes the focused card, so Enter, Delete and the
+  // other card keys act on the card that shows the ring; before, the ring
+  // stayed on the previously clicked card while the DOM focus sat on another.
+  // Only focus that arrives while a Tab key is held counts: focus handed back
+  // by a closing dialog or set by a script does not move the selection.
+  const tabNavigationRef = useRef(false)
+  useEffect(() => {
+    const down = (event: KeyboardEvent) => { if (event.key === "Tab") tabNavigationRef.current = true }
+    const clear = () => { tabNavigationRef.current = false }
+    window.addEventListener("keydown", down, true)
+    window.addEventListener("keyup", clear, true)
+    window.addEventListener("pointerdown", clear, true)
+    window.addEventListener("blur", clear)
+    return () => {
+      window.removeEventListener("keydown", down, true)
+      window.removeEventListener("keyup", clear, true)
+      window.removeEventListener("pointerdown", clear, true)
+      window.removeEventListener("blur", clear)
+    }
+  }, [])
+  const focusAssetFromKeyboard = (id: string) => {
+    anchorIndexRef.current = assetsRef.current.findIndex(card => card.id === id)
+    // Tabbing onto the card the app had focused on its own makes it the user's
+    // pick: the ring was already there, but Delete ignored it until now.
+    if (id === selectionRef.current.selected && implicitFocusRef.current === id) { applySelection([], id); return }
+    focusAsset(id)
+  }
+  // When the viewer, a card menu or the delete confirmation closes, keyboard
+  // focus returns to the card the ring shows (waiting for it to mount when the
+  // grid was rebuilt or the card sits outside the window), so Space, Enter,
+  // Delete and the arrows keep acting on that card. Focus the user put
+  // somewhere real (a text field, a button) is left alone.
+  const overlayOpen = Boolean(preview || menu || deleting)
+  const overlayWasOpenRef = useRef(false)
+  // The one rule for handing keyboard focus to the selected card, whether an
+  // arrow key moved the selection ("arrow") or an overlay or an edit ended
+  // ("return"): the card takes focus as soon as it is a real, mounted card; a
+  // newer hand-over voids this one; and a field the user focused meanwhile (a
+  // search box, a detail-pane input, any control) is never taken back. For
+  // "return" any control holding focus is the user's own; for "arrow" it is
+  // only the focus that moved after the key (a control that already had it
+  // when the key came is what the key leaves). A "return" whose card is not
+  // mounted (a long list outside the window) asks for it to be mounted where it
+  // is, without moving the scroll position.
+  const focusCardWhenMounted = (mode: "arrow" | "return", cardId: string | null, frames: number) => {
+    const token = ++arrowFocusTokenRef.current
+    const startedOn = document.activeElement
+    const userHasFocus = () => {
+      const active = document.activeElement
+      if (!active || active === document.body || active === document.documentElement || active.closest?.(".asset-grid [data-asset-id]")) return false
+      return mode === "return" || active !== startedOn
+    }
+    const attempt = (left: number) => {
+      if (token !== arrowFocusTokenRef.current || userHasFocus()) return
+      const id = cardId ?? selectionRef.current.selected
+      if (!id || (mode === "return" && selectionRef.current.selectedIds.length > 1)) return
+      const find = () => Array.from(gridRef.current?.querySelectorAll<HTMLElement>("[data-asset-id]") || []).find(node => node.dataset.assetId === id)
+      let card = find()
+      if (mode === "return" && (!card || card.classList.contains("asset-card-virtual-placeholder")) && focusPinRef.current !== id && id === selectionRef.current.selected) {
+        focusPinRef.current = id
+        flushSync(() => updateGalleryWindowRef.current())
+        card = find()
+      }
+      if (card && card.isConnected && !card.classList.contains("asset-card-virtual-placeholder")) { card.focus({ preventScroll: true }); return }
+      if (left > 0) requestAnimationFrame(() => attempt(left - 1))
+    }
+    return attempt.bind(null, frames)
+  }
+  const restoreCardFocus = () => {
+    const start = focusCardWhenMounted("return", null, 30)
+    requestAnimationFrame(start)
+  }
+  // Long-lived listeners call the latest closure: the one from the first render
+  // would derive a window from an empty list.
+  const restoreCardFocusRef = useRef(restoreCardFocus)
+  restoreCardFocusRef.current = restoreCardFocus
+  useEffect(() => {
+    const wasOpen = overlayWasOpenRef.current
+    overlayWasOpenRef.current = overlayOpen
+    if (!wasOpen || overlayOpen) return
+    restoreCardFocus()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [overlayOpen])
+  // Ending an edit in the detail pane (Escape cancels, Enter commits) hands
+  // focus back to the selected card once the control has finished its own
+  // handling and left the page. A control that stays (an Escape that only
+  // closed a suggestion list) keeps its focus; a blur from clicking elsewhere
+  // never takes focus. The controls' own Escape/Enter meaning is untouched:
+  // this only observes, after them.
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" && event.key !== "Enter") return
+      const target = event.target instanceof HTMLElement ? event.target : null
+      if (!target || !target.closest(".details") || !target.matches("input, textarea, select, [contenteditable='true']")) return
+      window.setTimeout(() => requestAnimationFrame(() => {
+        if (!target.isConnected) restoreCardFocusRef.current()
+      }), 0)
+    }
+    document.addEventListener("keydown", onKey, true)
+    return () => document.removeEventListener("keydown", onKey, true)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+  // Switching view rebuilds the grid and the detail pane: focus that was in
+  // the pane must not fall to the page body.
+  useEffect(() => {
+    if (document.activeElement === document.body || !document.activeElement) restoreCardFocus()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [requestedViewKey])
+  // An open card menu is void the moment the view or the selection it was
+  // opened for changes: it closes, it is never re-pointed at the new state.
+  useEffect(() => {
+    const frozen = menu?.frozen
+    if (!frozen) return
+    if (!menuTargetStillValid(frozen.target, { viewKey: viewKeyRef.current, selectionRevision: selectionRevisionRef.current })) setMenu(null)
+  }, [menu, requestedViewKey, selectedIds, selected])
+  // A confirmation names cards of the view it was opened in. When another
+  // view lands (search text, filter, group, project) it is void: it closes and
+  // is never re-pointed, so confirming can no longer move a card that has left
+  // the result on screen.
+  const confirmedViewKeyRef = useRef(requestedViewKey)
+  const deleteRequestRef = useRef(0)
+  useEffect(() => {
+    if (confirmedViewKeyRef.current === requestedViewKey) return
+    confirmedViewKeyRef.current = requestedViewKey
+    deleteRequestRef.current += 1
+    setDeleting(false)
+    setPermanentDeleteIds(null)
+  }, [requestedViewKey])
+  // Whichever confirmation is open, a card menu that was still on its way is
+  // withdrawn: it must not open on top of the dialog.
+  const confirmOpen = deleting || permanentDeleteIds !== null || emptyTrashConfirm || stackDissolveConfirm !== null
+    || stackTrashConfirm !== null || groupDeleteConfirm !== null || learningLibraryDeleteConfirm !== null
+  useEffect(() => {
+    if (!confirmOpen) return
+    menuRequestRef.current += 1
+    setMenu(null)
+  }, [confirmOpen])
   // ── Review 2-6: applying an incremental sync commit ──
   const refreshNavigationStatsRef = useRef<() => void>(() => {})
   const groupLivenessRef = useRef<((nav: MosaNavigation) => void) | null>(null)
@@ -2169,7 +2751,9 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     if (stackId) {
       const stackDead = stackViewDead(commit.stack)
         || commit.classify.dissolvedStacks.includes(stackId)
-      if (stackDead) exitStackReplace()
+      // The stack page is gone, the picture the viewer shows is not: it stays
+      // open on that picture while the view behind it moves to the outer page.
+      if (stackDead) exitStackReplace(previewRef.current)
     } else if (active.startsWith("group:")) {
       const name = active.slice("group:".length)
       if (commit.classify.deletedGroups.includes(name)) {
@@ -2225,7 +2809,26 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     stats: () => librarySyncRef.current?.stats() ?? {},
     baseline: () => librarySyncRef.current?.getBaseline() ?? null,
   }
-  const selectCard = (id: string, event: React.MouseEvent) => {
+  // One Space gesture: the card it went down on. Focus leaving that card, the
+  // key coming up somewhere else, the window losing focus or the view changing
+  // ends it, so an old record is never consumed by a later press.
+  const spaceDownCardRef = useRef<string | null>(null)
+  useEffect(() => {
+    const clear = () => { spaceDownCardRef.current = null }
+    const keyUp = (event: KeyboardEvent) => {
+      if (event.key !== " " || !spaceDownCardRef.current) return
+      const card = event.target instanceof HTMLElement ? event.target.closest<HTMLElement>("[data-asset-id]") : null
+      if (card?.dataset.assetId !== spaceDownCardRef.current) clear()
+    }
+    window.addEventListener("keyup", keyUp, true)
+    window.addEventListener("blur", clear)
+    return () => {
+      window.removeEventListener("keyup", keyUp, true)
+      window.removeEventListener("blur", clear)
+    }
+  }, [])
+  useEffect(() => { spaceDownCardRef.current = null }, [requestedViewKey])
+  const selectCard = (id: string, event: { shiftKey: boolean; metaKey: boolean; ctrlKey: boolean }) => {
     const index = assets.findIndex(a => a.id === id)
     if (event.shiftKey && anchorIndexRef.current >= 0) {
       const [from, to] = [Math.min(anchorIndexRef.current, index), Math.max(anchorIndexRef.current, index)]
@@ -2258,9 +2861,8 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   // each card's file path for a drag out of the window. Bound to the view it
   // was fetched in; a loaded card always wins over this snapshot.
   const selectAllPagesRef = useRef<{ viewKey: string; stackOf: Map<string, string>; pathOf: Map<string, string> } | null>(null)
-  // Cross-page select-all: when the view still has unloaded pages, the whole
-  // filtered result is fetched (250 per page, like the previous gallery) and
-  // selected in one commit. Any selection change, view change or Escape
+  // Cross-page select-all reads only the fields needed to act on the selection.
+  // Keep the 50,000-item cap and commit once. Any selection change, view change or Escape
   // cancels it mid-flight; when everything is already loaded it reduces to
   // the synchronous path above. A ⌘A landing while a load is in flight is
   // queued for the settled view instead of being silently swallowed — bound
@@ -2275,6 +2877,9 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       pendingSelectAllRef.current = { viewKey: viewKeyRef.current, revision: selectionRevisionRef.current }
       return
     }
+    // The grid still holds the previous view's cards (the requested list
+    // failed to load): there is nothing of the requested view to select.
+    if (!cardsLiveNow()) return
     if (!nextCursor) { selectAllLoaded(); return }
     const requestViewKey = viewKeyRef.current
     const startRevision = selectionRevisionRef.current
@@ -2288,15 +2893,17 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       const stackOf = new Map<string, string>()
       const pathOf = new Map<string, string>()
       let cursor: string | undefined
-      // The page cap bounds the fetch. When the loop exits with pages still
-      // outstanding, the commit below must announce a truncated selection —
-      // never a completed select-all of a result it did not see.
+      let total: number | null = null
+      const selectionLimit = 50_000
       let morePages = false
       let guard = 0
-      while (guard < 200) {
+      // Older runtimes may return ordinary 250-card pages. Retain the
+      // existing request guard while using larger pages when supported.
+      while (guard < 200 && collected.length < selectionLimit) {
         guard += 1
-        const page = await fetchAssetPage(buildQuery(cursor), {
-          cursor, limit: 250, includeTotal: !cursor, signal: controller.signal,
+        const page = await fetchAssetSelectionPage(buildQuery(cursor), {
+          cursor, limit: selectionLimit - collected.length,
+          includeTotal: !cursor, signal: controller.signal,
         })
         if (controller.signal.aborted || viewKeyRef.current !== requestViewKey
           || selectionRevisionRef.current !== startRevision) return
@@ -2307,8 +2914,9 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
           if (item.stack?.id && !stackId) stackOf.set(item.id, item.stack.id)
           if (item.image_path) pathOf.set(item.id, item.image_path)
         }
-        setToast({ text: page.total
-          ? fillNamed("正在全选 {count} / {total}…", { count: collected.length, total: page.total })
+        total = page.total ?? total
+        setToast({ text: total
+          ? fillNamed("正在全选 {count} / {total}…", { count: collected.length, total })
           : fillNamed("正在全选 {count}…", { count: collected.length }) })
         morePages = Boolean(page.nextCursor)
         if (!morePages) break
@@ -2358,7 +2966,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     Boolean(id) && logicalSelection(selectionRef.current.selectedIds, selectionRef.current.selected).includes(id)
   const onGridPointerDown = (event: React.PointerEvent) => {
     const grid = gridRef.current
-    if (!grid || marqueeRef.current || event.button !== 0 || event.pointerType === "touch" || preview || settings) return
+    if (!grid || marqueeRef.current || event.button !== 0 || event.pointerType === "touch" || preview || settings || !cardsLiveNow()) return
     const startCard = (event.target as HTMLElement).closest<HTMLElement>(".asset-card")
     if (startCard && !event.shiftKey && cardIsSelected(startCard.dataset.assetId || "")) return
     // A leftover native text selection would keep painting cards blue in DOM
@@ -2455,6 +3063,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     }
     const move = (e: PointerEvent) => {
       if (e.pointerId !== gesture.pointerId || marqueeRef.current !== gesture) return
+      if (primaryPressEnded(e)) { up(e); return }
       lastX = e.clientX
       lastY = e.clientY
       if (!dragging) {
@@ -2736,6 +3345,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   cardDragMoveRef.current = (event: PointerEvent) => {
     const drag = cardDragRef.current
     if (!drag || event.pointerId !== drag.pointerId) return
+    if (primaryPressEnded(event)) { cancelCardDrag(drag); return }
     drag.lastX = event.clientX
     drag.lastY = event.clientY
     if (!drag.dragging) {
@@ -3095,6 +3705,8 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     }
     const key = (e: KeyboardEvent) => {
       if (canvasOpen) return
+      // Composition input (an input method choosing text) owns Enter and Space.
+      if (e.isComposing && (e.key === "Enter" || e.key === " ")) return
       if (e.key === "Escape") {
         // A live card drag consumes Escape on its own: cancel the gesture,
         // leave selection and dialogs alone.
@@ -3106,6 +3718,8 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         }
         selectAllAbortRef.current?.abort()
         pendingSelectAllRef.current = null
+        // A card menu that has been requested but is not open yet is withdrawn.
+        menuRequestRef.current += 1
         // Task 384 (审查低-14): the group/stack dialogs join this chain, each
         // Escape equal to clicking 取消. The authorization dialog sits at
         // layer 110, above every overlay here, so its Escape comes first
@@ -3197,6 +3811,10 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         }
         return
       }
+      // Everything below acts on cards. While the grid still holds the
+      // previous view's cards (the requested list is loading or failed) no key
+      // reaches them; ⌘A alone is queued for the view that lands.
+      if (!cardsLiveNow() && !((e.metaKey || e.ctrlKey) && (e.key === "a" || e.key === "A"))) return
       // Gallery keyboard navigation: arrows move the inspected card by its
       // on-screen neighbours, Enter opens it (or enters its stack). Off while
       // the viewer, Settings, a menu or a dialog is up, and for a batch.
@@ -3204,18 +3822,49 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         const grid = gridRef.current
         const current = selectionRef.current.selected || asset?.id || ""
         if (!grid || !current || selectionRef.current.selectedIds.length > 1) return
-        const cards = Array.from(grid.querySelectorAll<HTMLElement>("[data-asset-id]")).map(element => {
-          const rect = element.getBoundingClientRect()
-          return { id: element.dataset.assetId || "", element, left: rect.left, top: rect.top, bottom: rect.bottom,
-            centerX: rect.left + rect.width / 2, centerY: rect.top + rect.height / 2 }
-        }).filter(card => card.id)
+        // Neighbours come from the layout model, not from the cards that happen
+        // to be mounted: in a windowed list the next card (or the whole next
+        // row) may not exist in the DOM yet when keys arrive back to back.
+        const win = galleryWindowRef.current
+        const model = win && win.model.placements.length === assets.length ? win.model : null
+        let cards: { id: string; left: number; top: number; bottom: number; centerX: number; centerY: number }[]
+        if (model) {
+          const gridStyle = getComputedStyle(grid)
+          const contentWidth = grid.clientWidth - (Number.parseFloat(gridStyle.paddingLeft) || 0) - (Number.parseFloat(gridStyle.paddingRight) || 0)
+          const boxes = masonryCardBoxes(model, (contentWidth - (model.columns - 1) * model.gap) / model.columns)
+          cards = assets.map((item, index) => ({
+            id: item.id, left: boxes[index].left, top: boxes[index].top, bottom: boxes[index].bottom,
+            centerX: (boxes[index].left + boxes[index].right) / 2, centerY: (boxes[index].top + boxes[index].bottom) / 2,
+          }))
+        } else {
+          cards = Array.from(grid.querySelectorAll<HTMLElement>("[data-asset-id]")).map(element => {
+            const rect = element.getBoundingClientRect()
+            return { id: element.dataset.assetId || "", left: rect.left, top: rect.top, bottom: rect.bottom,
+              centerX: rect.left + rect.width / 2, centerY: rect.top + rect.height / 2 }
+          }).filter(card => card.id)
+        }
         // Nothing inspected yet: the first arrow press lands on that card.
         const next = selectionRef.current.selected ? neighbourAssetId(cards, current, e.key) : current
         if (!next) return
         e.preventDefault()
         anchorIndexRef.current = assets.findIndex(a => a.id === next)
         applySelection([], next)
-        cards.find(card => card.id === next)?.element.scrollIntoView({ block: "nearest" })
+        // The ring and the keyboard focus move together: Space or Enter right
+        // after an arrow press acts on the card the ring shows.
+        const nextIndex = assets.findIndex(item => item.id === next)
+        if (model && nextIndex >= 0) {
+          // Scroll the model's position into view and mount that window in this
+          // same event, so the card exists (and takes focus) before the next key.
+          grid.scrollTop = revealCardScrollTop(model, nextIndex, grid.scrollTop, grid.clientHeight, undefined, grid.scrollHeight - grid.clientHeight)
+          flushSync(() => updateGalleryWindow())
+        } else {
+          Array.from(grid.querySelectorAll<HTMLElement>("[data-asset-id]")).find(node => node.dataset.assetId === next)
+            ?.scrollIntoView({ block: "nearest" })
+        }
+        // A windowed list may hand back a same-geometry placeholder that is
+        // not focusable: wait for the real card to mount, then focus it (a
+        // newer arrow press voids this wait, a field focused meanwhile keeps its focus).
+        focusCardWhenMounted("arrow", next, 30)()
         return
       }
       if (plainKey && galleryIdle && e.key === "Enter") {
@@ -3301,7 +3950,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     // (plus any raw ⌘C/⌘X the keydown above did not preventDefault). Same
     // guards, one entry — a preventDefault'ed key never produces the event.
     const onCopy = (event: ClipboardEvent) => {
-      if (overlaysUp || cardDragRef.current || active === "回收站" || pinterestActive || canvasOpen) return
+      if (overlaysUp || cardDragRef.current || active === "回收站" || pinterestActive || canvasOpen || !cardsLiveNow()) return
       if (isEditableTarget(event.target)) return
       if (window.getSelection()?.toString()) return
       if (!selectionIds.length && !preview) return
@@ -3309,7 +3958,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       copySelection()
     }
     const onCut = (event: ClipboardEvent) => {
-      if (overlaysUp || cardDragRef.current || pinterestActive || canvasOpen) return
+      if (overlaysUp || cardDragRef.current || pinterestActive || canvasOpen || !cardsLiveNow()) return
       if (isEditableTarget(event.target)) return
       if (!selectionIds.length || splitSelectionStacks(selectionIds).stackIds.length) return
       event.preventDefault()
@@ -3511,8 +4160,9 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     }
   }
 
-  // Task 291: poll the similar-check endpoint every 2s until every asset of
-  // this import has a perceptual hash (or is proven never to get one), move
+  // Task 291: check soon after import so a completed thumbnail can open
+  // review promptly. Back off for large or slow imports. Once every asset
+  // has a perceptual hash (or is proven never to get one), move
   // pixel-identical copies to Trash, then queue the review list. The list
   // itself only renders once settings/viewer/confirmation dialogs are closed,
   // and two imports queue up instead of overlapping.
@@ -3526,10 +4176,10 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   ) => {
     try {
       let state: ImportSimilarState | null = null
-      for (let attempt = 0; attempt < 150; attempt += 1) {
+      for (let attempt = 0; attempt < 149 + IMPORT_REVIEW_EARLY_RETRIES_MS.length; attempt += 1) {
         state = await fetchImportSimilarCheck(reviewProject, assetIds)
         if (!state.pending.length) break
-        await new Promise((resolve) => setTimeout(resolve, 2000))
+        await new Promise((resolve) => setTimeout(resolve, IMPORT_REVIEW_EARLY_RETRIES_MS[attempt] ?? 2000))
       }
       // Give up silently when the check never settles; the toast already told
       // the user the import landed.
@@ -3773,46 +4423,172 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     stackDissolveConfirm, stackTrashConfirm, groupStats, groupCreateWithSelection, language, debouncedQuery, assetType, authorizationActive,
     learningLibraryCreate, learningLibraryRename, learningLibraryDeleteConfirm])
   const navigateAsset = async (direction: number) => {
+    const visible = viewerList
     if (!visible.length) return
-    const index = visible.findIndex(a => a.id === selected)
+    const session = viewerSessionRef.current
+    const fromId = selected
+    const index = visible.findIndex(a => a.id === fromId)
     const nextIndex = index + direction
-    if (nextIndex >= visible.length && nextCursor) {
+    const crossing = nextIndex >= visible.length && Boolean(nextCursor)
+    const seq = ++navigateSeqRef.current
+    if (crossing) {
       // Cross the pagination boundary: the viewer pulls the next page and
-      // steps straight into it.
-      const merged = await fetchNextPage()
-      if (merged && merged.length > visible.length) {
+      // steps straight into it. Presses past the end from the same picture
+      // while that page is on its way all wait for the same page, and the
+      // latest of them carries the selection over (an earlier one is outdated
+      // by its sequence, also after stepping back and forth meanwhile). The
+      // page joins the list whatever happened meanwhile; the selection only
+      // follows when nothing else moved it: the same viewing session, the
+      // picture the press started from, no newer page-turn and no delete
+      // confirmation waiting on that picture.
+      let crossingPage = crossingPageRef.current
+      if (!crossingPage || crossingPage.session !== session || crossingPage.fromId !== fromId || crossingPage.count !== visible.length) {
+        const mark = { session, fromId, count: visible.length, page: fetchNextPage() }
+        const clear = () => { if (crossingPageRef.current === mark) crossingPageRef.current = null }
+        mark.page.then(clear, clear)
+        crossingPageRef.current = mark
+        crossingPage = mark
+      }
+      const merged = await crossingPage.page
+      if (merged && merged.length > visible.length
+        && previewRef.current && viewerSessionRef.current === session && navigateSeqRef.current === seq
+        && selectionRef.current.selected === fromId && !deletingRef.current && !permanentDeleteRef.current) {
         focusAsset(merged[visible.length].id)
       }
       return
     }
     focusAsset(visible[(nextIndex + visible.length) % visible.length].id)
   }
-  const toggleFavorite = async () => {
-    if (!asset) return
+  // The inspector's heart acts on the inspected card; a card menu passes the
+  // card it was opened on.
+  const toggleFavorite = () => toggleFavoriteOf(asset)
+  const toggleFavoriteOf = async (target: MosaAsset | undefined) => {
+    if (!target || !cardsLiveNow()) return
     try {
-      const updated = await toggleAssetFavorite(asset.project_id, asset.id)
+      const updated = await toggleAssetFavorite(target.project_id, target.id)
       setAssets(old => old.map(a => a.id === updated.id ? mergeAssetDetail(a, updated) : a))
       scheduleSync()
     } catch (error) { notify(errorMessage(error, language)) }
   }
-  const remove = async () => {
-    // The selection is bound to the current view (reset on view change,
-    // pruned on same-view refresh), so it is a legitimate batch target even
-    // when it spans pages that are not loaded into the grid.
-    const selection = selectionIds
+  // The open viewer's picture is leaving the list it pages through (trashed,
+  // restored out of the trash, permanently deleted). Resolves to the picture
+  // that takes its place: the old next one, the previous one after the last
+  // loaded card, and — when the loaded list ends but the server has another
+  // page — the first card of that page. Empty means nothing is left to show;
+  // null means the view this belongs to is gone. `startIds` is the list as it
+  // was when the operation began, so the order never depends on what a sync
+  // did to the list since. A page that is already on its way is waited for
+  // (however long it takes); a failed page is retried, and only a request that
+  // keeps failing falls back to the previous picture.
+  const viewerSuccessor = async (viewedId: string, leaving: ReadonlySet<string>, startIds: readonly string[], intact: () => boolean): Promise<string | null> => {
+    const ids = [...startIds]
+    const known = new Set(ids)
+    const absorb = (list: readonly MosaAsset[]) => {
+      for (const item of list) {
+        if (known.has(item.id) || removedLocallyRef.current.has(item.id)) continue
+        known.add(item.id)
+        ids.push(item.id)
+      }
+    }
+    const pause = (ms: number) => new Promise(resolve => window.setTimeout(resolve, ms))
+    absorb(assetsRef.current)
+    let pick = viewerSuccessorAfterRemoval(ids, viewedId, leaving)
+    let failures = 0
+    while (pick.needsMore && nextCursorRef.current) {
+      if (!intact()) return null
+      if (loadingMoreRef.current || galleryLoadingRef.current) { await pause(40); continue }
+      const result = await loadNextPageRef.current()
+      if (!intact()) return null
+      if (result.status === "merged") { absorb(result.merged); pick = viewerSuccessorAfterRemoval(ids, viewedId, leaving); continue }
+      if (result.status === "busy") { await pause(40); continue }
+      if (result.status === "failed") {
+        failures += 1
+        if (failures >= 3) break
+        await pause(400 * failures)
+        continue
+      }
+      if (result.status === "stale") return null
+      break
+    }
+    return pick.id
+  }
+  // Puts the viewer on `successor` as the one selected, shown picture. The
+  // selection collapses onto it: a delete from the viewer is about one
+  // picture, so no batch picked earlier (⌘A inside the viewer, say) stays
+  // armed for the next Delete.
+  const selectViewerPicture = (successor: string) => applySelection([], successor)
+  // What an operation's answer may touch: only the project and view it began
+  // in. Once either has changed, the answer leaves the list, the selection and
+  // the viewer alone (the live sync owns the new view).
+  const removalScope = () => ({ project: projectRef.current, viewKey: viewKeyRef.current })
+  const scopeIntact = (scope: { project: string; viewKey: string }) => projectRef.current === scope.project && viewKeyRef.current === scope.viewKey
+  // The server confirmed `gone` leaving the view: drop the rows and, when the
+  // viewer shows one of them, step it to the picture that takes its place (it
+  // closes only when nothing is left). While this waits for a page, the live
+  // sync is held back (isPaused), so the decision is made here, once.
+  const settleRemoval = async (gone: ReadonlySet<string>, startIds: readonly string[], scope: { project: string; viewKey: string }): Promise<{ applied: boolean; closed: boolean }> => {
+    if (!scopeIntact(scope)) return { applied: false, closed: false }
+    for (const id of gone) removedLocallyRef.current.add(id)
+    const shownBefore = previewRef.current ? shownAssetNow() : undefined
+    let successor: string | null = ""
+    if (shownBefore && gone.has(shownBefore.id)) successor = await viewerSuccessor(shownBefore.id, gone, startIds, () => scopeIntact(scope))
+    if (successor === null || !scopeIntact(scope)) return { applied: false, closed: false }
+    // The view's count drops together with its rows, so "3 / N" never shows the
+    // old N next to the new picture; the live sync's own count follows.
+    const droppedCards = removedCardCount({
+      loadedIds: assetsRef.current.map(a => a.id),
+      gone,
+      heldOutside: id => librarySyncRef.current?.isPinned(id) ?? false,
+      oneCardPerId: Boolean(stackId),
+    })
+    setAssets(old => old.filter(a => !gone.has(a.id)))
+    if (droppedCards) setPageTotal(total => total == null ? total : Math.max(0, total - droppedCards))
+    let closed = false
+    const shownNow = previewRef.current ? shownAssetNow() : undefined
+    if (shownNow) {
+      if (gone.has(shownNow.id)) {
+        // The viewer paged onto another removed picture meanwhile: step from there.
+        const target = shownNow.id === shownBefore?.id ? successor : viewerSuccessorAfterRemoval(startIds, shownNow.id, gone).id
+        if (target) selectViewerPicture(target)
+        else { applySelection([], ""); setPreview(false); closed = true }
+      }
+    } else applySelection([], gone.has(selectionRef.current.selected) ? "" : selectionRef.current.selected)
+    return { applied: true, closed }
+  }
+  const remove = async (targetIds: string[], resolved = false) => {
+    // The ids were fixed when the delete was requested (the menu's batch, the
+    // selection a key press found, or the ones the dialog names). The
+    // selection is bound to its view, so it is a legitimate batch target even
+    // when it spans pages that are not loaded into the grid. `resolved` ids
+    // already hold every stack member: the dialog counted exactly these.
+    const selection = targetIds
     if (!selection.length) return
+    // From the viewer, a delete starts only on a picture that is on screen and
+    // only while no other viewer operation is waiting for its answer; the
+    // operation then holds the viewer until it has decided where it goes.
+    let op: ViewerOp | null = null
+    if (previewRef.current) {
+      const target = viewerActionTarget()
+      if (!target) return
+      op = beginViewerOp(target.id)
+    }
+    const scope = removalScope()
+    const startIds = assetsRef.current.map(item => item.id)
+    let closedViewer = false
     // The undo restores against the project the deletion ran in, even if the
     // user has switched projects by the time the button is pressed.
     const originProject = asset?.project_id ?? project
     try {
       // A stack card in the selection stands for the whole stack: trash every
       // member (as the single-stack menu does), so undo restores all of them.
-      const { plainIds, stackIds } = splitSelectionStacks(selection)
-      const memberIds = (await Promise.all(stackIds.map(id => listStackMemberIds(originProject, id)))).flat()
-      const ids = [...new Set([...plainIds, ...memberIds])]
+      let ids = [...new Set(selection)]
+      if (!resolved) {
+        const { plainIds, stackIds } = splitSelectionStacks(selection)
+        const memberIds = (await Promise.all(stackIds.map(id => listStackMemberIds(originProject, id)))).flat()
+        ids = [...new Set([...plainIds, ...memberIds])]
+      }
       const outcome = await moveAssetsToTrash(originProject, ids)
       setDeleting(false)
-      setPreview(false)
       if (!outcome.succeeded) {
         notify("无法将素材移到回收站")
         return
@@ -3821,9 +4597,16 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       // failure keeps the rest selectable and says so.
       const movedIds = ids.filter(id => !outcome.failedIds.includes(id))
       const moved = new Set(movedIds)
-      setAssets(old => old.filter(a => !moved.has(a.id)))
-      applySelection([], moved.has(selectionRef.current.selected) ? "" : selectionRef.current.selected)
-      // A partial failure still offers undo for the rows that did move.
+      // A note typed for an image that is now in the Trash is not kept, and a
+      // retry offered for it no longer writes.
+      for (const id of movedIds) assetNoteDrafts.forget(originProject, id)
+      // The viewer is the one place that keeps going: when it shows a card
+      // that just left, it steps to the card that takes its place instead of
+      // closing (the gallery never sees the in-between state, the rows and the
+      // new picture change in one batch).
+      closedViewer = (await settleRemoval(moved, startIds, scope)).closed
+      // A partial failure still offers undo for the rows that did move. The
+      // toast rides over the viewer when it stays open, so undo stays in reach.
       notifyWithAction(outcome.failed
         ? (movedIds.length === 1
             ? fillNamed("已将 1 个素材移到回收站，{failed} 个无法移动", { failed: outcome.failed })
@@ -3831,9 +4614,10 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         : (movedIds.length === 1 ? tr("已将 1 个素材移到回收站") : fillNamed("已将 {count} 个素材移到回收站", { count: movedIds.length })), {
         label: tr("撤销"),
         run: () => { void undoTrashMove(originProject, movedIds) },
-      })
+      }, 6000, previewRef.current && !closedViewer)
       scheduleSync()
     } catch (error) { notify(errorMessage(error, language)) }
+    finally { endViewerOp(op) }
   }
   // Undo for a move-to-trash: restore exactly the ids the server confirmed
   // moving, then reload whatever view is current (the user may have navigated
@@ -3842,7 +4626,12 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     if (!ids.length) return
     try {
       const outcome = await restoreAssets(originProject, ids)
-      refreshCurrentView()
+      for (const id of ids) if (!outcome.failedIds.includes(id)) removedLocallyRef.current.delete(id)
+      // The viewer keeps its place: the restored rows come back through the
+      // live sync, which merges them into the window as it is (a full reload
+      // would cut the window back to what a first page holds).
+      if (previewRef.current) scheduleSync()
+      else refreshCurrentView()
       notifyBatchOutcome(ids.filter(id => !outcome.failedIds.includes(id)).length, outcome.failed, {
         single: "已恢复 1 个素材", multi: "已恢复 {count} 个素材",
         partialSingle: "已恢复 1 个素材，{failed} 个无法恢复", partialMulti: "已恢复 {count} 个素材，{failed} 个无法恢复",
@@ -3852,42 +4641,136 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   }
   // 不再提醒 only skips plain moves: a selection holding a stack card takes
   // every member with it, so it always confirms.
-  const requestDelete = () => {
+  // The confirmation counts what will really move. A stack card stands for
+  // every member the server lists for it — also when the card sits on a page
+  // that is not loaded — so a selection with stacks is resolved first and the
+  // dialog opens only with the exact number. Its target (ids and wording) is
+  // fixed here: later changes to the selection or the list do not move it.
+  const openDeleteConfirm = (ids: string[]) => {
+    const names = new Map(assets.map(card => [card.id, { name: card.name }]))
+    setDeleteTargetIds(ids)
+    setDeleteSubjectNow(deleteSubject(ids, names))
+    setDeleting(true)
+  }
+  // In the viewer the three entries (toolbar, Delete key, menu) belong to the
+  // picture on screen. A menu opened on a picture that is no longer the one on
+  // screen has no say: its frozen target must be that picture.
+  const viewerEntryTarget = (targetIds?: string[]): { asset: MosaAsset | null; blocked: boolean } => {
+    if (!previewRef.current) return { asset: null, blocked: false }
+    const target = viewerActionTarget()
+    if (!target) return { asset: null, blocked: true }
+    if (targetIds?.length && !(targetIds.length === 1 && targetIds[0] === target.id)) return { asset: null, blocked: true }
+    return { asset: target, blocked: false }
+  }
+  // Confirming acts on what the dialog was opened for, and only while that is
+  // still the picture on screen in the same viewing session: otherwise the
+  // confirmation is withdrawn, never re-pointed.
+  const confirmDelete = async () => {
+    const frozen = deleteViewerRef.current
+    if (frozen) {
+      const shown = viewerShownAsset()
+      if (!previewRef.current || viewerSessionRef.current !== frozen.session || !shown || shown.id !== frozen.assetId) {
+        setDeleting(false)
+        return
+      }
+    }
+    await remove(deleteTargetIds, true)
+  }
+  const requestDelete = (targetIds?: string[]) => {
+    const { asset: viewerShown, blocked } = viewerEntryTarget(targetIds)
+    if (blocked) return
     setMenu(null)
-    if (skipConfirm && !splitSelectionStacks(selectionIds).stackIds.length) remove()
-    else setDeleting(true)
+    // A card menu that is still on its way must not open over the dialog.
+    menuRequestRef.current += 1
+    const request = ++deleteRequestRef.current
+    deleteViewerRef.current = viewerShown ? { session: viewerSessionRef.current, assetId: viewerShown.id } : null
+    if (!cardsLiveNow()) return
+    const ids = viewerShown ? [viewerShown.id]
+      : targetIds?.length ? [...targetIds] : [...logicalSelection(selectionRef.current.selectedIds, selectionRef.current.selected)]
+    if (!ids.length) return
+    const { plainIds, stackIds } = splitSelectionStacks(ids)
+    if (!stackIds.length) {
+      if (skipConfirm) void remove(ids)
+      else openDeleteConfirm(ids)
+      return
+    }
+    const moment = currentMenuMoment()
+    void (async () => {
+      try {
+        const members = new Map<string, string[]>()
+        await Promise.all(stackIds.map(async id => { members.set(id, await listStackMemberIds(project, id)) }))
+        // A newer request, another view or another selection voids this one.
+        if (request !== deleteRequestRef.current || !menuTargetStillValid(moment, currentMenuMoment())) return
+        const expanded = expandDeleteTargets(plainIds, stackIds, members)
+        // A stack that lists no members (emptied elsewhere) leaves nothing to
+        // delete: say so instead of opening a "0 items" confirmation.
+        if (!expanded.length) { notify(language === "zh" ? "没有可删除的素材" : "Nothing to delete"); return }
+        openDeleteConfirm(expanded)
+      } catch (error) { notify(errorMessage(error, language)) }
+    })()
   }
   // Restore the selection (or just the focused asset when nothing else is
   // selected) back into the library; confirmed rows leave the trash view.
-  const restoreSelection = async () => {
-    const ids = selectionIds.length ? [...selectionIds] : asset ? [asset.id] : []
+  const restoreSelection = async (targetIds?: string[], clicked?: MosaAsset) => {
+    // The viewer restores the picture it shows, not the batch picked before it opened.
+    const { asset: viewerShown, blocked } = viewerEntryTarget(targetIds)
+    if (blocked) return
+    const ids = viewerShown ? [viewerShown.id]
+      : targetIds?.length ? [...targetIds] : selectionIds.length ? [...selectionIds] : asset ? [asset.id] : []
     if (!ids.length) return
+    const op = viewerShown ? beginViewerOp(viewerShown.id) : null
+    const scope = removalScope()
+    const startIds = assetsRef.current.map(item => item.id)
     try {
-      const outcome = await restoreAssets(asset?.project_id ?? project, ids)
+      const outcome = await restoreAssets(clicked?.project_id ?? asset?.project_id ?? project, ids)
       setMenu(null)
-      setPreview(false)
-      notifyBatchOutcome(ids.filter(id => !outcome.failedIds.includes(id)).length, outcome.failed, {
+      const restored = new Set(ids.filter(id => !outcome.failedIds.includes(id)))
+      // Restored out of the trash view: the viewer steps to the picture that
+      // takes its place, like a delete does.
+      if (viewerShown) { if (restored.size) await settleRemoval(restored, startIds, scope) }
+      else applySelection([], "")
+      notifyBatchOutcome(restored.size, outcome.failed, {
         single: "已恢复 1 个素材", multi: "已恢复 {count} 个素材",
         partialSingle: "已恢复 1 个素材，{failed} 个无法恢复", partialMulti: "已恢复 {count} 个素材，{failed} 个无法恢复",
         allFailed: "无法恢复素材",
       })
-      applySelection([], "")
       scheduleSync()
     } catch (error) { notify(errorMessage(error, language)) }
+    finally { endViewerOp(op) }
   }
-  // Permanent delete from trash: the viewer closes first when it is showing a
-  // victim, so a playing video file cannot hold the media open mid-delete.
+  // A video the viewer is playing holds its file open, which blocks deleting
+  // it (Windows refuses). Before the request the viewer lets go of the media:
+  // the player is taken off the stage and its source cleared. A picture needs
+  // none of this, so the viewer stays on it until the server has answered.
+  const releaseViewerMedia = async (assetId: string) => {
+    flushSync(() => setReleasedMediaId(assetId))
+    document.querySelectorAll<HTMLVideoElement>(".image-viewer video").forEach(video => { video.pause(); video.removeAttribute("src"); video.load() })
+    await new Promise(resolve => window.setTimeout(resolve, 0))
+  }
+  // Permanent delete from trash. The viewer steps off a victim only once the
+  // server has confirmed it (a refusal leaves it where it was); a playing
+  // video is released first.
   const confirmPermanentDelete = async () => {
     const ids = permanentDeleteIds || []
     setPermanentDeleteIds(null)
     if (!ids.length) return
-    if (preview && asset && ids.includes(asset.id)) setPreview(false)
+    let viewerShown: MosaAsset | null = null
+    if (previewRef.current) {
+      const entry = viewerEntryTarget(ids)
+      if (entry.blocked || !entry.asset) return
+      viewerShown = entry.asset
+    }
+    const op = viewerShown ? beginViewerOp(viewerShown.id) : null
+    const scope = removalScope()
+    const startIds = assetsRef.current.map(item => item.id)
+    let released = false
     try {
-      const outcome = await permanentlyDeleteAssets(project, ids)
+      if (viewerShown?.mediaKind === "video") { released = true; await releaseViewerMedia(viewerShown.id) }
+      const outcome = await permanentlyDeleteAssets(scope.project, ids)
       if (!outcome.succeeded) { notify("无法永久删除素材"); return }
       const deleted = new Set(ids.filter(id => !outcome.failedIds.includes(id)))
-      setAssets(old => old.filter(a => !deleted.has(a.id)))
-      applySelection([], deleted.has(selectionRef.current.selected) ? "" : selectionRef.current.selected)
+      for (const id of deleted) assetNoteDrafts.forget(scope.project, id)
+      await settleRemoval(deleted, startIds, scope)
       notifyBatchOutcome(deleted.size, outcome.failed, {
         single: "已永久删除 1 个素材", multi: "已永久删除 {count} 个素材",
         partialSingle: "已永久删除 1 个素材，{failed} 个无法删除", partialMulti: "已永久删除 {count} 个素材，{failed} 个无法删除",
@@ -3895,6 +4778,10 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       })
       scheduleSync()
     } catch (error) { notify(errorMessage(error, language)) }
+    finally {
+      if (released) setReleasedMediaId("")
+      endViewerOp(op)
+    }
   }
   const confirmEmptyTrash = async () => {
     setEmptyTrashConfirm(false)
@@ -3906,12 +4793,14 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         : fillNamed("{count} 个素材无法永久删除，将稍后重试", { count: failedCount }))
       else notify("已清空回收站")
       applySelection([], "")
+      // Every card on screen was in the Trash: whatever draft they carried goes with them.
+      for (const gone of assetsRef.current) assetNoteDrafts.forget(gone.project_id, gone.id)
       setAssets([])
       scheduleSync()
     } catch (error) { notify(errorMessage(error, language)) }
   }
   const assignGroup = (name: string) => {
-    if (!asset) return
+    if (!asset || !cardsLiveNow()) return
     setAssetsGroup(asset.project_id, [asset.id], name)
       .then(outcome => {
         if (!outcome.succeeded) { notify(name ? fillNamed("无法将素材移到「{group}」", { group: name }) : "无法将素材移出分组"); return }
@@ -3931,14 +4820,15 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     }
     await navigator.clipboard?.writeText(text)
   }
-  const copyImage = async () => {
-    if (!asset) return
+  // `target` is the card a menu was opened on; without one it is the inspected card.
+  const copyImage = async (target: MosaAsset | undefined = asset) => {
+    if (!target) return
     try {
       const api = desktopAPI()
-      if (api?.writeClipboardImage && asset.image_path) {
-        await api.writeClipboardImage(asset.image_path)
+      if (api?.writeClipboardImage && target.image_path) {
+        await api.writeClipboardImage(target.image_path)
       } else {
-        const response = await fetch(asset.preview_url || asset.image_url, { credentials: "same-origin" })
+        const response = await fetch(target.preview_url || target.image_url, { credentials: "same-origin" })
         const blob = await response.blob()
         await navigator.clipboard.write([new ClipboardItem({ [blob.type]: blob })])
       }
@@ -3995,11 +4885,11 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       notify(paths.length === 1 ? tr("已复制 1 条路径") : fillNamed("已复制 {count} 条路径", { count: paths.length }))
     } catch { notify("无法复制路径") }
   }
-  const exportAsset = () => {
-    if (!asset) return
+  const exportAsset = (target: MosaAsset | undefined = asset) => {
+    if (!target) return
     const link = document.createElement("a")
-    link.href = asset.image_url
-    link.download = asset.name
+    link.href = target.image_url
+    link.download = target.name
     document.body.appendChild(link)
     link.click()
     link.remove()
@@ -4080,9 +4970,22 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     return versionCanvasOffered(history, clicked, scope)
   }
 
+  // What a menu acts on is fixed when it is requested: the clicked card, the
+  // batch it stands for, the view and the selection revision of that moment.
+  // The menu may open a moment later (the version-tree probe below) or stay
+  // open while something else is selected; whichever it is, its actions use
+  // only this snapshot, and a changed view or selection voids the menu — it
+  // is closed or never opened, never re-pointed at the new selection.
+  const currentMenuMoment = () => ({ viewKey: viewKeyRef.current, selectionRevision: selectionRevisionRef.current })
   const openAssetMenu = async (clicked: MosaAsset, x: number, y: number) => {
+    if (!cardsLiveNow()) return
     const request = ++menuRequestRef.current
-    const ids = selectedIds.includes(clicked.id) ? [...batchIds] : [clicked.id]
+    const frozenTarget = captureMenuTarget({
+      project, ...currentMenuMoment(), clickedId: clicked.id,
+      // The viewer's menu is about the picture on screen alone.
+      selectionIds: !previewRef.current && selectedIds.includes(clicked.id) ? batchIds : [clicked.id],
+    })
+    const ids = frozenTarget.ids
     let offerCanvas = false
     if (VERSION_CANVAS_ENTRY && scope !== "trash" && ids.length === 1) {
       const shown = historyForAsset(generationHistory, clicked.id)
@@ -4090,7 +4993,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         offerCanvas = versionCanvasOffered(shown, clicked, scope)
       } else {
         offerCanvas = await canvasHasTree(clicked)
-        if (request !== menuRequestRef.current) return
+        if (request !== menuRequestRef.current || !menuTargetStillValid(frozenTarget, currentMenuMoment())) return
       }
     }
     const loaded = assets.filter(entry => ids.includes(entry.id))
@@ -4119,12 +5022,13 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       learningLibraryView: Boolean(learningLibraryId),
     }
     const entries = translateMenuEntries(buildContextMenu(ctx), ctx.selectionCount)
-    setMenu({ x, y, entries, target: "asset", selectionCount: ctx.selectionCount, stackId: "", stackName: "", stackCount: 0 })
+    setMenu({ x, y, entries, target: "asset", selectionCount: ctx.selectionCount, stackId: "", stackName: "", stackCount: 0, frozen: { target: frozenTarget, asset: clicked } })
   }
 
   // Right-clicking a stack card never changes the selection: the menu acts on
   // this stack alone, so its target rides along in the menu state.
   const openStackMenu = (stack: NonNullable<MosaAsset["stack"]>, cardName: string, x: number, y: number) => {
+    if (!cardsLiveNow()) return
     menuRequestRef.current += 1
     const ctx: MenuContext = {
       target: "stack",
@@ -4145,10 +5049,11 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       learningLibraries: learningLibraryMenuEntries(),
     }
     const entries = translateMenuEntries(buildContextMenu(ctx), 0)
-    setMenu({ x, y, entries, target: "stack", selectionCount: 0, stackId: stack.id, stackName: stack.name || cardName, stackCount: stack.count })
+    setMenu({ x, y, entries, target: "stack", selectionCount: 0, stackId: stack.id, stackName: stack.name || cardName, stackCount: stack.count, frozen: { target: { project, ...currentMenuMoment(), assetId: "", ids: [] } } })
   }
 
   const openBlankMenu = (x: number, y: number) => {
+    if (!cardsLiveNow()) return
     menuRequestRef.current += 1
     const inStack = Boolean(stackId)
     // Task 239: with a pending cut the blank-area 粘贴 moves the cut assets
@@ -4180,7 +5085,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     const entries = translateMenuEntries(buildContextMenu(ctx), 0)
     // An empty builder result (stack surfaces inside the trash) opens nothing.
     if (!entries.length) return
-    setMenu({ x, y, entries, target: ctx.target, selectionCount: 0, stackId, stackName, stackCount: assets.length })
+    setMenu({ x, y, entries, target: ctx.target, selectionCount: 0, stackId, stackName, stackCount: assets.length, frozen: { target: { project, ...currentMenuMoment(), assetId: "", ids: [] } } })
     if (!clipboardImportable || !api) return
     const token = ++blankMenuTokenRef.current
     api.clipboardImportable!().then(importable => {
@@ -4402,9 +5307,9 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
 
   // Batch group assignment for the asset menu (add via submenu, remove, and
   // the trash menu's flat add-to-group, which still needs the sidebar group).
-  const assignSelectionToGroup = (name: string) => {
-    if (!asset) return
-    assignBatchToGroup(asset.project_id, batchIds, name)
+  const assignSelectionToGroup = (name: string, ids: string[], targetProject: string) => {
+    if (!ids.length) return
+    assignBatchToGroup(targetProject, ids, name)
       .then(outcome => {
         if (!outcome.succeeded) { notify(name ? fillNamed("无法将素材移到「{group}」", { group: name }) : "无法将素材移出分组"); return }
         setSelectedIds([])
@@ -4439,7 +5344,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       if (!ids.length) return
       const { outcome, newlyOrganizedIds } = await setAssetsCurated(targetProject, ids, true)
       if (!outcome.succeeded) { notify("无法标为已整理"); return }
-      applySelection([], "")
+      clearBatchSelection()
       const text = outcome.failed
         ? fillNamed("已将 {count} 个素材标为已整理，{failed} 个无法标记", { count: outcome.succeeded, failed: outcome.failed })
         : "已标为已整理"
@@ -4464,41 +5369,48 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     if (target.target === "group") { if (target.groupName) runGroupMenuAction(target.groupName, id); return }
     if (target.target === "learning-library") { if (target.learningLibrary) runLearningLibraryMenuAction(target.learningLibrary, id); return }
     if (target.target === "pinterest-pin") { if (target.pin) runPinterestPinMenuAction(target.pin, id); return }
-    const ids = [...batchIds]
+    // The menu acts on what it was opened for. A view or selection that moved
+    // since then voids it (the effect above normally closed it already).
+    const frozen = target.frozen
+    if (frozen && !menuTargetStillValid(frozen.target, currentMenuMoment())) return
+    const ids = frozen && frozen.target.ids.length ? [...frozen.target.ids] : [...batchIds]
+    // The card that was right-clicked (asset menus only).
+    const clicked = frozen?.asset ?? asset
     // Asset menu
-    if (id === "open-viewer") setPreview(true)
+    if (id === "open-viewer") { if (clicked) focusAsset(clicked.id); setPreview(true) }
     else if (id === "open-version-canvas") {
       // The card's onContextMenu already focused the clicked asset.
+      if (clicked) focusAsset(clicked.id)
       setCanvasSession((old) => old + 1)
       setCanvasOpen(true)
     }
-    else if (id === "show-in-library") showInLibrary()
+    else if (id === "show-in-library") showInLibrary(clicked)
     // 任务 389（中13 后半）：卡片右键菜单的「在访达中显示」与检视器里的
     // onOpenLocation 走同一个 revealAssetPath（openLibraryFolder，失败复制路径）。
     // asset 即右键那张：onContextMenu 在开菜单前已用 applySelection/focusAsset
     // 把焦点换到被右键的卡（App.tsx 卡片 onContextMenu 处）。
-    else if (id === "reveal-in-folder") void revealAssetPath()
+    else if (id === "reveal-in-folder") void revealAssetPath(clicked ?? null)
     else if (id === "copy-image") {
       if (ids.length > 1 || desktopAPI()?.writeClipboardFiles) void copyFiles(limit => batchFilePaths(ids, { limit }))
-      else void copyImage()
+      else void copyImage(clicked)
     }
     else if (id === "cut") {
       cutIdsRef.current = ids
       notify(ids.length === 1 ? tr("已剪切 1 个素材") : fillNamed("已剪切 {count} 个素材", { count: ids.length }))
     }
     else if (id === "copy-prompt") {
-      if (!asset?.prompt) { notify("此素材没有提示词记录"); return }
-      writeText(asset.prompt).then(() => notify("已复制提示词")).catch(() => notify("无法复制提示词"))
+      if (!clicked?.prompt) { notify("此素材没有提示词记录"); return }
+      writeText(clicked.prompt).then(() => notify("已复制提示词")).catch(() => notify("无法复制提示词"))
     }
     else if (id === "copy-path" && ids.length > 1) void copyPaths(() => batchFilePaths(ids))
     else if (id === "copy-path") {
-      if (!asset) return
-      writeText(asset.image_path || asset.image_url).then(() => notify("已复制路径")).catch(() => notify("无法复制路径"))
+      if (!clicked) return
+      writeText(clicked.image_path || clicked.image_url).then(() => notify("已复制路径")).catch(() => notify("无法复制路径"))
     }
     else if (id === "toggle-favorite") {
-      if (ids.length > 1 && asset) {
-        const favoriting = !asset.favorite
-        setAssetsFavorite(asset.project_id, ids, favoriting)
+      if (ids.length > 1 && clicked) {
+        const favoriting = !clicked.favorite
+        setAssetsFavorite(clicked.project_id, ids, favoriting)
           .then(outcome => {
             if (!outcome.succeeded) { notify(favoriting ? "无法收藏素材" : "无法取消收藏"); return }
             setSelectedIds([])
@@ -4514,13 +5426,13 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
             scheduleSync()
           })
           .catch(error => notify(errorMessage(error, language)))
-      } else void toggleFavorite()
+      } else void toggleFavoriteOf(clicked)
     }
     else if (id === "add-to-group") {
       // The trash menu keeps the old flat entry: it still needs the group
       // picked in the sidebar.
       if (!group) { notify("请先在侧栏中选择或新建分组"); return }
-      assignSelectionToGroup(group)
+      assignSelectionToGroup(group, ids, clicked?.project_id ?? project)
     }
     else if (id === "add-to-group:create" || id === "stack-add-to-group:create") {
       // Must be matched before the add-to-group: prefix or the ":create"
@@ -4530,11 +5442,14 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       setGroupCreateWithSelection({
         target: forStack ? "stack" : "asset",
         targetStackId: forStack ? target.stackId : undefined,
+        // The batch the menu was opened on, not whatever is selected when the
+        // dialog is submitted.
+        ids: forStack ? [] : ids,
         draft: `新分组 ${(navigation?.groups.length ?? 0) + 1}`,
       })
     }
-    else if (id.startsWith("add-to-group:")) assignSelectionToGroup(id.slice("add-to-group:".length))
-    else if (id === "remove-from-group") assignSelectionToGroup("")
+    else if (id.startsWith("add-to-group:")) assignSelectionToGroup(id.slice("add-to-group:".length), ids, clicked?.project_id ?? project)
+    else if (id === "remove-from-group") assignSelectionToGroup("", ids, clicked?.project_id ?? project)
     // 任务 459：加入学习库（所选里有堆叠时整叠加入）、移出学习库、三个入口
     // 的「新建学习库…」。三种来源共用同一个对话框，建好接着把来源加进去。
     // :create 必须先于 add-to-learning-library: 前缀匹配（否则 "create" 会被
@@ -4567,27 +5482,30 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     }
     else if (id === "mark-sorted") {
       const { plainIds, stackIds } = splitSelectionStacks(ids)
-      void markSorted(asset?.project_id || project, plainIds, stackIds)
+      void markSorted(clicked?.project_id || project, plainIds, stackIds)
     }
-    else if (id === "export") exportAsset()
-    else if (id === "restore-selection") void restoreSelection()
-    else if (id === "permanent-delete") setPermanentDeleteIds(ids)
+    else if (id === "export") exportAsset(clicked)
+    else if (id === "restore-selection") void restoreSelection(ids, clicked)
+    else if (id === "permanent-delete") {
+      if (previewRef.current && !viewerEntryTarget(ids).asset) return
+      setPermanentDeleteIds(ids)
+    }
     else if (id === "empty-trash") {
       if ((navigation?.trash ?? 0) > 0) setEmptyTrashConfirm(true)
     }
-    else if (id === "move-to-trash") requestDelete()
+    else if (id === "move-to-trash") requestDelete(ids)
     else if (id === "remove-from-stack") {
       if (!stackId) return
       removeAssetsFromStack(project, stackId, ids)
         .then(() => {
           notify(ids.length === 1 ? tr("已将 1 个素材移出堆叠") : fillNamed("已将 {count} 个素材移出堆叠", { count: ids.length }))
-          applySelection([], "")
+          clearBatchSelection()
           scheduleSync()
         })
         .catch(error => notify(errorMessage(error, language)))
     }
     else if (id === "stack-selected") {
-      createStack(project, ids, asset?.id || ids[0] || "")
+      createStack(project, ids, clicked?.id || ids[0] || "")
         .then(() => {
           notify(ids.length === 1 ? tr("已堆叠 1 个素材") : fillNamed("已堆叠 {count} 个素材", { count: ids.length }))
           applySelection([], "")
@@ -4631,7 +5549,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     else if (id === "select-all") void selectAllAcrossPages()
     else if (id === "refresh" || id === "refresh-library") refreshCurrentView()
   }
-  const showInLibrary = () => {
+  const showInLibrary = (target: MosaAsset | undefined = asset) => {
     setMenu(null)
     setPreview(false)
     setStackId("")
@@ -4639,11 +5557,11 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     setQuery("")
     setDebouncedQuery("")
     setActive("所有素材")
-    if (asset) {
+    if (target) {
       // The filter reset is a view change, which resets the selection; hand
       // the target through so the inspector still lands on this asset.
-      pendingInspectRef.current = asset.id
-      applySelection([], asset.id)
+      pendingInspectRef.current = target.id
+      applySelection([], target.id)
     }
   }
   const addToActiveGroup = () => {
@@ -4847,11 +5765,36 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     if (Number.isNaN(date.getTime())) return value.slice(0, 10)
     return new Intl.DateTimeFormat(language === "zh" ? "zh-CN" : "en", { year: "numeric", month: "short", day: "numeric" }).format(date)
   }
+  // The loading or error state of the gallery. With the previous view's cards
+  // still on screen (cardsStale) it floats over them instead of sitting under
+  // the last card, where a long list would hide it.
+  const viewStatus = loading
+    ? <div className="empty-state" role="status">{tr("正在加载…")}</div>
+    : loadError ? (() => {
+      // 任务 359（EMPTY-02）：固定句在渲染时翻译；版本不一致不显示
+      // 「重试」（再试还是不一致）。
+      const knownCode = loadError.kind === "load" && (loadError.error as { code?: string })?.code
+      const knownText = loadError.kind === "load" && knownCode ? describeError(loadError.error, language) : ""
+      const detail = loadError.kind === "load"
+        ? (loadError.error instanceof Error ? loadError.error.message : String(loadError.error))
+        : ""
+      const text = loadError.kind === "version-mismatch"
+        ? tr("GravityPort 版本不一致。请退出旧版，再重新打开当前版本。")
+        : loadError.kind === "project-switch"
+          ? tr("无法切换项目")
+          : knownText || fillNamed("无法加载素材（{detail}）。", { detail })
+      return <div className="empty-state" role="alert"><Icon name="info" size={30} /><p>{text}</p>{loadError.kind !== "version-mismatch" && <button onClick={refreshNavigation}>{tr("重试")}</button>}</div>
+    })() : null
+  const staleWithCards = cardsStale && assets.length > 0
   // The one set of card event handlers shared by both render paths (mount-all
   // branch and windowed card()), including the drag-gesture entry point.
   const cardEventHandlers = (a: MosaAsset) => ({
-    onPointerDown: (event: React.PointerEvent<HTMLButtonElement>) => onCardDragPointerDown(a, event),
+    onPointerDown: (event: React.PointerEvent<HTMLButtonElement>) => {
+      if (!cardsLiveNow()) return
+      onCardDragPointerDown(a, event)
+    },
     onClick: (event: React.MouseEvent) => {
+      if (!cardsLiveNow()) return
       // Stacks behave like plain cards here: one click
       // selects (the inspector shows the cover). The second
       // press of a double-click must not re-run selection —
@@ -4859,7 +5802,44 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       if (event.detail > 1) return
       selectCard(a.id, event)
     },
+    // Space and Enter on a focused card are the keyboard's, not the browser's:
+    // the browser would turn them into a synthetic click (Enter on keydown,
+    // Space on keyup) that cannot be told from a programmatic or assistive
+    // click. Both defaults are cancelled here, so every click that does arrive
+    // is a real activation and selects the card as usual. Enter opens through
+    // the window key handler; Space re-selects the focused card, except in a
+    // multi-selection, which it must not collapse.
+    onKeyDown: (event: React.KeyboardEvent<HTMLButtonElement>) => {
+      if (event.target !== event.currentTarget || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return
+      if (event.nativeEvent.isComposing) return
+      if (event.key === "Enter") event.preventDefault()
+      else if (event.key === " ") {
+        event.preventDefault()
+        // An auto-repeat is not a new press: a gesture is only what the first keydown started.
+        if (!event.repeat) spaceDownCardRef.current = a.id
+      }
+    },
+    onKeyUp: (event: React.KeyboardEvent<HTMLButtonElement>) => {
+      if (event.target !== event.currentTarget || event.key !== " ") return
+      event.preventDefault()
+      if (event.nativeEvent.isComposing) return
+      if (spaceDownCardRef.current !== a.id) return
+      spaceDownCardRef.current = null
+      if (!cardsLiveNow() || selectionRef.current.selectedIds.length > 1) return
+      // The gesture is the press that started it: plain, on this card. A
+      // modifier added before the key came up is not part of it.
+      selectCard(a.id, { shiftKey: false, metaKey: false, ctrlKey: false })
+    },
+    onBlur: (event: React.FocusEvent<HTMLButtonElement>) => {
+      if (event.target === event.currentTarget && spaceDownCardRef.current === a.id) spaceDownCardRef.current = null
+    },
+    onFocus: (event: React.FocusEvent<HTMLButtonElement>) => {
+      if (!tabNavigationRef.current || event.target !== event.currentTarget) return
+      if (!cardsLiveNow() || deleting || menu || settings || preview) return
+      focusAssetFromKeyboard(a.id)
+    },
     onDoubleClick: () => {
+      if (!cardsLiveNow()) return
       if (a.stack) {
         // No selection reset here: the load effect resets the selection on the
         // view change anyway, and leaving this view first records the cover
@@ -4872,6 +5852,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     },
     onContextMenu: (e: React.MouseEvent) => {
       e.preventDefault()
+      if (!cardsLiveNow()) return
       // Right-clicking outside the multi-selection re-targets the
       // context menu to the clicked card; inside it, the whole
       // selection stays the action target. Stack cards follow the
@@ -4896,7 +5877,11 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     <div
       ref={appRef}
       className={`app ${appearance === "深色" || (appearance === "跟随系统" && systemDark) ? "dark" : ""} ${nativeChromeClass} ${(preview || pinterestChrome.viewing) && viewerFullscreen ? "viewer-fullscreen" : ""} ${canvasOpen && asset ? "canvas-open" : ""}`}
-      onClick={() => menu && setMenu(null)}
+      onClick={() => {
+        // A click anywhere also withdraws a menu that is still on its way.
+        menuRequestRef.current += 1
+        if (menu) setMenu(null)
+      }}
     >
       <Sidebar
         tr={tr}
@@ -4934,7 +5919,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         groupCreateWithSelection={groupCreateWithSelection} setGroupCreateWithSelection={setGroupCreateWithSelection}
         groupCreateError={groupCreateError} setGroupCreateError={setGroupCreateError}
         project={project} active={active} stackId={stackId} language={language}
-        navigation={navigation} batchIds={batchIds}
+        navigation={navigation}
         tr={tr} fillNamed={fillNamed} notify={notify} errorMessage={errorMessage}
         goTo={goTo} scheduleSync={scheduleSync} sourceDisplayLabel={sourceDisplayLabel}
         setAssets={setAssets} setStackName={setStackName} setSelectedIds={setSelectedIds}
@@ -5062,14 +6047,14 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
           relationDrafts={relationDrafts}
           setRelationDrafts={setRelationDrafts}
           mutateRelation={mutateRelation}
-          onAssetUpdated={(updated) => {
-            setAssets((old) => old.map((item) => (item.id === updated.id ? mergeAssetDetail(item, updated) : item)))
+          onAssetUpdated={(requestProject, updated) => {
+            if (!applyAssetResponse(requestProject, updated, "note")) return
             setGenerationHistory((old) =>
               old
                 ? {
                     ...old,
                     output_assets: old.output_assets?.map((item) =>
-                      item.id === updated.id ? mergeAssetDetail(item, updated) : item,
+                      isCardOf(item, requestProject, updated.id) ? mergeAssetField(item, updated, "note") : item,
                     ),
                   }
                 : old,
@@ -5124,10 +6109,10 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
               </button>
             )}
           </div>
-          {preview && <div className="viewer-title"><strong>{asset?.name}</strong><span>{Math.max(1, visible.findIndex(a => a.id === asset?.id) + 1)} / {visible.length}</span></div>}
+          {preview && <div className="viewer-title" data-loaded-assets={viewerList.length}><strong>{asset?.name}</strong><span>{Math.max(1, viewerList.findIndex(a => a.id === asset?.id) + 1)} / {viewTotal}</span></div>}
           {pinterestActive && !preview && pinterestChrome.viewing && pinterestChrome.pin && <div className="viewer-title"><strong>{pinterestChrome.pin.title || pinterestChrome.boardName}</strong><span>{pinterestChrome.viewerIndex} / {pinterestChrome.viewerTotal}</span></div>}
           {pinterestActive && !preview && !pinterestChrome.viewing && pinterestChrome.boardName !== null && <div className="viewer-title"><strong>{pinterestChrome.boardName}</strong><span>{pinterestChrome.pinCount === 1 ? pinterestText("1 个 Pin", language) : pinterestFormat("{count} 个 Pin", { count: pinterestChrome.pinCount }, language)}</span></div>}
-          {!preview && stackId && <div className="viewer-title"><strong>{stackName}</strong><span>{visible.length === 1 ? tr("1 个素材") : fillNamed("{count} 个素材", { count: visible.length })}</span></div>}
+          {!preview && stackId && <div className="viewer-title"><strong>{stackName}</strong>{stackTitleCount != null && <span>{stackTitleCount === 1 ? tr("1 个素材") : fillNamed("{count} 个素材", { count: stackTitleCount })}</span>}</div>}
           {/* 任务 459：学习库页顶栏——名字点一下就地改名，右边一行「{n} 张 · 来自 {m} 个分组」（m 为 0 只写张数）。 */}
           {!preview && learningLibraryId && (() => {
             const navLibrary = (navigation?.learningLibraries || []).find(entry => entry.id === learningLibraryId)
@@ -5186,7 +6171,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
           <div className="toolbar-right">
             {preview ? (
               <>
-                {active !== "回收站" && <button onClick={requestDelete}>
+                {active !== "回收站" && <button onClick={() => requestDelete()}>
                   <Icon name="trash" size={12} />
                   {tr("移到回收站")}</button>}
                 {/* UI 审查 11-16：同画廊，详情栏开着时收起按钮在详情栏标题行，关了才在这里出图标。 */}
@@ -5195,7 +6180,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
             ) : pinterestActive ? (
               pinterestChrome.boardName === null ? null : (
                 <>
-                  {!pinterestChrome.viewing && <ColumnControl value={columns} onChange={value => { setColumns(value); writeStoredColumns(columnsStorage(), value) }} language={language} />}
+                  {!pinterestChrome.viewing && <ColumnControl value={columns} onChange={changeColumns} language={language} />}
                   {!detail && pinterestChrome.pin && <button className="detail-toggle" aria-label={tr("显示素材详情")} title={tr("显示素材详情")} aria-expanded={false} onClick={() => setDetail(true)}><Icon name="inspector" size={16} /></button>}
                 </>
               )
@@ -5227,14 +6212,36 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
                     { label: tr("素材类型"), value: assetType, onChange: setAssetType, options: [{ value: "all", label: tr("全部类型") }, { value: "image", label: tr("图片") }, { value: "video", label: tr("视频") }] },
                     { label: tr("排序"), value: sortOrder, onChange: setSortOrder, options: [{ value: "newest", label: tr("最新优先") }, { value: "name", label: tr("名称排序") }] },
                   ]} />
-                <ColumnControl value={columns} onChange={value => { setColumns(value); writeStoredColumns(columnsStorage(), value) }} language={language} />
+                <ColumnControl value={columns} onChange={changeColumns} language={language} />
                 <label className="search">
                   <input
                     ref={searchInputRef}
                     aria-label={tr("搜索素材")}
                     placeholder={tr("搜索素材")}
                     value={query}
-                    onChange={(e) => setQuery(e.target.value)}
+                    onChange={event => {
+                      const value = event.currentTarget.value
+                      setQuery(value)
+                      const inputEvent = event.nativeEvent as InputEvent
+                      if (searchComposing || inputEvent.isComposing) return
+                      // A paste, whole-word insertion, or clear is already a
+                      // complete edit. It does not need another quiet period.
+                      if (!value || inputEvent.inputType === "insertFromPaste" || Array.from(inputEvent.data || "").length > 1) {
+                        setDebouncedQuery(value)
+                      }
+                    }}
+                    onCompositionStart={() => setSearchComposing(true)}
+                    onCompositionEnd={event => {
+                      setSearchComposing(false)
+                      setQuery(event.currentTarget.value)
+                      setDebouncedQuery(event.currentTarget.value)
+                    }}
+                    onKeyDown={event => {
+                      if (event.key === "Enter" && !searchComposing && !event.nativeEvent.isComposing) {
+                        event.preventDefault()
+                        setDebouncedQuery(event.currentTarget.value)
+                      }
+                    }}
                   />
                   <Icon name="search" size={12} />
                 </label>
@@ -5244,7 +6251,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
           </div>
         </header>
         {preview ? (
-          <ImageViewer key={asset?.id} width={asset?.width || 768} height={asset?.height || 1170} src={asset?.preview_url || asset?.image_url} originalSrc={asset?.mediaKind === "video" ? undefined : asset?.image_url} isVideo={asset?.mediaKind === "video"} animated={asset?.animated} language={language} disabled={settings || deleting || !!menu} fullscreen={viewerFullscreen} onNavigate={navigateAsset} onToggleFullscreen={() => setViewerFullscreen(v => !v)} onContextMenu={(x, y) => { if (asset) openAssetMenu(asset, x, y) }} onOpenLocation={() => void revealAssetPath()} message={toast?.text ?? ""} openLocationLabel={isMacPlatform() ? tr("在访达中显示") : tr("在文件资源管理器中显示")} />
+          <ImageViewer assetKey={asset?.id} width={asset?.width || 768} height={asset?.height || 1170} src={asset && asset.id === releasedMediaId ? undefined : asset?.preview_url || asset?.image_url} originalSrc={asset?.mediaKind === "video" ? undefined : asset?.image_url} isVideo={asset?.mediaKind === "video"} animated={asset?.animated} language={language} disabled={settings || deleting || !!menu} fullscreen={viewerFullscreen} onNavigate={navigateAsset} onToggleFullscreen={() => setViewerFullscreen(v => !v)} onShown={viewerPictureShown} onContextMenu={(x, y) => { const shown = viewerShownAsset(); if (shown) void openAssetMenu(shown, x, y) }} onOpenLocation={() => void revealAssetPath()} message={toast && !(toast.overViewer && toast.action) ? toast.text : ""} openLocationLabel={isMacPlatform() ? tr("在访达中显示") : tr("在文件资源管理器中显示")} thumbSrc={viewerUnderlay?.src} thumbSrcSet={viewerUnderlay?.srcSet} thumbSizes={viewerUnderlay?.sizes} prefetchSrcs={viewerPrefetchSrcs} />
         ) : pinterestActive ? (
           <PinterestView
             key={pinterestViewKey}
@@ -5262,12 +6269,16 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         ) : (
           <>
           <div
-            ref={gridRef}
-            className="asset-grid"
+            ref={bindGrid}
+            className={`asset-grid${staleWithCards && pendingVisible ? " view-pending" : ""}`}
             style={{
               gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`,
             }}
             data-loaded-assets={assets.length}
+            data-view-state={viewState}
+            // Cards of a view the user already left take no click, focus or
+            // key until the requested list lands (cardsStale, see above).
+            inert={staleWithCards}
             onPointerDown={onGridPointerDown}
             onContextMenu={(e) => {
               // Blank-area menu: cards handle their own contextmenu, and the
@@ -5288,7 +6299,17 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
               const win = model && model.placements.length === assets.length ? galleryWindow : null
               if (!model || !win) {
                 if (assets.length > GALLERY_MOUNT_ALL_THRESHOLD) {
-                  return <div className="gallery-window-spacer" style={{ gridColumn: "1 / -1", minHeight: "100%" }} aria-hidden="true" />
+                  // The window for this list is derived in the layout pass
+                  // that follows; until then no card is drawn. Within one
+                  // view the scroller keeps the height its position needs: a
+                  // spacer one screen high has the browser clamp scrollTop to
+                  // 0 for good, which threw a reader far down the library
+                  // back to the top whenever a page arrived. A different view
+                  // starts from the top and is placed by its own restore.
+                  const before = scrollBeforeListRef.current
+                  const keep = before && laidOutListRef.current.viewKey === committedViewKeyRef.current
+                    ? Math.ceil(before.scrollTop + before.clientHeight) : 0
+                  return <div className="gallery-window-spacer" style={{ gridColumn: "1 / -1", minHeight: keep > 0 ? `max(100%, ${keep}px)` : "100%" }} aria-hidden="true" />
                 }
                 return assets.map((a) => (
                   <button
@@ -5367,22 +6388,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
                   ))}
               </>
             })()}
-            {loading && <div className="empty-state" role="status">{tr("正在加载…")}</div>}
-            {!loading && loadError && (() => {
-              // 任务 359（EMPTY-02）：固定句在渲染时翻译；版本不一致不显示
-              // 「重试」（再试还是不一致）。
-              const knownCode = loadError.kind === "load" && (loadError.error as { code?: string })?.code
-              const knownText = loadError.kind === "load" && knownCode ? describeError(loadError.error, language) : ""
-              const detail = loadError.kind === "load"
-                ? (loadError.error instanceof Error ? loadError.error.message : String(loadError.error))
-                : ""
-              const text = loadError.kind === "version-mismatch"
-                ? tr("GravityPort 版本不一致。请退出旧版，再重新打开当前版本。")
-                : loadError.kind === "project-switch"
-                  ? tr("无法切换项目")
-                  : knownText || fillNamed("无法加载素材（{detail}）。", { detail })
-              return <div className="empty-state" role="alert"><Icon name="info" size={30} /><p>{text}</p>{loadError.kind !== "version-mismatch" && <button onClick={refreshNavigation}>{tr("重试")}</button>}</div>
-            })()}
+            {!staleWithCards && viewStatus}
             {!loading && !loadError && visible.length === 0 && (
               (() => {
                 const empty = deriveEmptyState({
@@ -5407,12 +6413,13 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
             )}
             <div ref={sentinelRef} aria-hidden="true" />
           </div>
+          {staleWithCards && viewStatus && <div className="gallery-view-status" data-shown={pendingVisible ? "true" : "false"}>{viewStatus}</div>}
           {showToTop && (
             <button
               className="gallery-to-top"
               aria-label={tr("回到顶部")}
               title={tr("回到顶部")}
-              onClick={() => gridRef.current?.scrollTo({ top: 0, behavior: "smooth" })}
+              onClick={scrollGalleryToTop}
             >
               <Icon name="to-top" size={16} />
             </button>
@@ -5424,7 +6431,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       {/* 任务 459：学习库视图右栏在没有选中图片时也要开着（「手册」页签是空
       的设计手册和学习记录）；别的视图保持原来的 detail && asset 条件。 */}
       {!(canvasOpen && asset) && detail && !(pinterestActive && !preview) && (LEARNING_LIBRARY_ENTRY && learningLibraryId ? true : Boolean(asset)) && (
-        <aside className="details">
+        <aside className="details" inert={staleWithCards}>
           {/* 任务 459：学习库视图里右栏顶部多一行页签「手册」「详情」，别的视图
           没有这行。默认「手册」，选中图片自动切「详情」（effect 跟随选择）；
           页签平的、当前项亮字 + 强调色图标。 */}
@@ -5476,6 +6483,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
             tr={tr}
             fillNamed={fillNamed}
             notify={notify}
+            notifyWithAction={notifyWithAction}
             project={project}
             writeText={writeText}
             headerLine={headerLine}
@@ -5487,7 +6495,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
             setPreview={setPreview}
             previewOpen={preview}
             toggleFavorite={toggleFavorite}
-            setAssets={setAssets}
+            applyAssetResponse={applyAssetResponse}
             expandedTags={expandedTags}
             setExpandedTags={setExpandedTags}
             tagItems={tagItems}
@@ -5617,7 +6625,9 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         setDeleting={setDeleting}
         skipConfirm={skipConfirm}
         setSkipConfirm={setSkipConfirm}
-        remove={remove}
+        remove={confirmDelete}
+        deleteSubject={deleting ? deleteSubjectNow : null}
+        permanentDeleteSubject={permanentDeleteIds ? deleteSubject(permanentDeleteIds, new Map(assets.map(card => [card.id, { name: card.name, stackCount: card.stack?.count }]))) : null}
         permanentDeleteIds={permanentDeleteIds}
         setPermanentDeleteIds={setPermanentDeleteIds}
         confirmPermanentDelete={confirmPermanentDelete}
@@ -5668,7 +6678,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
           readable while the viewer is open — that is the moment it fires.
           Gallery toasts keep the historical viewer-exclusion. */}
       {toast && (!preview || toast.overViewer) && (
-        <div className="toast" role="status" aria-live="polite">
+        <div className={preview ? "toast toast-over-viewer" : "toast"} role="status" aria-live="polite">
           <Icon name="info" size={16} />
           {toast.text}
           {toast.action && (

@@ -1,10 +1,10 @@
 // GravityPort React UI flow: ⌘A/Ctrl+A selects the WHOLE filtered result
 // across pages (not only the loaded window), can be cancelled mid-flight,
-// announces truncation honestly when the 200-page cap cuts an oversized
+// announces truncation when the 50,000-item cap cuts an oversized
 // result, and the resulting selection drives a real server-side batch action
 // on a 340-asset (windowed) gallery.
 export const name = "select-all-across-pages";
-export const description = "340 assets -> mid-flight Escape cancels select-all -> ⌘A fetches all pages -> a synthetic endless result stops at the 200-page cap and says so -> every mounted card selected -> batch trash moves exactly 340 server-side";
+export const description = "340 assets -> mid-flight Escape cancels select-all -> ⌘A fetches all pages -> an oversized result stops at 50,000 items and says so -> every mounted card selected -> batch trash moves exactly 340 server-side";
 
 const TOTAL = 340;
 const PAGE_SIZE = 100;
@@ -76,7 +76,7 @@ function selectAllSource() {
     window.__selectAllRequests = 0;
     window.fetch = async (input, init) => {
       const url = typeof input === 'string' ? input : String(input.url);
-      if (url.includes('limit=250')) {
+      if (url.includes('fields=selection')) {
         window.__selectAllRequests += 1;
         await sleep(1200);
       }
@@ -104,18 +104,18 @@ function selectAllSource() {
       && loadedCount() === ${PAGE_SIZE};
     await sleep(400);
 
-    // ── 2b) The 200-page cap: an oversized result must announce truncation ──
-    // Synthetic pages with an endless cursor — the select-all loop only reads
-    // ids from the responses, so no real assets are needed. 200 pages × 250
-    // is the cap; the commit may claim the first 50000, never a select-all.
+    // An oversized result must announce the item cap and request only the
+    // remaining rows on its final page.
     const origFetch = window.__origFetch || window.fetch.bind(window);
     let synthPage = 0;
     window.fetch = async (input, init) => {
       const url = typeof input === 'string' ? input : String(input.url || '');
-      if (!url.includes('limit=250')) return origFetch(input, init);
+      if (!url.includes('fields=selection')) return origFetch(input, init);
       synthPage += 1;
-      const assets = Array.from({ length: 250 }, (_, i) => ({
-        id: 'synthetic-' + synthPage + '-' + i, width: 32, height: 24,
+      const remaining = Number(new URL(url, location.origin).searchParams.get('limit'));
+      if (remaining !== 50000 - (synthPage - 1) * 20000) throw new Error('Wrong remaining selection budget: ' + remaining);
+      const assets = Array.from({ length: Math.min(20000, remaining) }, (_, i) => ({
+        id: 'synthetic-' + synthPage + '-' + i,
       }));
       return new Response(JSON.stringify({
         assets, page: { nextCursor: 'synthetic-cursor-' + synthPage, total: 999999 }, revision: 'synthetic',
@@ -123,7 +123,7 @@ function selectAllSource() {
     };
     pressSelectAll();
     await waitFor(() => (document.querySelector('.toast')?.textContent || '').trim() === '已选择前 50000 项。已达选择上限。',
-      'the page cap announces a truncated selection instead of a completed select-all');
+      'the item cap announces a truncated selection instead of a completed select-all');
     window.fetch = window.__origFetch;
     const capTruncationAnnounced = true;
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
@@ -137,7 +137,7 @@ function selectAllSource() {
     // (SSE poll -> debounced reload) lands while the loop is awaiting.
     window.fetch = async (input, init) => {
       const url = typeof input === 'string' ? input : String(input.url || '');
-      if (url.includes('limit=250')) await sleep(1800);
+      if (url.includes('fields=selection')) await sleep(1800);
       return window.__origFetch(input, init);
     };
     pressSelectAll();

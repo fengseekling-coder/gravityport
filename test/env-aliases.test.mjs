@@ -80,6 +80,8 @@ const pick = (prefix) => Object.fromEntries(Object.entries(process.env).filter((
 console.log(JSON.stringify({ gp: pick("GRAVITYPORT_"), mosa: pick("MOSA_DISABLE_") }));`;
   const env = { ...process.env, GRAVITYPORT_DISABLE_BRIDGES: "grok", MOSA_DISABLE_BRIDGES: "codex", GRAVITYPORT_DISABLE_TELEMETRY: "1" };
   delete env.MOSA_DISABLE_TELEMETRY;
+  // Test-preload tripwire variables are not part of what this test inspects.
+  for (const name of Object.keys(env)) if (name.startsWith("GRAVITYPORT_FORBID_DEFAULT_LIBRARY")) delete env[name];
   const result = spawnSync(process.execPath, ["--input-type=module", "-e", script], { env, encoding: "utf8" });
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(JSON.parse(result.stdout.trim()), {

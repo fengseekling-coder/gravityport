@@ -172,5 +172,6 @@ test("package metadata stays frozen and the runtime preload preserves its approv
   // 任务 246 更新：forge 三包 7.11.2→8.0.1、typescript 5.4.5→5.9.3，显式加
   // @electron/asar 4.3.1 与 @electron/windows-sign 2.1.0（版本对齐 forge 8 实际安装）。
   // 10-29 Dependabot #317：smol-toml 1.8.0→1.9.0。
-  assert.equal(sha256(JSON.stringify(manifest.devDependencies)), "ff7b7f4ec3b91c94644be08f8fd8f1fb398fe432bcd825e342c1e728acf6988c", "package.json devDependencies must remain unchanged");
+  // 12-02 Dependabot 告警 #28：@electron/asar 4.3.1→4.3.4（打包用的 glob 13→14.0.7）。
+  assert.equal(sha256(JSON.stringify(manifest.devDependencies)), "f50bccd330006d95b701303ef1d7861b9d812ac8a8f110cc054aa2b583d65e32", "package.json devDependencies must remain unchanged");
 });

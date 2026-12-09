@@ -45,29 +45,42 @@ export function ReadingText({ id, text, expanded, onToggle, expandLabel, collaps
 
 // The editor that replaces a ReadingText in place. Leaving the field (blur)
 // or ⌘/Ctrl+Enter saves; Esc cancels. Grows with its content up to ten lines.
-export function InlineTextEditor({ value, label, placeholder, onChange, onSave, onCancel }: {
+export function InlineTextEditor({ value, label, placeholder, autoFocus = true, maxLength, limitHint, onChange, onSave, onCancel }: {
   value: string
   label: string
   placeholder?: string
+  /** False for an editor that reopens on its own with a kept draft: taking the
+   * focus there would catch the arrow keys of someone browsing the images. */
+  autoFocus?: boolean
+  /** The text never grows past this length, a paste included (the part that
+   * does not fit is dropped). At the limit `limitHint` is shown, so a long
+   * paste is not mistaken for one that went in whole. */
+  maxLength?: number
+  limitHint?: string
   onChange: (value: string) => void
   onSave: () => void
   onCancel: () => void
 }) {
   const cancelled = useRef(false)
+  const atLimit = maxLength !== undefined && value.length >= maxLength
   return (
-    <textarea
-      className="detail-editor"
-      aria-label={label}
-      placeholder={placeholder}
-      value={value}
-      autoFocus
-      onFocus={event => { const end = event.currentTarget.value.length; event.currentTarget.setSelectionRange(end, end) }}
-      onChange={event => onChange(event.target.value)}
-      onBlur={() => { if (!cancelled.current) onSave() }}
-      onKeyDown={event => {
-        if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); cancelled.current = true; onCancel() }
-        else if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) { event.preventDefault(); onSave() }
-      }}
-    />
+    <>
+      <textarea
+        className="detail-editor"
+        aria-label={label}
+        placeholder={placeholder}
+        value={value}
+        autoFocus={autoFocus}
+        maxLength={maxLength}
+        onFocus={event => { const end = event.currentTarget.value.length; event.currentTarget.setSelectionRange(end, end) }}
+        onChange={event => onChange(maxLength === undefined ? event.target.value : event.target.value.slice(0, maxLength))}
+        onBlur={() => { if (!cancelled.current) onSave() }}
+        onKeyDown={event => {
+          if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); cancelled.current = true; onCancel() }
+          else if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) { event.preventDefault(); onSave() }
+        }}
+      />
+      {atLimit && limitHint && <p className="detail-editor-hint" role="status">{limitHint}</p>}
+    </>
   )
 }
