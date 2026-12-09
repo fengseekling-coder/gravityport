@@ -1407,6 +1407,24 @@ function friendlyCaptureError(message) {
     )) || null;
   }
 
+  // Flow's image editor (2026-12) paints the picture on a canvas under its
+  // segment overlay, so the page-level menu item stands in for a right-click
+  // on it. The picture on the stage is the selected step of the editor's
+  // history panel (flow-editor-history-panel > … > flow-tile-container
+  // .selected > flow-image-tile > img), the same /asb/ token as the original,
+  // with that step's Prompt next to it. With no step marked selected, a
+  // panel holding a single step still names the picture; anything else is
+  // not guessed.
+  function flowEditorShownImage() {
+    if (!providerPolicy.isFlowEditorPageUrl(location.href)) return null;
+    const steps = Array.from(document.images || []).filter((img) => (
+      isFlowImageTile(img) && ancestorWithTag(img, "flow-editor-history-panel")
+    ));
+    const selected = steps.filter((img) => ancestorWithTag(img, "flow-tile-container")?.classList?.contains("selected"));
+    if (selected.length === 1) return selected[0];
+    return selected.length === 0 && steps.length === 1 ? steps[0] : null;
+  }
+
   // Right-click on any rendition of a Flow image — grid tile, the enlarged
   // image in the edit view, or the edit view's rail and history thumbnails —
   // saves the original through the shared token at "=s0", never the bytes
@@ -1709,10 +1727,18 @@ function friendlyCaptureError(message) {
       "mosa.capture.saveImage",
       "mosa.capture.saveImageWithPrompt",
       "mosa.capture.saveVideoWithPrompt",
+      "mosa.capture.saveFlowEditorImage",
     ].includes(message.type)) return false;
     const provider = currentProvider();
     const videoRequest = message.type === "mosa.capture.saveVideoWithPrompt";
-    const flowAsbImage = videoRequest ? null : flowAsbImageFor(message.imageUrl);
+    const editorRequest = message.type === "mosa.capture.saveFlowEditorImage";
+    const flowAsbImage = videoRequest ? null : editorRequest ? flowEditorShownImage() : flowAsbImageFor(message.imageUrl);
+    if (editorRequest && !flowAsbImage) {
+      const rejection = "无法保存：未找到当前显示的图片";
+      showToast(rejection, true);
+      sendResponse({ ok: false, error: rejection });
+      return false;
+    }
     if (flowAsbImage) {
       saveFlowAsbImage(flowAsbImage)
         .then((finalResponse) => {
