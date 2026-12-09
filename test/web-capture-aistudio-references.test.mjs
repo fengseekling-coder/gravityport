@@ -605,3 +605,234 @@ test("user-turn images never go out as generated outputs", async () => {
     && (payload.localMediaIdentity === REF1_BLOB || payload.localMediaIdentity === REF2_BLOB));
   assert.equal(outputsClaimingReferences.length, 0);
 });
+
+// AI Studio's 2026-12 markup, as seen on a live image conversation: every
+// exchange is a div.chat-turn-exchange[data-exchange-id] inside
+// .chat-session-content, turn hosts carry user-turn / agent-turn, the model
+// first renders an activity-trace turn, and collapsed agent turns are empty
+// hosts with no container at all.
+function appendExchange(session, {
+  exchangeId,
+  refs = [],
+  userTurnId,
+  promptText = "",
+  collapsedPrompt = false,
+  activityTurnId,
+  shellIds = [],
+  outputTurnId,
+  outputBlob,
+}) {
+  const exchange = session.append(el("div", {
+    classes: ["chat-turn-exchange"],
+    attributes: { "data-exchange-id": exchangeId },
+  }));
+  for (const ref of refs) {
+    const turn = exchange.append(el("ms-chat-turn", { attributes: { id: `turn-${ref.uuid}` }, classes: ["user-turn", "has-turn-container"] }));
+    const img = turn.append(el("div", { classes: ["chat-turn-container", "render", "user"] }))
+      .append(el("ms-prompt-chunk")).append(el("ms-image-chunk"))
+      .append(new FakeImage({ src: ref.blob, naturalWidth: 2250, naturalHeight: 4872, width: 115, height: 248 }));
+    img.rect = { left: 0, top: 0, right: 115, bottom: 248, width: 115, height: 248 };
+  }
+  const textTurn = exchange.append(el("ms-chat-turn", {
+    attributes: { id: `turn-${userTurnId}` },
+    classes: collapsedPrompt ? ["user-turn"] : ["text-chunk-host", "user-turn", "has-turn-container", "followed-by-activity"],
+  }));
+  const textNodes = [];
+  if (!collapsedPrompt) {
+    const cmark = textTurn.append(el("div", { classes: ["chat-turn-container", "code-block-aligner", "render", "user"] }))
+      .append(el("ms-prompt-chunk")).append(el("div", { classes: ["user-prompt-container"] }))
+      .append(el("ms-text-chunk")).append(el("ms-cmark-node"));
+    for (const part of [].concat(promptText)) textNodes.push(cmark.append(new FakeText(part)));
+  }
+  if (activityTurnId) {
+    exchange.append(el("ms-chat-turn", { attributes: { id: `turn-${activityTurnId}` }, classes: ["text-chunk-host", "thought-activity-host", "agent-turn", "has-turn-container"] }))
+      .append(el("div", { classes: ["chat-turn-container", "code-block-aligner", "model", "render", "activity-trace-turn"] }))
+      .append(el("ms-prompt-chunk")).append(el("ms-text-chunk")).append(new FakeText("Generating the image"));
+  }
+  for (const shellId of shellIds) {
+    exchange.append(el("ms-chat-turn", { attributes: { id: `turn-${shellId}` }, classes: ["agent-turn"] }));
+  }
+  const outputImg = exchange.append(el("ms-chat-turn", { attributes: { id: `turn-${outputTurnId}` }, classes: ["agent-turn", "has-turn-container"] }))
+    .append(el("div", { classes: ["chat-turn-container", "code-block-aligner", "model", "render", "has-response-feedback"] }))
+    .append(el("ms-prompt-chunk")).append(el("ms-image-chunk"))
+    .append(new FakeImage({ src: outputBlob, naturalWidth: 1408, naturalHeight: 3040, width: 115, height: 248 }));
+  outputImg.rect = { left: 0, top: 0, right: 115, bottom: 248, width: 115, height: 248 };
+  return { exchange, outputImg, textNodes };
+}
+
+const EXCHANGE_UUID = {
+  exchangeA: "e0e0e0e0-0000-4000-8000-00000000000a",
+  exchangeB: "e0e0e0e0-0000-4000-8000-00000000000b",
+  textA: "0B0B0B0B-1111-2222-3333-00000000000A",
+  activityA: "0B0B0B0B-1111-2222-3333-00000000001A",
+  shellA1: "0B0B0B0B-1111-2222-3333-00000000002A",
+  shellA2: "0B0B0B0B-1111-2222-3333-00000000003A",
+  outA: "0B0B0B0B-1111-2222-3333-00000000004A",
+  textB: "0B0B0B0B-1111-2222-3333-00000000000B",
+  outB: "0B0B0B0B-1111-2222-3333-00000000004B",
+};
+
+test("the 2026-12 exchange markup captures the finished image with its Prompt and its block's references", async () => {
+  const blobs = standardBlobs();
+  const { context, root } = createHarness({ blobs });
+  const session = root.append(el("div", { classes: ["chat-session-content"] }));
+  appendExchange(session, {
+    exchangeId: EXCHANGE_UUID.exchangeA,
+    refs: [{ uuid: UUID.ref1, blob: REF1_BLOB }, { uuid: UUID.ref2, blob: REF2_BLOB }],
+    userTurnId: UUID.text,
+    promptText: LONG_PROMPT,
+    activityTurnId: UUID.thought,
+    shellIds: [UUID.shell1, UUID.shell2],
+    outputTurnId: UUID.output,
+    outputBlob: OUTPUT_BLOB,
+  });
+
+  await settle();
+  await runScan(context);
+
+  const payloads = ingestPayloads(context);
+  assert.equal(payloads.length, 3, `expected reference, reference, output, got ${JSON.stringify(payloads.map((p) => p.localMediaIdentity))}`);
+  const [ref1, ref2, output] = payloads;
+  assert.equal(ref1.isReference, true);
+  assert.equal(ref1.localMediaIdentity, REF1_BLOB);
+  assert.equal(ref1.generationContextId, BLOCK1_ID);
+  assert.equal(ref2.isReference, true);
+  assert.equal(ref2.localMediaIdentity, REF2_BLOB);
+  assert.equal(ref2.generationContextId, BLOCK1_ID);
+  assert.equal(output.isReference, undefined);
+  assert.equal(output.provider, "google-ai-studio");
+  assert.equal(output.localMediaIdentity, OUTPUT_BLOB);
+  assert.equal(output.generationContextId, BLOCK1_ID, "collapsed agent-turn shells do not cut the block");
+  assert.equal(output.prompt, LONG_PROMPT);
+  assert.equal(output.promptStatus, "provider-visible-prompt");
+  assert.equal(output.promptSource, "google-ai-studio-visible-user-prompt");
+  assert.equal(output.width, 1408);
+  assert.equal(output.height, 3040);
+});
+
+test("in the exchange markup a block whose Prompt is collapsed never borrows the previous exchange's Prompt", async () => {
+  const blobs = new Map([
+    [BLOCK_A_OUT, { size: 704 * 1520, type: "image/png" }],
+    [BLOCK_B_OUT, { size: 704 * 1520, type: "image/png" }],
+  ]);
+  const { context, root } = createHarness({ blobs });
+  const session = root.append(el("div", { classes: ["chat-session-content"] }));
+  appendExchange(session, {
+    exchangeId: EXCHANGE_UUID.exchangeA,
+    userTurnId: EXCHANGE_UUID.textA,
+    promptText: "A neon city at night",
+    activityTurnId: EXCHANGE_UUID.activityA,
+    shellIds: [EXCHANGE_UUID.shellA1],
+    outputTurnId: EXCHANGE_UUID.outA,
+    outputBlob: BLOCK_A_OUT,
+  });
+  appendExchange(session, {
+    exchangeId: EXCHANGE_UUID.exchangeB,
+    userTurnId: EXCHANGE_UUID.textB,
+    collapsedPrompt: true,
+    outputTurnId: EXCHANGE_UUID.outB,
+    outputBlob: BLOCK_B_OUT,
+  });
+
+  await settle();
+  await runScan(context);
+
+  const payloads = ingestPayloads(context);
+  const outA = payloads.filter((p) => p.localMediaIdentity === BLOCK_A_OUT);
+  const outB = payloads.filter((p) => p.localMediaIdentity === BLOCK_B_OUT);
+  assert.equal(outA.length, 1);
+  assert.equal(outB.length, 1);
+  assert.equal(outA[0].prompt, "A neon city at night");
+  assert.equal(outA[0].generationContextId, `ai-studio-turn:${EXCHANGE_UUID.textA}`);
+  assert.equal(outB[0].prompt, undefined, "exchange B must not carry exchange A's Prompt");
+  assert.equal(outB[0].promptStatus, "not-available");
+  assert.equal(outB[0].generationContextId, `ai-studio-turn:${EXCHANGE_UUID.textB}`);
+});
+
+test("in the flat markup a block whose Prompt is collapsed never borrows the previous block's Prompt", async () => {
+  const blobs = new Map([
+    [BLOCK_A_OUT, { size: 704 * 1520, type: "image/png" }],
+    [BLOCK_B_OUT, { size: 704 * 1520, type: "image/png" }],
+  ]);
+  const { context, root } = createHarness({ blobs });
+  const session = root.append(el("div", { classes: ["chat-session-content"] }));
+  const appendOutput = (uuid, blob) => {
+    const img = session.append(el("ms-chat-turn", { attributes: { id: `turn-${uuid}` } }))
+      .append(el("div", { classes: ["chat-turn-container", "render", "model"] }))
+      .append(el("ms-prompt-chunk")).append(el("ms-image-chunk"))
+      .append(new FakeImage({ src: blob, naturalWidth: 704, naturalHeight: 1520, width: 680, height: 740 }));
+    img.rect = { left: 0, top: 0, right: 680, bottom: 740, width: 680, height: 740 };
+  };
+  session.append(el("ms-chat-turn", { attributes: { id: `turn-${UUID.textA}` } }))
+    .append(el("div", { classes: ["chat-turn-container", "render", "user"] }))
+    .append(el("ms-prompt-chunk")).append(el("div", { classes: ["user-prompt-container"] }))
+    .append(el("ms-text-chunk")).append(el("ms-cmark-node"))
+    .append(new FakeText("A neon city at night"));
+  appendOutput(UUID.outA, BLOCK_A_OUT);
+  // Block B's Prompt turn is a collapsed shell: its container is still there
+  // but holds no prompt block.
+  session.append(el("ms-chat-turn", { attributes: { id: `turn-${UUID.textB}` } }))
+    .append(el("div", { classes: ["chat-turn-container", "user"] }));
+  appendOutput(UUID.outB, BLOCK_B_OUT);
+
+  await settle();
+  await runScan(context);
+
+  const payloads = ingestPayloads(context);
+  const outA = payloads.filter((p) => p.localMediaIdentity === BLOCK_A_OUT);
+  const outB = payloads.filter((p) => p.localMediaIdentity === BLOCK_B_OUT);
+  assert.equal(outA.length, 1);
+  assert.equal(outB.length, 1);
+  assert.equal(outA[0].prompt, "A neon city at night");
+  assert.equal(outB[0].prompt, undefined, "block B must not carry block A's Prompt");
+  assert.equal(outB[0].promptStatus, "not-available");
+  assert.equal(outB[0].generationContextId, `ai-studio-turn:${UUID.textB}`);
+});
+
+test("a Prompt longer than 24,000 characters is captured whole", async () => {
+  const blobs = new Map([[OUTPUT_BLOB, { size: 704 * 1520, type: "image/png" }]]);
+  const { context, root } = createHarness({ blobs });
+  const session = root.append(el("div", { classes: ["chat-session-content"] }));
+  const longPrompt = Array.from({ length: 2_000 }, (_, index) => `第${index}段：霓虹灯下的科幻夜店海报，保持字体与色调统一。`).join(" ");
+  assert.ok(longPrompt.length > 27_000, `fixture is ${longPrompt.length} characters`);
+  appendExchange(session, {
+    exchangeId: EXCHANGE_UUID.exchangeA,
+    userTurnId: UUID.text,
+    promptText: longPrompt.split(" "),
+    activityTurnId: UUID.thought,
+    shellIds: [UUID.shell1, UUID.shell2],
+    outputTurnId: UUID.output,
+    outputBlob: OUTPUT_BLOB,
+  });
+
+  await settle();
+  await runScan(context);
+
+  const output = ingestPayloads(context).find((p) => p.localMediaIdentity === OUTPUT_BLOB);
+  assert.ok(output, "the finished image is captured");
+  assert.equal(output.prompt, longPrompt);
+  assert.equal(output.promptStatus, "provider-visible-prompt");
+});
+
+test("a Prompt too large for the page walk is left out instead of being cut short", async () => {
+  const blobs = new Map([[OUTPUT_BLOB, { size: 704 * 1520, type: "image/png" }]]);
+  const { context, root } = createHarness({ blobs });
+  const session = root.append(el("div", { classes: ["chat-session-content"] }));
+  // 48,100 one-character text nodes: about 96k characters once joined, under
+  // the character cap, but past the 48,000-node walk budget.
+  appendExchange(session, {
+    exchangeId: EXCHANGE_UUID.exchangeA,
+    userTurnId: UUID.text,
+    promptText: Array.from({ length: 48_100 }, () => "段"),
+    outputTurnId: UUID.output,
+    outputBlob: OUTPUT_BLOB,
+  });
+
+  await settle();
+  await runScan(context);
+
+  const outputs = ingestPayloads(context).filter((p) => p.localMediaIdentity === OUTPUT_BLOB);
+  assert.equal(outputs.length, 1, "the finished image is still captured");
+  assert.equal(outputs[0].prompt, undefined, "no partial Prompt is recorded");
+  assert.equal(outputs[0].promptStatus, "not-available");
+});
