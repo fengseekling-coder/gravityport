@@ -403,10 +403,31 @@ function appendScenes(config) {
       // Every frame until the page has settled: a jump that is put right again
       // a few frames later still shows up as the lowest place seen.
       let lowest = at;
+      // A failing step reports how it moved: every write to the scroller's
+      // place, every scroll event and every frame from the read until the page
+      // has settled (place, extent, loaded and drawn cards).
+      const t0 = performance.now();
+      const stamp = () => Math.round(performance.now() - t0);
+      const nativeTop = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop");
+      const trace = { dpr: window.devicePixelRatio, width: g.clientWidth, height: g.clientHeight, extentAtRead: g.scrollHeight, writes: [], scrolls: [], frames: [] };
+      Object.defineProperty(g, "scrollTop", {
+        configurable: true,
+        get() { return nativeTop.get.call(this); },
+        set(value) {
+          if (trace.writes.length < 40) trace.writes.push({ t: stamp(), to: Math.round(value), from: Math.round(nativeTop.get.call(this)), loaded: loaded() });
+          nativeTop.set.call(this, value);
+        },
+      });
+      const traceScroll = () => {
+        if (trace.scrolls.length < 40) trace.scrolls.push({ t: stamp(), top: Math.round(nativeTop.get.call(g)), extent: g.scrollHeight, loaded: loaded() });
+      };
+      g.addEventListener("scroll", traceScroll, { passive: true });
       let watching = true;
       const watch = () => {
         if (!watching) return;
-        lowest = Math.min(lowest, Math.round(grid()?.scrollTop ?? 0));
+        const top = Math.round(grid()?.scrollTop ?? 0);
+        lowest = Math.min(lowest, top);
+        if (trace.frames.length < 40) trace.frames.push({ t: stamp(), top, extent: grid()?.scrollHeight ?? 0, loaded: loaded(), cards: document.querySelectorAll(".asset-card").length });
         requestAnimationFrame(watch);
       };
       requestAnimationFrame(watch);
@@ -415,18 +436,23 @@ function appendScenes(config) {
       await waitFor(() => loaded() > from, scene + ": the page after " + from + " cards", 15000);
       await frames(8);
       watching = false;
+      g.removeEventListener("scroll", traceScroll);
+      delete g.scrollTop;
       const after = Math.round(grid().scrollTop);
       const box = grid().getBoundingClientRect();
       const cardsInView = Array.from(document.querySelectorAll(".asset-card")).filter((card) => {
         const rect = card.getBoundingClientRect();
         return rect.bottom > box.top && rect.top < box.bottom;
       }).length;
-      steps.push({ from, to: loaded(), at, after, lowest, cardsInView, frameMs });
+      const step = { from, to: loaded(), at, after, lowest, cardsInView, frameMs };
+      steps.push(step);
+      const before = problems.length;
       if (!readBeforePage) problems.push("[" + scene + "] the page after " + from + " cards arrived before the place was read, the step proves nothing");
       else if (at < g.clientHeight) problems.push("[" + scene + "] with " + from + " cards the view was not scrolled down (" + at + "), the step proves nothing");
       else if (Math.abs(after - at) > 2) problems.push("[" + scene + "] the page after " + from + " cards moved the view from " + at + " to " + after);
       else if (lowest < at - 2) problems.push("[" + scene + "] the page after " + from + " cards moved the view from " + at + " to " + lowest + " for a moment");
       else if (cardsInView < 1) problems.push("[" + scene + "] after the page following " + from + " cards the view shows no card");
+      if (problems.length > before) step.trace = trace;
     }
     if (loaded() < config.total) problems.push("[" + scene + "] only " + loaded() + " of " + config.total + " cards loaded");
     if (!steps.some((step) => step.from <= 320 && step.to > 320)) problems.push("[" + scene + "] no page crossed the windowing threshold");
