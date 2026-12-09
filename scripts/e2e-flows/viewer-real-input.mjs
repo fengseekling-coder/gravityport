@@ -50,11 +50,10 @@ const SPECS = [
   { key: "E-blue", kind: "E", color: [90, 90, 220], width: 2400, height: 1600 },
   { key: "E-magenta", kind: "E", color: [220, 90, 220], width: 2400, height: 1600 },
   { key: "V-portrait-yellow", kind: "V", color: [220, 220, 90], width: 1200, height: 1800 },
-  // Sand, not white: the stage follows the system appearance (52,52,52 dark,
-  // 222,222,222 light on the CI runners), and a white picture was
-  // indistinguishable from the light stage. No grey clears the 90 margin to
-  // both stages; this colour does, and stays 65 from every other seed.
-  { key: "V-wide-sand", kind: "V", color: [200, 155, 105], width: 2400, height: 1350 },
+  // The flow pins the dark appearance (see drive): on the light stage a white
+  // picture is indistinguishable from it, and no colour stays clear of both
+  // stages and of the edge blends of every other seed with both.
+  { key: "V-wide-white", kind: "V", color: [220, 220, 220], width: 2400, height: 1350 },
   { key: "V-square-cyan", kind: "V", color: [90, 220, 220], width: 1800, height: 1800 },
 ];
 const COUNT = SPECS.length;
@@ -241,8 +240,23 @@ async function drive({ cdp, origin }, assets, ctx, extras) {
     throw lastError;
   };
 
+  // ---- appearance: pinned dark ----
+  // The viewer stage follows the appearance (52,52,52 dark, 222,222,222
+  // light, which the CI runners use). The seed colours, and the half-blended
+  // rows at their edges on a 1x screen, stay apart on the dark stage only: on
+  // the light one a red edge read as another seed outside its box. The flow
+  // checks motion, not appearance, so it sets the app's own appearance to
+  // dark, which every reload below keeps.
+  await cdp.evaluate(`(() => {
+    let value = {};
+    try { value = JSON.parse(localStorage.getItem('gravityport.preferences') || '{}') || {}; } catch {}
+    localStorage.setItem('gravityport.preferences', JSON.stringify({ ...value, appearance: '深色' }));
+    return true;
+  })()`);
+
   // ---- calibration: stage geometry and background colour, once ----
   const firstOrder = await loadGrid("calibration");
+  if (!(await cdp.evaluate(`Boolean(document.querySelector('.app.dark'))`))) throw new Error("the dark appearance did not take: the seed colours are chosen for the dark stage");
   if (new Set(firstOrder).size !== COUNT) throw new Error(`gallery shows ${firstOrder.length} cards, want ${COUNT}`);
   await openViewer(firstOrder[0], "calibration");
   await wait(settledExpr(1), "calibration: first picture settled", 30000);
