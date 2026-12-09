@@ -36,7 +36,7 @@
 //    failed to open settings and left only a bare timeout with no hit/scene
 //    context.
 
-import { ciLikeConfig, getActiveCiLikeFlow } from "../e2e-ci-like.mjs";
+import { applyCiLikeEmulation, ciLikeConfig, getActiveCiLikeFlow } from "../e2e-ci-like.mjs";
 
 const DEFAULT_APP_SHELL_EXPRESSION = "Boolean(document.querySelector('.app'))";
 let reloadTokenSeq = 0;
@@ -45,7 +45,7 @@ const ciLikeSessions = new WeakMap();
 async function applyCiLikeCpuThrottle(cdp) {
   const ciLike = ciLikeConfig(process.env, { platform: process.platform });
   if (!ciLike.enabled) return null;
-  await cdp.send("Emulation.setCPUThrottlingRate", { rate: ciLike.cpuThrottle });
+  await applyCiLikeEmulation((method, params) => cdp.send(method, params), ciLike);
   return ciLike;
 }
 

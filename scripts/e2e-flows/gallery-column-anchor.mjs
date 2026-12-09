@@ -649,18 +649,29 @@ function scenes(config) {
       check(reachedZeroAt(farSamples) <= 100, "far back-to-top took " + reachedZeroAt(farSamples) + "ms " + JSON.stringify(farSamples.slice(0, 6)));
       check(farRowShown, "far back-to-top left the first row unrendered");
       await waitFor(() => !document.querySelector(".gallery-to-top"), "button hides after far jump", 3000);
+      // The motion preference is pinned per case: GitHub's macOS runner has
+      // Reduce Motion on, a developer Mac usually has it off.
+      const realMatchMedia = window.matchMedia.bind(window);
+      const pinReducedMotion = (reduce) => {
+        window.matchMedia = (query) => /prefers-reduced-motion/.test(query)
+          ? { matches: reduce, media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent() { return false; } }
+          : realMatchMedia(query);
+      };
       // near: inside three screens, still a glide
       const near = Math.round(grid().clientHeight * 2.5);
-      const nearSamples = await clickToTop(near);
+      pinReducedMotion(false);
+      let nearSamples;
+      try {
+        nearSamples = await clickToTop(near);
+      } finally {
+        window.matchMedia = realMatchMedia;
+      }
       const gliding = nearSamples.filter((sample) => sample.top > 0 && sample.top < near);
       log.backToTopNear = { start: near, zeroAtMs: reachedZeroAt(nearSamples), glideSamples: gliding.length, firstSample: nearSamples[0] };
       check(gliding.length >= 2, "near back-to-top did not glide: " + JSON.stringify(nearSamples.slice(0, 8)));
       check(reachedZeroAt(nearSamples) <= 1000, "near back-to-top took " + reachedZeroAt(nearSamples) + "ms");
       // reduced motion: any distance jumps
-      const realMatchMedia = window.matchMedia.bind(window);
-      window.matchMedia = (query) => /prefers-reduced-motion/.test(query)
-        ? { matches: true, media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent() { return false; } }
-        : realMatchMedia(query);
+      pinReducedMotion(true);
       try {
         const reducedSamples = await clickToTop(near);
         log.backToTopReduced = { start: near, zeroAtMs: reachedZeroAt(reducedSamples) };

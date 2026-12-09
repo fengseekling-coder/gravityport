@@ -368,14 +368,22 @@ function appendScenes(config) {
     const problems = [];
     const steps = [];
     const scene = "paging/keeps-place";
-    // The reply for a page is held back long enough to read where the reader is.
-    window.__pageDelay = 0;
+    // The reply for a page is held until the reader's place has been read. A
+    // fixed 700ms delay raced the frames before the read: on the Windows
+    // runner every page landed first. frameMs records how long the frames took.
+    let gate = null;
+    const holdPages = () => {
+      let release = () => {};
+      const promise = new Promise((resolve) => { release = resolve; });
+      gate = { promise, release, held: 0 };
+      return gate;
+    };
     const realFetch = window.fetch.bind(window);
     window.fetch = (input, init) => {
       const url = typeof input === "string" ? input : (input && input.url) || "";
-      if (window.__pageDelay > 0 && /\/api\/assets\?/.test(url) && url.includes("cursor=")) {
-        const delay = window.__pageDelay;
-        return new Promise((resolve) => setTimeout(resolve, delay)).then(() => realFetch(input, init));
+      if (gate && /\/api\/assets\?/.test(url) && url.includes("cursor=")) {
+        gate.held += 1;
+        return gate.promise.then(() => realFetch(input, init));
       }
       return realFetch(input, init);
     };
@@ -383,9 +391,12 @@ function appendScenes(config) {
     for (let i = 0; i < 12 && loaded() < config.total; i += 1) {
       const from = loaded();
       const g = grid();
-      window.__pageDelay = 700;
+      const held = holdPages();
       g.scrollTop = g.scrollHeight;
+      const framesStart = performance.now();
       await frames(6);
+      const frameMs = Math.round(performance.now() - framesStart);
+      await waitFor(() => held.held > 0 || loaded() > from, scene + ": the page after " + from + " cards was requested", 15000);
       const at = Math.round(g.scrollTop);
       // The place must have been read while the page was still on its way.
       const readBeforePage = loaded() === from;
@@ -399,8 +410,9 @@ function appendScenes(config) {
         requestAnimationFrame(watch);
       };
       requestAnimationFrame(watch);
+      gate = null;
+      held.release();
       await waitFor(() => loaded() > from, scene + ": the page after " + from + " cards", 15000);
-      window.__pageDelay = 0;
       await frames(8);
       watching = false;
       const after = Math.round(grid().scrollTop);
@@ -409,7 +421,7 @@ function appendScenes(config) {
         const rect = card.getBoundingClientRect();
         return rect.bottom > box.top && rect.top < box.bottom;
       }).length;
-      steps.push({ from, to: loaded(), at, after, lowest, cardsInView });
+      steps.push({ from, to: loaded(), at, after, lowest, cardsInView, frameMs });
       if (!readBeforePage) problems.push("[" + scene + "] the page after " + from + " cards arrived before the place was read, the step proves nothing");
       else if (at < g.clientHeight) problems.push("[" + scene + "] with " + from + " cards the view was not scrolled down (" + at + "), the step proves nothing");
       else if (Math.abs(after - at) > 2) problems.push("[" + scene + "] the page after " + from + " cards moved the view from " + at + " to " + after);

@@ -12,7 +12,7 @@ import sharp from "sharp";
 import { launchDesktopGui } from "./desktop-gui-launcher.mjs";
 import { ensureElectronExecutablePath } from "./desktop-runtime-paths.mjs";
 import { createCriticalUiFlowSource, createTrashUiFlowSource, E2E_DROP_GROUP_NAME } from "./e2e-ui-flow.mjs";
-import { ciLikeConfig, clearActiveCiLikeFlow, formatCiLikeBanner, setActiveCiLikeFlow, writeCiLikeWindowBounds } from "./e2e-ci-like.mjs";
+import { applyCiLikeEmulation, ciLikeConfig, clearActiveCiLikeFlow, formatCiLikeBanner, setActiveCiLikeFlow, writeCiLikeWindowBounds } from "./e2e-ci-like.mjs";
 import { systemClipboardAllowed, systemClipboardPlan } from "./e2e-system-clipboard.mjs";
 import { signalProcessTree } from "./process-tree.mjs";
 import { libraryDigest, readLibraryId } from "../lib/library-identity.mjs";
@@ -944,9 +944,7 @@ async function openCdpSession(url) {
   }
 
   await command("Runtime.enable");
-  if (ciLike.enabled) {
-    await command("Emulation.setCPUThrottlingRate", { rate: ciLike.cpuThrottle });
-  }
+  await applyCiLikeEmulation(command, ciLike);
   return {
     async evaluate(expression) {
       const response = await command("Runtime.evaluate", {
