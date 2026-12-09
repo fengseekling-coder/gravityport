@@ -278,6 +278,28 @@ export async function run(ctx) {
       await waitForUi(cdp, `!document.querySelector(".workspace")?.classList.contains("preview-open")`, "preview closed");
     }));
 
+    await step("a system move that reports the button up ends a card press: no drag, no stack", trusted(async () => {
+      // On the Windows CI runner the test window is shown, so a real mouse
+      // move with no button held can land between CDP's press and release.
+      // The card drag used to follow that move, and the release then stacked
+      // the pressed card onto the card under it. A CDP mouseMoved with
+      // buttons 0 is exactly such a move: trusted, primary button up.
+      const stackedCount = async () => ((await ctx.api(origin, "GET", "/api/assets?project=default&limit=250")).assets || []).filter((asset) => asset.stack).length;
+      const stackedBefore = await stackedCount();
+      const pressed = await pointOf(cdp, `document.querySelector(".asset-card.asset-selected")`, { label: "selected card" });
+      const other = await pointOf(cdp, `[...document.querySelectorAll(".asset-card")].find((card) => !card.classList.contains("asset-selected"))`, { label: "another card" });
+      const reason = "press the selected card, move onto another card with the button reported up, release where pressed";
+      await dispatchMouse(cdp, { type: "mouseMoved", x: pressed.x, y: pressed.y, pointerType: "mouse" }, { reason });
+      await dispatchMouse(cdp, { type: "mousePressed", x: pressed.x, y: pressed.y, button: "left", buttons: 1, clickCount: 1, pointerType: "mouse" }, { reason });
+      await dispatchMouse(cdp, { type: "mouseMoved", x: other.x, y: other.y, buttons: 0, pointerType: "mouse" }, { reason });
+      const dragging = await cdp.evaluate(`document.body.classList.contains("gp-card-dragging")`);
+      await dispatchMouse(cdp, { type: "mouseReleased", x: pressed.x, y: pressed.y, button: "left", buttons: 0, clickCount: 1, pointerType: "mouse" }, { reason });
+      await sleep(600);
+      const stackedAfter = await stackedCount();
+      if (dragging) throw new Error("the card drag followed a move that reported the button up");
+      if (stackedAfter !== stackedBefore) throw new Error(`a stack appeared: ${stackedBefore} -> ${stackedAfter} stacked assets`);
+    }));
+
     await step("trusted click focuses search and keyboard types into it", trusted(async () => {
       await clickCenter(cdp, `document.querySelector(".search input")`);
       await waitForUi(cdp, `document.activeElement === document.querySelector(".search input")`, "search focused");

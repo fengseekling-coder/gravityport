@@ -124,6 +124,14 @@ const PROVIDER_LABELS: Record<string, string> = {
 const CARD_DRAG_THRESHOLD_PX = 8
 const NATIVE_DRAG_MAX_FILES = 512
 
+// A press can end without this window seeing its release (released over
+// another window, or a system mouse move arriving between another input
+// source's press and release). A system move that reports the primary button
+// up means the press is over, so a card drag or marquee must end rather than
+// follow the cursor. Script-dispatched events carry no button state and are
+// left alone.
+const primaryPressEnded = (event: PointerEvent) => event.isTrusted && (event.buttons & 1) === 0
+
 type CardDragGesture = {
   pointerId: number
   startX: number; startY: number; lastX: number; lastY: number
@@ -3036,6 +3044,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     }
     const move = (e: PointerEvent) => {
       if (e.pointerId !== gesture.pointerId || marqueeRef.current !== gesture) return
+      if (primaryPressEnded(e)) { up(e); return }
       lastX = e.clientX
       lastY = e.clientY
       if (!dragging) {
@@ -3317,6 +3326,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   cardDragMoveRef.current = (event: PointerEvent) => {
     const drag = cardDragRef.current
     if (!drag || event.pointerId !== drag.pointerId) return
+    if (primaryPressEnded(event)) { cancelCardDrag(drag); return }
     drag.lastX = event.clientX
     drag.lastY = event.clientY
     if (!drag.dragging) {
