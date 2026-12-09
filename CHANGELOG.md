@@ -2,6 +2,33 @@
 
 This file records user-visible changes. Internal deployment notes, local paths, and development handoffs are intentionally not tracked in the public repository.
 
+## 0.3.20 — 2026-12-09 / Preview
+
+### Desktop
+
+- Large libraries load, page and filter faster in galleries with stacks, and searching for a short Chinese term is faster. Selecting across gallery pages and the similar-asset check after an import are faster, and the wait after pasting a search term, confirming input-method text or clearing the search is shorter.
+- Backups include only the files of assets already in the library, not uploaded files whose import has not been confirmed yet. A backup restores and verifies after its folder is renamed or moved, a restore is verified before it replaces anything, a library whose records point at a missing file can still be backed up, and a backup fails instead of recording a wrong state when attachments change while the snapshot is taken.
+- Tags stay in the search text after writing a note, marking an asset as organized or replacing its image; libraries already affected are repaired when opened.
+- Tag additions and removals apply to the tags the asset has at that moment, so tags added at the same time from two places are both kept. A new tag is at most 64 characters, an asset holds at most 200 tags, and a note is at most 4000 characters; a write beyond a limit is refused, never cut, and a list that is already over the limit can still be shortened.
+- A note draft is kept when saving fails and when switching to another asset, and can be retried directly; the draft is cleared only once the stored note equals what was sent. Notes saved from the version tree canvas go through the same queue.
+- Right-click menus, keyboard actions and delete confirmations act on the asset selected when the action started. Confirmations count the members of a stack, and a dialog or menu left over from a view that has changed is dismissed. While a group or filter is loading, the assets of the previous view no longer respond.
+- The viewer shows the picture from the first frame and hands over the painted picture when moving to the previous or next one, without a black flash. Deleting in the viewer removes only the picture on screen, continues with the next one and offers undo; marking a picture as organized, restoring it or removing it from a stack keeps the viewer in place. The viewer acts only on the picture on screen, the position and stack title count the whole view, and moving past the loaded end no longer jumps to another asset when the next page arrives.
+- The gallery keeps its position when the number of columns or the window width changes, when more assets load while scrolling, and when a page arrives in a long list; in large libraries scrolling down no longer throws the view back to the top and returning to the top is immediate. Scrolling no longer shows blank areas after leaving the gallery and returning to it.
+- Repeated arrow-key presses keep moving the selection in large libraries, and keyboard focus returns to the selected asset after the viewer, a context menu or an edit closes. A card drag or marquee selection ends when the system reports the mouse button released, and the asset grid no longer lets the browser shift its scroll position.
+- The count of a view stays correct in source views, on entering a stack, after removals and when later pages arrive. While viewing one source under Smart Stacks, an update no longer mixes in assets from other sources.
+- Pinterest: first connections stay Coming soon. For an account that is already connected, a board list Pinterest refuses is no longer requested again in a loop and its message no longer flickers (the retry button asks once more), and boards that arrive after the list first renders are shown. The client reads Pinterest's rate-limit headers, waits out a short hold and reports a long one, and the local per-day request counter is gone.
+- Release tooling: the Developer ID signing step is also retried once when Apple's timestamp service returns a signature without its timestamp; no behavior change.
+
+### Web Capture
+
+- Extension 0.15.54: Google Flow's image editor (`/project/<id>/edit/<id>`, also under the `/flow` route on `labs.google`) paints the picture on a canvas, so a right-click there offered no image menu. A page-level Save image to GravityPort item now appears on these pages and saves the original of the picture on the stage, the selected step of the editor's history panel, with that step's prompt. When the shown picture cannot be determined, it refuses with a toast instead of guessing.
+- Google Flow project pages: a batch's prompt is read from its prompt element only, to the end or not at all. Prompts of 22,000 to 24,000 characters are captured instead of dropped, and the model, date and aspect ratio no longer end up at the end of the prompt. The page read is bounded at 100,000 characters.
+- Google AI Studio: images in the 2026-12 exchange markup are captured again, collapsed turns keep their role, and a prompt is never borrowed from an earlier exchange when its own cannot be read. Prompts up to 100,000 characters are saved whole; a prompt too large to read in full is dropped rather than cut.
+
+### MCP launcher
+
+- `gravityport-mcp` 0.3.20: `asset_update_metadata` accepts `add_tags` and `remove_tags`, applied to the tags the asset has when the write runs, so tags added at the same time elsewhere are kept; `tags` replaces the whole list and is described as such. A new tag is at most 64 characters, an asset holds at most 200 tags, and each of the three fields takes at most 1000 items; a write beyond a limit is refused.
+
 ## 0.3.19 — 2026-11-29 / Preview
 
 ### Desktop

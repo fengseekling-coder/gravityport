@@ -1,74 +1,64 @@
 {
   "schema": 2,
   "unreleased": {
-    "zh": {
-      "improved": [
-        "调整备份范围：只包含库内已有素材的文件，不再带上尚未确认导入的上传文件。",
-        "加快大型素材库中堆叠图墙的加载、翻页和筛选，以及中文短词搜索。",
-        "加快跨页全选和导入后的相似素材检查，缩短粘贴搜索词、确认输入法选字和清空搜索后的等待。"
-      ],
-      "fixed": [
-        "修复写备注、标为已整理或替换图片后，按标签搜不到该素材的问题；已受影响的素材库在打开时自动恢复。",
-        "修复备份文件夹改名或移动到其他位置后无法校验和恢复的问题。",
-        "修复同时在两处编辑同一素材的标签时，后保存的一方覆盖另一方新增标签的问题。",
-        "修复备注保存失败后切换素材导致草稿丢失的问题；保存失败时可直接重试。",
-        "修复右键菜单、键盘操作和删除确认在选中变化后作用到其他素材的问题。",
-        "修复切换分组或筛选的加载过程中，原视图的素材仍可被操作的问题。",
-        "修复查看大图时切换上一张或下一张出现黑屏闪烁的问题。",
-        "修复调整列数或窗口宽度后，正在浏览的素材离开视野的问题。",
-        "修复素材较多时返回顶部耗时过长的问题。",
-        "修复打开大图时画面短暂空白的问题。",
-        "修复查看大图时删除素材后退回图库、未继续显示下一张的问题。",
-        "修复查看大图时删除会作用于全部已选素材的问题。",
-        "修复查看大图时无法撤销删除的问题。",
-        "修复查看大图时标为已整理或移出堆叠后跳到第一张的问题。",
-        "修复素材较多时连续按方向键，选中位置停止移动的问题。",
-        "修复关闭大图、右键菜单或结束编辑后，键盘焦点未回到所选素材的问题。",
-        "修复查看大图时翻到已加载的末尾后，稍后加载完成的下一页使画面跳到其他素材的问题。",
-        "修复离开图库再返回后，素材较多时滚动图库出现空白的问题。",
-        "修复素材较多时，大图顶部显示的总数只计入已加载部分的问题。",
-        "修复素材较多时，向下滚动加载更多素材后图库回到顶部的问题。",
-        "修复在智能分组中查看某个来源时，其他来源的素材在内容更新后混入当前列表的问题。",
-        "Google AI Studio 新版页面上生成的图片可正常自动收录，长篇提示词完整保存。",
-        "Google Flow 上的长篇提示词可完整收录，提示词末尾不再混入模型、时间和画幅信息。",
-        "Google Flow 的图片编辑页可通过右键将当前图片连同提示词保存到 GravityPort。"
-      ]
-    },
-    "en": {
-      "improved": [
-        "Narrowed the backup scope: a backup now includes only the files of assets already in the library, not uploaded files whose import has not been confirmed yet.",
-        "Sped up loading, paging and filtering galleries with stacks, and searching for short Chinese terms in large libraries.",
-        "Sped up selecting across gallery pages and checking for similar assets after import, and shortened the wait after pasting a search, confirming input-method text or clearing the search."
-      ],
-      "fixed": [
-        "Fixed assets not being found by tag after writing a note, marking as organized, or replacing the image; libraries already affected are repaired when opened.",
-        "Fixed backups that could not be verified or restored after their folder was renamed or moved to another location.",
-        "Fixed tags added by one side being overwritten by the side that saved later when the tags of the same asset are edited in two places at once.",
-        "Fixed note drafts being lost when switching assets after a failed save; a failed save can now be retried directly.",
-        "Fixed right-click menus, keyboard actions and delete confirmations acting on a different asset after the selection changed.",
-        "Fixed assets of the previous view still being operable while a group or filter switch is loading.",
-        "Fixed black flashes when moving to the previous or next picture in the viewer.",
-        "Fixed the asset being browsed moving out of view after the column count or window width changes.",
-        "Fixed returning to the top taking too long when the library holds many assets.",
-        "Fixed the picture being briefly blank when the viewer opens.",
-        "Fixed the viewer returning to the gallery instead of showing the next asset after an asset is deleted.",
-        "Fixed deleting in the viewer acting on every selected asset.",
-        "Fixed deletions made in the viewer that could not be undone.",
-        "Fixed the viewer jumping to the first asset after marking as organized or removing from a stack.",
-        "Fixed the selection no longer moving when arrow keys are pressed repeatedly in a large library.",
-        "Fixed keyboard focus not returning to the selected asset after closing the viewer, a right-click menu, or an edit.",
-        "Fixed the viewer jumping to another asset when the next page finished loading after paging past the last loaded asset.",
-        "Fixed blank areas when scrolling a large library after leaving the library and coming back.",
-        "Fixed the total at the top of the viewer counting only the assets loaded so far in a large library.",
-        "Fixed the library jumping back to the top when more assets loaded while scrolling down a large library.",
-        "Fixed assets from other sources appearing in the list after an update while viewing one source under Smart Stacks.",
-        "Fixed automatic capture of images generated on the new Google AI Studio page; long prompts are saved in full.",
-        "Fixed long Google Flow prompts not being captured, and the model, date and aspect ratio being added to the end of captured prompts.",
-        "Fixed the GravityPort item missing from the right-click menu in the Google Flow image editor; it saves the current image with its prompt."
-      ]
-    }
+    "zh": {},
+    "en": {}
   },
   "releases": [
+    {
+      "version": "0.3.20",
+      "date": "2026-12-09",
+      "zh": {
+        "improved": [
+          "加快大型素材库中堆叠图墙的加载、翻页和筛选，以及中文短词搜索。",
+          "加快跨页全选和导入后的相似素材检查，缩短粘贴搜索词、确认输入法选字和清空搜索后的等待。",
+          "调整备份范围：只包含库内已有素材的文件，不再带上尚未确认导入的上传文件。"
+        ],
+        "fixed": [
+          "写备注、标为已整理或替换图片后，素材仍可按标签搜到；已受影响的素材库在打开时自动恢复。",
+          "在两处同时编辑同一素材的标签时，双方新增的标签均会保留。",
+          "备注保存失败后切换素材，草稿保留，并可直接重试。",
+          "备份文件夹改名或移动到其他位置后，仍可正常校验和恢复。",
+          "右键菜单、键盘操作和删除确认始终作用于操作时选中的素材；切换分组或筛选的加载过程中，原视图的素材不再响应操作。",
+          "打开大图时立即显示画面，切换上一张或下一张不再出现黑屏闪烁。",
+          "查看大图时删除素材，只删除当前这张，随后继续显示下一张，并可撤销删除。",
+          "查看大图时标为已整理或移出堆叠，停留在原来的位置。",
+          "查看大图时翻到已加载的末尾，后续加载完成不再使画面跳到其他素材；顶部显示的总数计入全部素材。",
+          "调整列数或窗口宽度、向下滚动加载更多素材时，图库保持在当前浏览的位置；素材较多时可立即返回顶部。",
+          "离开图库再返回后，滚动图库不再出现空白。",
+          "素材较多时连续按方向键，选中位置持续移动；关闭大图、右键菜单或结束编辑后，键盘焦点回到所选素材。",
+          "在智能分组中查看某个来源时，内容更新后不再混入其他来源的素材。",
+          "Google AI Studio 新版页面上生成的图片可正常自动收录，长篇提示词完整保存。",
+          "Google Flow 上的长篇提示词可完整收录，提示词末尾不再混入模型、时间和画幅信息。",
+          "Google Flow 的图片编辑页可通过右键将当前图片连同提示词保存到 GravityPort。"
+        ]
+      },
+      "en": {
+        "improved": [
+          "Sped up loading, paging and filtering galleries with stacks, and searching for short Chinese terms in large libraries.",
+          "Sped up selecting across gallery pages and checking for similar assets after import, and shortened the wait after pasting a search, confirming input-method text or clearing the search.",
+          "Narrowed the backup scope: a backup now includes only the files of assets already in the library, not uploaded files whose import has not been confirmed yet."
+        ],
+        "fixed": [
+          "Fixed assets not being found by tag after writing a note, marking as organized, or replacing the image; libraries already affected are repaired when opened.",
+          "Fixed tags added in one place being lost when the same asset's tags were edited in two places at once.",
+          "Kept note drafts when switching assets after a failed save; a failed save can now be retried directly.",
+          "Fixed backups that could not be verified or restored after their folder was renamed or moved.",
+          "Made right-click menus, keyboard actions and delete confirmations always act on the asset selected when the action started, and stopped the previous view's assets from responding while a group or filter is loading.",
+          "Showed the picture immediately when opening the viewer, and removed black flashes when moving to the previous or next picture.",
+          "Made deleting in the viewer remove only the picture on screen, continue to the next picture, and offer undo.",
+          "Kept the viewer in place after marking a picture as organized or removing it from a stack.",
+          "Fixed the viewer jumping to another asset when a page finished loading past the end of the loaded pictures, and made the total at the top count every asset in the view.",
+          "Kept the gallery at the current position when changing the number of columns or the window width and when more assets load while scrolling; returning to the top is now immediate in large libraries.",
+          "Fixed blank areas when scrolling the gallery after leaving and returning to it.",
+          "Kept the selection moving when arrow keys are pressed repeatedly in large libraries, and returned keyboard focus to the selected asset after closing the viewer, a context menu or an edit.",
+          "Fixed assets from other sources appearing after an update while viewing one source under Smart Stacks.",
+          "Fixed automatic capture of images generated on the new Google AI Studio page; long prompts are saved in full.",
+          "Fixed long Google Flow prompts not being captured, and the model, date and aspect ratio being added to the end of captured prompts.",
+          "Fixed the GravityPort item missing from the right-click menu in the Google Flow image editor; it saves the current image with its prompt."
+        ]
+      }
+    },
     {
       "version": "0.3.19",
       "date": "2026-11-29",
