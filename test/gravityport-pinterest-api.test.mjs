@@ -765,6 +765,43 @@ describe("createPinterestPager — error handling", () => {
   });
 });
 
+// 2026-12-09: PinterestView memoizes the visible boards on the items array it
+// was handed. The pager appended pages into that same array, so once a real
+// request finished after the loading render the memo never saw the boards and
+// the list said there were none.
+describe("createPinterestPager — subscribers get a new array for every change", () => {
+  it("never changes an items array it has already handed out", async () => {
+    const pages = { "": { items: [{ id: "b1" }], bookmark: "next" }, next: { items: [{ id: "b2" }], bookmark: "" } };
+    const pager = pinterestApi.createPinterestPager(async (bookmark) => pages[bookmark]);
+    const handed = [];
+    pager.subscribe((state) => handed.push({ items: state.items, ids: state.items.map((item) => item.id).join(",") }));
+    await pager.loadFirst();
+    await pager.loadMore();
+    for (const { items, ids } of handed) {
+      assert.equal(items.map((item) => item.id).join(","), ids, "an array handed to a subscriber changed afterwards");
+    }
+    const loadedFirst = handed.find(({ ids }) => ids === "b1");
+    const loadedBoth = handed.find(({ ids }) => ids === "b1,b2");
+    assert.ok(loadedFirst && loadedBoth);
+    assert.notEqual(loadedFirst.items, loadedBoth.items);
+  });
+
+  it("retry() after a refused first page hands out the loaded items in a new array", async () => {
+    let refuse = true;
+    const pager = pinterestApi.createPinterestPager(async () => {
+      if (refuse) throw new Error("Pinterest access denied");
+      return { items: [{ id: "b1" }], bookmark: "" };
+    });
+    await pager.loadFirst();
+    const refusedItems = pager.state().items;
+    refuse = false;
+    await pager.retry();
+    assert.equal(refusedItems.length, 0);
+    assert.notEqual(pager.state().items, refusedItems);
+    assert.deepEqual(pager.state().items.map((item) => item.id), ["b1"]);
+  });
+});
+
 describe("createPinterestPager — loadFirst fetches page one", () => {
   it("loadFirst() loads the first page from an empty bookmark", async () => {
     const bookmarks = [];

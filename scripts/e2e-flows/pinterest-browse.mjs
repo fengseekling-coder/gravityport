@@ -81,6 +81,11 @@ function pinterestBrowseSource() {
       pinterestCalls.push(path);
       const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
       if (path === '/api/pinterest/status') return json({ connected: true, username: 'tester' });
+      // Board pages answer after a short delay, as Pinterest does: the list
+      // renders its loading state first and must still show the boards that
+      // arrive after it (2026-12-09: an instant fake hid a list that stayed
+      // empty on a real network).
+      if (path === '/api/pinterest/boards') await sleep(150);
       if (path === '/api/pinterest/boards' && refuseBoards) return json({ code: 'PINTEREST_ACCESS_DENIED', pinterestCode: 29 }, 403);
       if (path === '/api/pinterest/boards') return json({ items: boards, bookmark: '' });
       if (/^\\/api\\/pinterest\\/boards\\/1001\\/pins$/.test(path)) return json({ items: pins, bookmark: '' });

@@ -303,14 +303,21 @@ export function createPinterestPager<T extends { id: string }>(
         const page = await fetchPage(lastBookmark, controller.signal);
         if (gen !== generation) return; // Response from old generation
 
+        // A new array every time: subscribers keep the one they were handed
+        // (PinterestView memoizes the visible boards on it), so appending to
+        // it in place would leave them showing the list as it was before this
+        // page arrived (2026-12-09: "no boards" once a real request finished
+        // after the loading render).
         const newItems = Array.isArray(page?.items) ? page.items : [];
-        const seenIds = new Set<string>(items.map((item) => item.id));
+        const merged = items.slice();
+        const seenIds = new Set<string>(merged.map((item) => item.id));
         for (const item of newItems) {
           if (!seenIds.has(item.id)) {
-            items.push(item);
+            merged.push(item);
             seenIds.add(item.id);
           }
         }
+        items = merged;
 
         lastBookmark = typeof page?.bookmark === "string" ? page.bookmark : "";
         done = !lastBookmark;
