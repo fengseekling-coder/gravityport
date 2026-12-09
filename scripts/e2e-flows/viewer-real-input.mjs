@@ -630,6 +630,7 @@ async function drive({ cdp, origin }, assets, ctx, extras) {
       if (state.thumbDelay > 0 && waitThumbs) await cdp.send("Network.clearBrowserCache");
       await cdp.evaluate(RECORDER);
       await cdp.evaluate(LAYER_RECORDER);
+      await cdp.evaluate(VIEWER_WATCH);
       return cdp.evaluate(`Array.from(document.querySelectorAll('.asset-card:not(.asset-card-virtual-placeholder)')).map((el) => el.getAttribute('data-asset-id'))`);
     };
     const keyOfId = (id) => extras.find((extra) => extra.id === id)?.key || null;
@@ -671,7 +672,21 @@ async function drive({ cdp, origin }, assets, ctx, extras) {
       sampler.phase = "open";
       await lxOn(true);
       await openViewer(alphaId, label);
-      await wait(settledExpr(order.indexOf(alphaId) + 1), `${label}: picture settled`, 60000);
+      try {
+        await wait(settledExpr(order.indexOf(alphaId) + 1), `${label}: picture settled`, 60000);
+      } catch (error) {
+        await sampler.stop().catch(() => []);
+        const facts = await cdp.evaluate(`({
+          watch: window.__viewerWatch?.events || null,
+          cards: Array.from(document.querySelectorAll('.asset-card[data-asset-id]')).map((el) => el.getAttribute('data-asset-id')),
+          sync: window.__mosaLibrarySync?.stats?.() || null,
+        })`).catch((readError) => ({ readError: String(readError?.message || readError) }));
+        if (Array.isArray(facts?.cards)) {
+          facts.missing = order.filter((id) => !facts.cards.includes(id)).map((id) => keyOfId(id) || id);
+          facts.cards = facts.cards.map((id) => keyOfId(id) || id);
+        }
+        throw new Error(`${error.message}; viewer facts ${JSON.stringify(facts)}`, { cause: error });
+      }
       sampler.phase = "settled";
       await sleep(300); /* e2e-sleep: lets the sampler see the settled colour after the last late layer */
       const settledColour = await centrePixel(await capture(clip));
@@ -1117,6 +1132,26 @@ const RECORDER = `(() => {
 // asset's own layers (copied card picture, plain block, thumbnail, picture) are
 // visible, and what the held layer holds (an <img> or a canvas, with the
 // canvas's own centre colour and box).
+// Diagnostics for a viewer that closes before its picture settles: every
+// open/close of the viewer with the card count and focus at that moment, and
+// the trusted and untrusted pointer and key events that reached the window.
+const VIEWER_WATCH = `(() => {
+  const ids = () => Array.from(document.querySelectorAll('.asset-card[data-asset-id]')).map((el) => el.getAttribute('data-asset-id'));
+  const w = { events: [], open: Boolean(document.querySelector('.image-viewer')) };
+  const push = (entry) => { if (w.events.length < 300) w.events.push({ t: Math.round(performance.now()), ...entry }); };
+  new MutationObserver(() => {
+    const open = Boolean(document.querySelector('.image-viewer'));
+    if (open === w.open) return;
+    w.open = open;
+    push({ viewer: open ? 'open' : 'closed', title: document.querySelector('.viewer-title span')?.textContent || null, cards: ids().length, active: String(document.activeElement?.className || document.activeElement?.tagName || '').slice(0, 40) });
+  }).observe(document.body, { childList: true, subtree: true });
+  for (const type of ['keydown', 'mousedown', 'mouseup', 'click', 'dblclick', 'popstate']) {
+    window.addEventListener(type, (event) => push({ type, key: event.key, button: event.button, trusted: event.isTrusted, target: String(event.target?.className || event.target?.tagName || '').slice(0, 40) }), true);
+  }
+  window.__viewerWatch = w;
+  return true;
+})()`;
+
 const LAYER_RECORDER = `(() => {
   if (window.__lx) return "already installed";
   const lx = window.__lx = { on: false, samples: 0, overlap: [], overlapCount: 0, held: {}, heldCanvas: [] };
