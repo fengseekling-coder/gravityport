@@ -294,7 +294,7 @@ export async function run(ctx) {
       await dispatchMouse(cdp, { type: "mouseMoved", x: other.x, y: other.y, buttons: 0, pointerType: "mouse" }, { reason });
       const dragging = await cdp.evaluate(`document.body.classList.contains("gp-card-dragging")`);
       await dispatchMouse(cdp, { type: "mouseReleased", x: pressed.x, y: pressed.y, button: "left", buttons: 0, clickCount: 1, pointerType: "mouse" }, { reason });
-      await sleep(600);
+      await sleep(600); /* e2e-sleep: a stack the release would create lands through an async request; give it time before reading the server */
       const stackedAfter = await stackedCount();
       if (dragging) throw new Error("the card drag followed a move that reported the button up");
       if (stackedAfter !== stackedBefore) throw new Error(`a stack appeared: ${stackedBefore} -> ${stackedAfter} stacked assets`);
