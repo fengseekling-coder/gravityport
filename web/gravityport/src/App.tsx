@@ -45,7 +45,7 @@ import {
 } from "./gallery-window"
 import { readStoredColumns, resolveInitialColumns, writeStoredColumns } from "./gallery-columns"
 import {
-  buildScrollRecord, GalleryScrollMemory, listChangedInPlace, pickLayoutAnchor, resolveLayoutAnchorScrollTop,
+  buildScrollRecord, GalleryScrollMemory, listAppended, listChangedInPlace, pickLayoutAnchor, resolveLayoutAnchorScrollTop,
   resolveRestoredScrollTop, revealCardScrollTop, shouldSmoothScrollToTop,
   type GalleryScrollRecord, type LayoutAnchor,
 } from "./gallery-scroll-memory"
@@ -2044,7 +2044,17 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     // top there is nothing to hold.
     const hold = viewKey && previous.viewKey === viewKey && listChangedInPlace(previous.ids, ids)
       && !owed?.reveal && before > 0
-    if (hold) {
+    // A page appended at the end leaves every earlier card where it was, so
+    // the reader's place is the same scrollTop. On the macOS runners the
+    // browser was still seen to move it 8px up within the commit that lands
+    // the page (reader at the bottom, no script write, scroll anchoring off),
+    // so the place is held through this commit and the masonry window commit
+    // that follows it, both before paint. Not into the next frame: pages land
+    // while the reader is scrolling on, and a write then would pull them back.
+    // A restore owed to the view decides the place itself.
+    const holdAppend = !hold && viewKey && previous.viewKey === viewKey && listAppended(previous.ids, ids)
+      && !owed && before > 0
+    if (hold || holdAppend) {
       // A plain restore still owed to this view is stale: the user has
       // scrolled here since, and it would land on an anchor the change moved.
       if (owed?.viewKey === viewKey) pendingScrollRestoreRef.current = null
@@ -2060,6 +2070,15 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         applyGalleryHold()
         pendingHoldRef.current = null
         updateGalleryWindow()
+      })
+    } else if (holdAppend) {
+      applyGalleryHold()
+      const held = pendingHoldRef.current
+      // The masonry window queued above commits synchronously at the end of
+      // this commit and re-applies the hold in its layout pass; a microtask
+      // runs after that and before the next frame.
+      queueMicrotask(() => {
+        if (pendingHoldRef.current === held) pendingHoldRef.current = null
       })
     }
     // preview toggles remount the grid, so the window must be re-derived for

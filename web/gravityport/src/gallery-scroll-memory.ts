@@ -142,6 +142,13 @@ export function listChangedInPlace(previousIds: readonly string[], ids: readonly
   return false
 }
 
+/** True when the same view's list grew by a page appended at the end and
+ * nothing before it changed. Earlier cards keep their placement, so the
+ * reader's scrollTop is still the same view. */
+export function listAppended(previousIds: readonly string[], ids: readonly string[]): boolean {
+  return ids.length > previousIds.length && !listChangedInPlace(previousIds, ids)
+}
+
 /** How much of a card must be in the viewport before it can decide where a
  * layout change lands: `minVisible` px of it, or all of a card shorter than
  * that. Selected and unselected cards share this one rule, so a card showing
