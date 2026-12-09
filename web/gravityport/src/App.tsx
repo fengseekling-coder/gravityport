@@ -1777,9 +1777,9 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     loadingMoreRef.current = true
     setLoadingMore(true)
     try {
-      const page = await fetchAssetPage(buildQuery(requestCursor), {
-        cursor: requestCursor, includeTotal: false, signal: controller.signal,
-      })
+      // Every page asks for the view's count: the check below takes it when it
+      // is current, so the count does not wait for the live sync.
+      const page = await fetchAssetPage(buildQuery(requestCursor), { cursor: requestCursor, signal: controller.signal })
       if (controller.signal.aborted || viewKeyRef.current !== requestViewKey
         || loadGenerationRef.current !== requestGeneration) return { status: "stale" }
       // Compute outside setState: the updater runs at render time, long after
