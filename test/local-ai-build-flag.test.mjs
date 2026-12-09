@@ -31,3 +31,16 @@ test("both AI entry points honour the local AI build", async () => {
   const config = await readFile(new URL("../web/gravityport/vite.config.ts", import.meta.url), "utf8");
   assert.match(config, /__GRAVITYPORT_LOCAL_AI_BUILD__: JSON\.stringify\(localAiBuildFromEnv\(env\)\)/);
 });
+
+// The development channel also keeps Pinterest first connections open: the
+// maintainer can connect again after disconnecting while they are closed for
+// everyone else. dev-channel/publish.mjs refuses a package that still carries
+// either localStorage switch.
+test("Pinterest first connections honour the local build", async () => {
+  const text = await readFile(new URL("../web/gravityport/src/use-pinterest-connection.ts", import.meta.url), "utf8");
+  assert.match(text, /if \(typeof __GRAVITYPORT_LOCAL_AI_BUILD__ === "boolean" && __GRAVITYPORT_LOCAL_AI_BUILD__\) return true;/);
+  const publish = await readFile(new URL("../scripts/dev-channel/publish.mjs", import.meta.url), "utf8");
+  assert.match(publish, /const PINTEREST_CONNECT_SWITCH_KEY = "gravityport\.dev\.pinterest-connect";/);
+  assert.match(publish, /packagedAsar\.includes\(PINTEREST_CONNECT_SWITCH_KEY\)\) die\(/);
+  assert.match(text, /localStorage\.getItem\("gravityport\.dev\.pinterest-connect"\)/);
+});

@@ -355,6 +355,21 @@ describe("pinterestConnectAvailable", () => {
     assert.equal(connection.pinterestConnectAvailable({ connected: false }), false);
     assert.equal(connection.pinterestConnectAvailable({ connected: false, needsReconnect: true }), true);
   });
+
+  // 2026-12-09: on the development channel the maintainer disconnected an
+  // account and, with only a reconnect after lost authorization allowed, had
+  // no connect button left. Preview packages keep first connections open.
+  it("is open in the maintainer's preview packages", async () => {
+    globalThis.__GRAVITYPORT_LOCAL_AI_BUILD__ = true;
+    try {
+      const preview = await import(`${pathToFileURL(join(compileRoot, "use-pinterest-connection.js")).href}?preview-package`);
+      assert.equal(preview.PINTEREST_CONNECT_OPEN, true);
+      assert.equal(preview.pinterestConnectAvailable({ connected: false }), true);
+      assert.equal(preview.pinterestConnectAvailable(null), true);
+    } finally {
+      delete globalThis.__GRAVITYPORT_LOCAL_AI_BUILD__;
+    }
+  });
 });
 
 describe("visiblePinterestBoards", () => {
