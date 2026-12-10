@@ -10,6 +10,7 @@
 // CDP input bypasses that layer, so the guard for it lives in
 // test/desktop-shell-contract.test.mjs plus the OS-level
 // scripts/packaged-input-smoke.mjs check.
+import { DISABLEABLE_BRIDGES } from "../../lib/runtime-bridges.mjs";
 import { execFileSync } from "node:child_process";
 import { createServer } from "node:http";
 import { realpathSync } from "node:fs";
@@ -55,7 +56,7 @@ export async function run(ctx) {
       MOSA_CLIENT_TOKEN: ctx.token,
       MOSA_LIBRARY_DIR: ctx.libraryDir,
       MOSA_USER_DATA: ctx.userDataDir,
-      MOSA_DISABLE_BRIDGES: "cowart,cowartDiscovery,codex,grok",
+      MOSA_DISABLE_BRIDGES: DISABLEABLE_BRIDGES.join(","),
       MOSA_PROJECT_DIR: ctx.rootDir,
       MOSA_DESKTOP_PORT: String(port),
       CODEX_GENERATED_IMAGES_DIR: join(guiRoot, "generated-images"),

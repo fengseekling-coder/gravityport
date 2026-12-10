@@ -308,7 +308,7 @@ export function InspectorDetails(props: InspectorDetailsProps) {
               <>
                 <ReadingText
                   id="asset-prompt"
-                  text={shownPrompt || tr(promptNoticeInfo?.key === "webPromptUnavailable" ? "该网页未提供原始提示词" : "无提示词记录")}
+                  text={shownPrompt || tr(promptNoticeInfo?.key === "webPromptUnavailable" ? promptNoticeInfo.text : "无提示词记录")}
                   placeholder={!shownPrompt}
                   expanded={expandedPrompt}
                   onToggle={() => setExpandedPrompt(!expandedPrompt)}

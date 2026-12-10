@@ -1,7 +1,7 @@
 /**
  * Settings → 连接: 本机 AI 工具 card (task 452).
  *
- * One row per local capture source (Codex, Grok, Cowart 画布) showing whether
+ * One row per local capture source (Codex, Grok, 即梦桌面版, Cowart 画布) showing whether
  * GravityPort is picking their images up, and — when a row fails — a reason,
  * a fix, and a 复制详细信息 button whose payload goes into 反馈. The row
  * ladders and wording live in bridge-status-text.ts so they stay testable;
@@ -62,7 +62,7 @@ export function BridgeStatusCardView({ language, status, nowMs }: BridgeStatusCa
                   {fill(t(row.badgeKey), row.badgeParams)}
                 </span>
               </div>
-              {row.lines.length > 0 && row.detailText ? (
+              {row.lines.length > 0 ? (
                 <div className="bridge-status-detail">
                   {row.lines.map((line, index) => (
                     <div className="bridge-status-line-group" key={index}>
@@ -70,12 +70,14 @@ export function BridgeStatusCardView({ language, status, nowMs }: BridgeStatusCa
                       <p className="bridge-status-note">{fill(t(line.noteKey), line.noteParams)}</p>
                     </div>
                   ))}
-                  <div className="bridge-status-actions">
-                    <button type="button" className="settings-action-btn bridge-status-copy-btn" onClick={() => copyDetail(row.key, row.detailText)}>
-                      <Icon name="copy" size={16} />
-                      {copiedKey === row.key ? t("已复制") : t("复制详细信息")}
-                    </button>
-                  </div>
+                  {row.detailText ? (
+                    <div className="bridge-status-actions">
+                      <button type="button" className="settings-action-btn bridge-status-copy-btn" onClick={() => copyDetail(row.key, row.detailText)}>
+                        <Icon name="copy" size={16} />
+                        {copiedKey === row.key ? t("已复制") : t("复制详细信息")}
+                      </button>
+                    </div>
+                  ) : null}
                 </div>
               ) : null}
             </div>

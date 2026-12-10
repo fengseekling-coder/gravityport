@@ -12,6 +12,7 @@
 // queue (storageBytes ≥ 90%, evicted > 0, urlOnly > 0) and the card must show
 // the three storage hint lines; after a clean report none of them may remain.
 // A CDP screenshot of the hinted card is kept as the flow artifact 310-card.png.
+import { DISABLEABLE_BRIDGES } from "../../lib/runtime-bridges.mjs";
 import { createServer } from "node:http";
 import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -132,7 +133,7 @@ async function runDesktopHintRound(ctx) {
     MOSA_CLIENT_TOKEN: ctx.token,
     MOSA_LIBRARY_DIR: libraryDir,
     MOSA_USER_DATA: userDataDir,
-    MOSA_DISABLE_BRIDGES: "cowart,cowartDiscovery,codex,grok",
+    MOSA_DISABLE_BRIDGES: DISABLEABLE_BRIDGES.join(","),
     MOSA_PROJECT_DIR: runDir,
     CODEX_GENERATED_IMAGES_DIR: codexDir,
     MOSA_FEEDBACK_URL: "http://127.0.0.1:9",

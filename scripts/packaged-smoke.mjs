@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { DISABLEABLE_BRIDGES } from "../lib/runtime-bridges.mjs";
 import "../lib/apply-env-aliases.mjs";
 
 import { existsSync } from "node:fs";
@@ -182,7 +183,7 @@ async function launchPackaged({ libraryDir: isolatedLibraryDir, userData: isolat
       MOSA_DESKTOP_PORT: String(port),
       MOSA_USER_DATA: isolatedUserData,
       MOSA_QA_RUN: "1",
-      MOSA_DISABLE_BRIDGES: "cowart,cowartDiscovery,codex,grok",
+      MOSA_DISABLE_BRIDGES: DISABLEABLE_BRIDGES.join(","),
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -250,7 +251,7 @@ async function verifyQuietGateRejections({ watchdog, quietToken }) {
         MOSA_DESKTOP_PORT: String(port),
         MOSA_USER_DATA: reverseUserData,
         MOSA_QA_RUN: "1",
-        MOSA_DISABLE_BRIDGES: "cowart,cowartDiscovery,codex,grok",
+        MOSA_DISABLE_BRIDGES: DISABLEABLE_BRIDGES.join(","),
       },
       stdio: ["ignore", "pipe", "pipe"],
     });

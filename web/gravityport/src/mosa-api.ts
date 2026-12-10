@@ -625,7 +625,7 @@ export async function requestWebCaptureRetry(): Promise<number> {
 // lib/cowart-bridge-manager.ts. Every field is normalized here so a missing
 // or malformed field degrades to a default instead of crashing the card.
 
-/** Codex / Grok share one status shape (Grok leaves imagesDir empty). */
+/** Codex / Grok / Jimeng desktop share one status shape (Grok leaves imagesDir empty). */
 export type MosaBridgeToolStatus = {
   enabled: boolean
   lastScanAt: string | null
@@ -638,6 +638,12 @@ export type MosaBridgeToolStatus = {
   sourceFound: boolean | null
   imagesDir: string
   sessionsDir: string
+  /** Jimeng desktop only: the app's save-record folder. */
+  registryDir: string
+  /** Jimeng desktop only: the folder a permission error came from. */
+  lastErrorDir: string
+  /** Jimeng desktop only: the save records use a version GravityPort does not know. */
+  unsupportedVersion: boolean
 }
 
 export type MosaBridgeCowartSource = {
@@ -667,6 +673,7 @@ export type MosaBridgesStatus = {
   homeDir: string
   codex: MosaBridgeToolStatus
   grok: MosaBridgeToolStatus
+  jimengDesktop: MosaBridgeToolStatus
   cowart: MosaBridgeCowartStatus
   cowartDiscovery: MosaBridgeDiscoveryStatus
 }
@@ -692,6 +699,9 @@ function normalizeBridgeToolStatus(input: JsonValue): MosaBridgeToolStatus {
     sourceFound: row.sourceFound === true ? true : row.sourceFound === false ? false : null,
     imagesDir: String(row.imagesDir || ""),
     sessionsDir: String(row.sessionsDir || ""),
+    registryDir: String(row.registryDir || ""),
+    lastErrorDir: String(row.lastErrorDir || ""),
+    unsupportedVersion: row.unsupportedVersion === true,
   }
 }
 
@@ -724,6 +734,7 @@ export async function fetchBridgeStatus(signal?: AbortSignal): Promise<MosaBridg
     homeDir: typeof data?.homeDir === "string" ? data.homeDir : "",
     codex: normalizeBridgeToolStatus(data?.codex || {}),
     grok: normalizeBridgeToolStatus(data?.grok || {}),
+    jimengDesktop: normalizeBridgeToolStatus(data?.jimengDesktop || {}),
     cowart: normalizeBridgeCowartStatus(data?.cowart || {}),
     cowartDiscovery: {
       lastError: nullableString(discovery.lastError),

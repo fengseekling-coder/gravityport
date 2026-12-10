@@ -29,6 +29,7 @@
 //    reasoning_effort, Bearer <its key>, >=1 summary request.
 // 8. Raw-byte scan of every file in libraryDir and userDataDir (except
 //    ai-credentials.json): neither fake key may appear anywhere.
+import { DISABLEABLE_BRIDGES } from "../../lib/runtime-bridges.mjs";
 import { createServer } from "node:http";
 import { mkdir, readdir, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
@@ -75,7 +76,7 @@ export async function run(ctx) {
       MOSA_CLIENT_TOKEN: ctx.token,
       MOSA_LIBRARY_DIR: ctx.libraryDir,
       MOSA_USER_DATA: ctx.userDataDir,
-      MOSA_DISABLE_BRIDGES: "cowart,cowartDiscovery,codex,grok",
+      MOSA_DISABLE_BRIDGES: DISABLEABLE_BRIDGES.join(","),
       MOSA_PROJECT_DIR: ctx.rootDir,
       MOSA_DESKTOP_PORT: String(port),
       CODEX_GENERATED_IMAGES_DIR: join(guiRoot, "generated-images"),

@@ -3,6 +3,7 @@ import { spawn } from "node:child_process";
 import assert from "node:assert/strict";
 import { mkdtemp, writeFile, mkdir, readFile, readdir } from "node:fs/promises";
 import { once } from "node:events";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, it } from "node:test";
@@ -97,6 +98,71 @@ async function stopServer(child) {
   child.kill("SIGTERM");
   await exited;
 }
+
+describe("the Jimeng desktop bridge never reaches the real app-data folder in a QA or test run", () => {
+  async function freePort() {
+    const server = createServer();
+    const port = await new Promise((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", () => resolve(server.address().port));
+    });
+    await new Promise((resolve) => server.close(resolve));
+    return port;
+  }
+  async function bridgesOf(t, { env, extra = {}, port = 0 }) {
+    const root = await mkdtemp(join(tmpdir(), "mosa-jimeng-isolation-"));
+    deferTestPathRemoval(root, { recursive: true, force: true });
+    const runtime = await startMosaRuntime({
+      ...runtimeOptions(root),
+      port,
+      libraryDir: join(root, "library"),
+      // Only the Jimeng bridge stays on: it is the one under test.
+      disabledBridges: DISABLEABLE_BRIDGES.filter((name) => name !== "jimengDesktop"),
+      env,
+      ...extra,
+    });
+    t.after(() => runtime.stop());
+    const response = await fetch(`${runtime.url}/api/bridges`, { headers: { "x-mosa-client-token": runtime.clientToken } });
+    assert.equal(response.status, 200);
+    return { status: (await response.json()).jimengDesktop, root };
+  }
+  const realFolder = /dreamina-desktop/i;
+
+  it("a runtime started under the test suite resolves an inert folder, not the real one", async (t) => {
+    const { status } = await bridgesOf(t, { env: process.env });
+    assert.doesNotMatch(status.registryDir, realFolder);
+  });
+
+  it("a QA run (MOSA_QA_RUN=1) without a named folder resolves an inert folder, not the real one", async (t) => {
+    const userData = await mkdtemp(join(tmpdir(), "mosa-jimeng-qa-userdata-"));
+    deferTestPathRemoval(userData, { recursive: true, force: true });
+    const env = { ...process.env, MOSA_QA_RUN: "1", MOSA_USER_DATA: userData };
+    delete env.TEST_GRAVITYPORT_HOST_SOURCE_ROOTS;
+    delete env.MOSA_JIMENG_DESKTOP_DIR;
+    const { status } = await bridgesOf(t, { env, port: await freePort(), extra: { actualUserData: userData } });
+    assert.doesNotMatch(status.registryDir, realFolder);
+  });
+
+  it("an explicitly named folder is honored", async (t) => {
+    const root = await mkdtemp(join(tmpdir(), "mosa-jimeng-named-"));
+    deferTestPathRemoval(root, { recursive: true, force: true });
+    const { status } = await bridgesOf(t, { env: process.env, extra: { jimengDesktopDir: join(root, "receipts") } });
+    assert.equal(status.registryDir, join(root, "receipts"));
+  });
+
+  it("the real app-data folder is rejected by the test-suite guard when named explicitly", async () => {
+    const root = await mkdtemp(join(tmpdir(), "mosa-jimeng-guard-"));
+    deferTestPathRemoval(root, { recursive: true, force: true });
+    const home = process.env.HOME || process.env.USERPROFILE || "";
+    const real = process.platform === "darwin"
+      ? join(home, "Library", "Application Support", "dreamina-desktop", "local-outputs")
+      : join(process.env.APPDATA || join(home, ".config"), "dreamina-desktop", "local-outputs");
+    await assert.rejects(
+      startMosaRuntime({ ...runtimeOptions(root), port: 0, libraryDir: join(root, "library"), disabledBridges: [...DISABLEABLE_BRIDGES], jimengDesktopDir: real }),
+      { code: "ERR_TEST_HOST_SOURCE" },
+    );
+  });
+});
 
 describe("runtime isolation with all bridges disabled", () => {
   it("library contains only manually created fixtures", async (t) => {

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { DISABLEABLE_BRIDGES } from "../lib/runtime-bridges.mjs";
 import "../lib/apply-env-aliases.mjs";
 
 import { createServer } from "node:http";
@@ -20,7 +21,7 @@ import { libraryDigest, readLibraryId } from "../lib/library-identity.mjs";
 const rootDir = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const electronBinary = ensureElectronExecutablePath({ rootDir });
 const webDriver = join(rootDir, "scripts", "e2e-web-driver.mjs");
-const DISABLED_BRIDGES = "cowart,cowartDiscovery,codex,grok";
+const DISABLED_BRIDGES = DISABLEABLE_BRIDGES.join(",");
 const flowsDir = join(rootDir, "scripts", "e2e-flows");
 // MOSA_E2E_ONLY=groups,trash runs only the named flows (built-in names: web,
 // electron, stack, trash; plugin flows use their exported name). Development

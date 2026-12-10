@@ -93,14 +93,21 @@ function toolStatus(overrides = {}) {
     sourceFound: true,
     imagesDir: "/Users/alice/.codex/generated_images",
     sessionsDir: "/Users/alice/.codex/sessions",
+    registryDir: "",
+    lastErrorDir: "",
+    unsupportedVersion: false,
     ...overrides,
   };
 }
+
+const JIMENG_RECEIPT_DIR = "/Users/alice/Library/Application Support/dreamina-desktop/local-outputs";
+const jimengStatus = (overrides = {}) => toolStatus({ imagesDir: "", sessionsDir: "", registryDir: JIMENG_RECEIPT_DIR, ...overrides });
 
 function bridgesStatus(overrides = {}) {
   return {
     codex: overrides.codex || toolStatus(),
     grok: overrides.grok || toolStatus({ imagesDir: "" }),
+    jimengDesktop: overrides.jimengDesktop || jimengStatus(),
     cowart: {
       enabled: true,
       lastScanAt: "2026-11-20T06:02:00.000Z",
@@ -471,4 +478,58 @@ test("view renders English wording from the i18n table", () => {
   assert.match(html, /Not capturing/);
   assert.match(html, /permission denied/);
   assert.match(html, /Copy details/);
+});
+
+test("jimeng desktop row: a missing save record reads 没找到即梦记录 with the way to switch auto-save on", () => {
+  const rows = rowByKey(bridgesStatus({ jimengDesktop: jimengStatus({ sourceFound: false }) }));
+  assert.equal(rows.jimeng.nameKey, "即梦桌面版");
+  assert.equal(rows.jimeng.badgeKey, "没找到即梦记录");
+  assert.equal(rows.jimeng.tone, "muted");
+  assert.equal(rows.jimeng.lines.length, 1);
+  assert.equal(rows.jimeng.lines[0].dangerKey, null);
+  assert.equal(rows.jimeng.lines[0].noteKey, "在即梦桌面版的设置里开启「自动保存到本地」，新作品会自动收录。");
+  assert.equal(rows.jimeng.detailText, "", "nothing is broken, so there is nothing to copy");
+  const html = renderCard({ status: bridgesStatus({ jimengDesktop: jimengStatus({ sourceFound: false }) }) });
+  assert.match(html, /没找到即梦记录/);
+  assert.match(html, /自动保存到本地/);
+  assert.doesNotMatch(html, /复制详细信息/);
+  const english = renderCard({ language: "en", status: bridgesStatus({ jimengDesktop: jimengStatus({ sourceFound: false }) }) });
+  assert.match(english, /No Jimeng records found/);
+  assert.match(english, /Auto-save to local/);
+  assert.match(english, /Jimeng desktop/);
+});
+
+test("jimeng desktop row: an unknown record version reads 即梦版本暂不支持", () => {
+  const rows = rowByKey(bridgesStatus({ jimengDesktop: jimengStatus({ unsupportedVersion: true, sourceFound: false }) }));
+  assert.equal(rows.jimeng.badgeKey, "即梦版本暂不支持");
+  assert.equal(rows.jimeng.tone, "warn");
+  assert.match(rows.jimeng.detailText, /unsupportedVersion: true/);
+  assert.match(rows.jimeng.detailText, /registryDir: \/Users\/alice\/Library/);
+});
+
+test("jimeng desktop row: capturing, warnings, disabled and errors follow the shared ladder", () => {
+  assert.equal(rowByKey(bridgesStatus({ jimengDesktop: jimengStatus({ enabled: false }) })).jimeng.badgeKey, "已停用");
+  const capturing = rowByKey(bridgesStatus({ jimengDesktop: jimengStatus({ lastImportedAt: TODAY_STAMP }) })).jimeng;
+  assert.equal(capturing.badgeKey, "正在收录 · 最近收到 {time}");
+  assert.equal(capturing.tone, "ok");
+  const warned = rowByKey(bridgesStatus({ jimengDesktop: jimengStatus({ lastWarning: "ab12cd34: receipt is not readable JSON" }) })).jimeng;
+  assert.equal(warned.badgeKey, "正在收录 · 部分记录未读到");
+  assert.equal(warned.lines[0].noteKey, "即梦的部分保存记录暂时无法读取，其余作品照常收录。");
+  assert.match(warned.detailText, /lastWarning: ab12cd34/);
+});
+
+test("jimeng desktop row: a permission error names the user's save folder, not the receipt folder", () => {
+  const status = bridgesStatus({ jimengDesktop: jimengStatus({ lastError: "EPERM: operation not permitted, lstat", lastErrorCode: "EPERM", lastErrorDir: "/Users/alice/Downloads/即梦/创作/会话" }) });
+  const row = rowByKey(status).jimeng;
+  assert.equal(row.badgeKey, "无法收录");
+  assert.equal(row.lines[0].dangerKey, "无法读取 {tool} 的文件夹（没有权限）");
+  assert.equal(row.lines[0].dangerParams.tool, "即梦桌面版");
+  assert.equal(row.lines[0].noteKey, "打开「系统设置 → 隐私与安全性 → 完全磁盘访问权限」，允许 GravityPort，问题解决后会自动恢复收录。");
+  assert.match(row.detailText, /lastErrorDir: \/Users\/alice\/Downloads/);
+  const macFolder = rowByKey({ ...bridgesStatus({ jimengDesktop: jimengStatus({ lastError: "EACCES", lastErrorCode: "EACCES", lastErrorDir: "/Users/alice/Downloads/即梦" }) }), homeDir: "/Users/alice" }).jimeng;
+  assert.equal(macFolder.lines[0].noteParams.dir, "~/Downloads/即梦");
+  const english = rowByKey(bridgesStatus({ jimengDesktop: jimengStatus({ lastError: "EACCES", lastErrorCode: "EACCES", lastErrorDir: "/x" }) }));
+  assert.ok(english.jimeng.lines.length > 0);
+  const html = renderCard({ language: "en", status });
+  assert.match(html, /Can’t read the Jimeng desktop folder \(permission denied\)/);
 });

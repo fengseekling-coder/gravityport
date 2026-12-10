@@ -1,4 +1,5 @@
 // 任务 476：学习两步推理强度（目录、设置、Claude 调用、报价、学习流程、IPC、界面纯函数）。
+import { DISABLEABLE_BRIDGES } from "../lib/runtime-bridges.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import http from "node:http";
@@ -575,7 +576,7 @@ test("5. 学习：存 analysis=high / summary=low → 报价带档位、途中�
     grokSessionsDir: join(root, "grok-sessions"),
     cowartCanvasDir: join(root, "cowart-canvas"),
     cowartRegistryPath: join(root, "state", "cowart-projects.json"),
-    disabledBridges: ["cowart", "cowartDiscovery", "codex", "grok"],
+    disabledBridges: [...DISABLEABLE_BRIDGES],
     maintenanceStartDelayMs: 10 * 60 * 1000,
     clientToken: CLIENT_TOKEN,
     webCaptureToken: "ai-effort-capture-token-0123456789abcd",

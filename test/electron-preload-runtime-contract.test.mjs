@@ -1,3 +1,4 @@
+import { DISABLEABLE_BRIDGES } from "../lib/runtime-bridges.mjs";
 import assert from "node:assert/strict";
 import { readFileSync as readFileSyncForMainSources, readdirSync as readdirSyncForMainSources } from "node:fs";
 import { createHash } from "node:crypto";
@@ -345,7 +346,7 @@ test("real Electron preload smoke (opt-in)", { skip: process.env.MOSA_ELECTRON_P
       MOSA_RUNTIME_MODE: "qa",
       MOSA_QA_RUN: "1",
       MOSA_DESKTOP_PORT: String(desktopPort),
-      MOSA_DISABLE_BRIDGES: "cowart,cowartDiscovery,codex,grok",
+      MOSA_DISABLE_BRIDGES: DISABLEABLE_BRIDGES.join(","),
       ...isolatedSourceEnv(userDataDir),
       ELECTRON_ENABLE_LOGGING: "1",
     },

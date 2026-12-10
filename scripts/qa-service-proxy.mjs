@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Verification script for service outbound requests through Chromium network stack (task 324).
 // Exercises Electron with real Chromium network stack across 8 scenarios (A to H).
+import { DISABLEABLE_BRIDGES } from "../lib/runtime-bridges.mjs";
 import "../lib/apply-env-aliases.mjs";
 
 import assert from "node:assert/strict";
@@ -32,7 +33,7 @@ const REPO_ROOT = resolve(__dirname, "..");
 // default, or the path named by --results <path> when the run should be kept.
 const LOG_JSON_PATH = resultsPathFromArgs(process.argv.slice(2)) || join(tmpdir(), `mosa-service-proxy-qa-${Date.now()}-${process.pid}.json`);
 const QA_CLIENT_TOKEN = randomBytes(32).toString("base64url");
-const DISABLED_BRIDGES = "cowart,cowartDiscovery,codex,grok";
+const DISABLED_BRIDGES = DISABLEABLE_BRIDGES.join(",");
 const electronBinary = ensureElectronExecutablePath({ rootDir: REPO_ROOT });
 
 function resultsPathFromArgs(argv) {

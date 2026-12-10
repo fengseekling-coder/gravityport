@@ -256,7 +256,7 @@ npm run build             构建 UI、编译 TypeScript 并写入构建身份
 
 跨平台文件路径由 `lib/path-safety.mjs` 和 `lib/source-locations.ts` 等共享边界
 统一处理。Windows drive-letter、UNC、跨盘 `relative()` 等情况不能按 POSIX `/`
-规则判断，也不能把 `C:\\...` 错认成 URL。Codex/Grok/Cowart 默认来源路径集中
+规则判断，也不能把 `C:\\...` 错认成 URL。Codex/Grok/即梦桌面版/Cowart 默认来源路径集中
 到 source-location resolver，但某个来源在 Windows 上的真实目录只有经过真机验证
 后才进入正式默认值，避免用猜测替代来源契约。
 
@@ -266,11 +266,11 @@ npm run build             构建 UI、编译 TypeScript 并写入构建身份
 
 `startMosaRuntime()` 的主要顺序如下：
 
-1. 解析项目根、库目录、端口、Codex/Grok/Cowart 来源路径、client token 和可选桥接
+1. 解析项目根、库目录、端口、Codex/Grok/即梦桌面版/Cowart 来源路径、client token 和可选桥接
    配置，并冻结本进程的构建身份。
 2. 先执行运行时隔离检查，再取得该库的运行时锁（`<库目录>/.mosa-runtime.lock`），
    避免同一库重复写入。
-3. 选择存储（见 5.1）并创建库变更流；桌面版创建 Pinterest 客户端；创建（但不启动）Codex、ChatGPT 桌面版同步、Grok、Cowart、
+3. 选择存储（见 5.1）并创建库变更流；桌面版创建 Pinterest 客户端；创建（但不启动）Codex、ChatGPT 桌面版同步、Grok、即梦桌面版、Cowart、
    Cowart discovery 桥接和衍生任务 worker，安装每小时一次的回收站清理；确保 `default`
    项目存在。
 4. 创建 Node HTTP 服务并监听 loopback，返回 `url`、端口、库目录、存储类型、构建身份、
@@ -479,7 +479,7 @@ gravityport thumbnails <rebuild|repair> [--library <path>]
 | `/api/generations`、`/api/generations/:id/lineage` | 列出或记录 Generation Event；读取单次生成所在的 lineage |
 | `/api/generation-relations`、`/api/generation-relation-candidates` | 创建、修改、删除非 `provider_verified` 的生成关系；把候选标记为 suggested 或 dismissed |
 | `/api/library-path`、`/api/open-folder` | 返回库边界信息；只允许打开受信任的库/来源目录 |
-| `/api/bridges`、`/api/web-capture` | Codex、Grok、Cowart、Web Capture 和 discovery 状态 |
+| `/api/bridges`、`/api/web-capture` | Codex、Grok、即梦桌面版、Cowart、Web Capture 和 discovery 状态 |
 | `/api/ingest/web-capture`、`/api/ingest/web-capture-metadata`、`/api/ingest/web-capture-binary`、`/api/ingest/web-capture-upload/*` | 通过统一 Token/origin 策略接收网页捕获、元数据补全、二进制和分块上传 |
 | `/api/cowart-canvases` | 列出、注册和移除受信任的 Cowart 画布 |
 | `/api/trash` | 回收站：清空指定项目的回收站；单条恢复/永久删除走 `/api/assets/:project/:asset/restore` 与 `/api/assets/:project/:asset/permanent` |
@@ -549,6 +549,32 @@ GravityPort 不把 Codex 的 workspace、Documents、Desktop、Downloads 或任�
 `GROK_SESSIONS_DIR` 覆盖），只发现会话目录中的图像和视频，并从同会话的
 `chat_history.jsonl` 提取可匹配的工具上下文。来源路径必须位于受信任的会话
 根目录内。
+
+### 7.2a 即梦桌面版（自动保存收录）
+
+`lib/jimeng-desktop-bridge.ts` 以即梦桌面版自己的保存登记表为唯一依据，不扫描用户的保存文件夹。
+登记表在即梦的用户数据目录里：macOS `~/Library/Application Support/dreamina-desktop/local-outputs/`，
+Windows `%APPDATA%\dreamina-desktop\local-outputs\`，可由 `MOSA_JIMENG_DESKTOP_DIR` 覆盖。桥只读名字是
+64 位十六进制加 `.json` 的账号文件（跳过 `*.tmp`、`deliveries/` 和隐藏项），绝不写即梦的任何文件，也不创建这个目录。
+
+- **版本**：只认 `version === 1`；其它版本（含没有版本号）整份不读，状态给「即梦版本暂不支持」，不猜格式；多出来的未知键容忍。
+- **条目**：只遍历 `files`（`manualFiles`、`exportedFiles` 不收），跳过 `removed`、非图片/视频扩展名（音频不收）的条目。
+  只有登记表里真有待收条目时才去碰用户目录里的文件（macOS 的「下载」授权因此只在用户真用自动保存时出现）。
+  文件必须是 `lstat` 为普通文件（符号链接拒绝）、`realpath` 落在条目 `root` 之内、大小等于登记的 `size` 才入库，
+  否则留到下次对账；另有 2 秒稳定窗口兜底即梦「回退复制」时文件名先出现的半截状态。不信登记表里的 `contentSha256`，由存储层自己算。
+- **身份**（`lib/jimeng-desktop-identity.ts`，纯函数）：`files` 键是 `JSON.stringify([provider, resourceKey, renditionKey])`，
+  `resourceKey` 再是一层 JSON。creation / motion / marketing 的 `[会话或工作区, recordId, itemId]` → `provider_asset_id = itemId`
+  （与扩展的条目编号对齐）、`conversation_id = generation_context_id = recordId`、`generation_session_id = 会话编号`
+  （空或 `"0"` 时退回 recordId），所以会话键是 `web-jimeng:<编号>`，与扩展按工作区分堆的键一致；canvas 资源 →
+  `canvas:<resourceId>`（renditionKey 非 `main` 再加 `:<renditionKey>`）、会话 `canvas:<projectId>`；novel 与未知 provider →
+  `<provider>:<原键 sha256 前 32 位>`、会话取所在目录路径的散列。键的元素个数或类型不对时仍按内容收录，只是没有编号。
+- **来源**：沿用 `provider: "jimeng"`、`source.type: "web-jimeng"`，`business_fields.capture_channel` 与 `source.capture_channel`
+  为 `jimeng-desktop`（界面据此显示「即梦桌面版」）。提示词为空、状态 `not-available`，之后扩展按同编号补提示词（主人同为 `web:jimeng`）。
+- **入库**：`ingestIntoLibrary`，`ingestMode: "automatic"`，顺序 站点编号 → 字节 → 像素，不认来源路径；已有同编号的图只记一次出现、
+  不再读文件。删过的图按「删了不再自动收」名单（字节、像素、站点编号）不再收回。堆名：canvas 取登记表 `groups` 的项目名，
+  creation 取 `groups` 里的会话名、退回所在文件夹名，平铺在场景目录里的动效、营销、短剧不给标题。
+- **历史**：启动时登记表里现有的条目全部对账收进来（登记表里只有用户主动开启自动保存之后存下的作品）。
+- **隔离**：`MOSA_QA_RUN` 或测试环境下没有显式给目录时，来源解析成一个不存在的临时路径，绝不落到真实的即梦用户数据目录。
 
 ### 7.3 Cowart
 
@@ -669,12 +695,13 @@ flowchart TD
 | 扩展视频（各站） | Midjourney `jobId:index`、即梦条目 id；Flow / AI Studio 暂无编号 | 同图片 | 有生成证据才记 | 已接入总入口；同编号只许换更清晰的，「更清晰」按文件里读出的宽高判断，读不出就不换 |
 | Codex | 来源路径 → 字节 → 像素 | 会话里的修订提示词，退回最后一条用户消息 | 不写 | 已接入总入口；只有主人能升级：字节/像素命中自己的图会升级提示词和出处字段，命中别家收的图只记一次出现 |
 | Grok Build CLI | 来源路径 → 字节 → 像素 | 会话工具调用参数 | 不写 | 已接入总入口；字节/像素命中自己的图会升级提示词和出处字段（另一路径的同字节文件记 `grok_alternate_paths`），命中别家收的图只记一次出现，不改提示词、用户指令、`generation_tool`、`model`、`prompt_status` |
+| 即梦桌面版（自动保存登记表） | 条目 id（`provider_asset_id`，画布为 `canvas:<资源 id>`）→ 字节 → 像素，不认来源路径 | 无（`not-available`；扩展按同编号补） | 不写 | 已接入总入口；沿用 `web-jimeng`，主人 `web:jimeng`；命中扩展已收的同编号图只记一次出现；只读登记表、不写即梦任何文件；见 7.2a |
 | Cowart | 来源路径 → 字节 → 像素 | 画布 alt text | 不写 | 已接入总入口；命中后从不升级元数据，只记一次出现；同一路径字节变了就新建一张 |
 | 手动导入（拖、选文件、粘贴） | — | 无 | 不写 | 已接入总入口（字节相同跳过、显示像素相同的新图进回收站、感知相似的进清单让用户选，#314） |
 | MCP `asset_create` / `asset_import_folder` | 调用方 | 调用方传；调用方没传 `sourceType` / `source.type` 时按 `mcp-agent` 记（App 显示「AI 助手」；Codex 出图目录里照旧 `codex-generated`） | `generation_record` 单独写 | 已接入总入口；库里有相同字节（回收站外）就返回已有那张（`deduplicated: true`），不再多存一份；调用方在 `source` 里声称的哈希不采信，由存储层自己算。接受任意本地绝对路径，路径形状（相对、`file://`、`~`、首尾空格）在 MCP 层拒绝（`INVALID_PATH`），库内部路径拒绝（`LIBRARY_INTERNAL_PATH`）；不再在助手那边弹确认（#364，取代 #334 的受信根加确认）；系统记录的业务字段（宽高、文件大小等）和不符合 `[A-Za-z0-9_-]{1,96}` 的素材 id 也在 MCP 层挡下（#377） |
 
 写生成记录在总入口里是固定位置的调用方钩子；当前只有网页收录（图片和视频）在用，
-Codex、Grok、Cowart 和手动导入不写。
+Codex、Grok、即梦桌面版、Cowart 和手动导入不写。
 
 ### 8.2 认同一张图
 
@@ -829,9 +856,10 @@ Token 写入公共文档、日志或仓库：
 | `CODEX_GENERATED_IMAGES_DIR` | Codex 生成图片目录覆盖 |
 | `CODEX_SESSIONS_DIR` | Codex 会话目录覆盖 |
 | `GROK_SESSIONS_DIR` | Grok 会话目录覆盖 |
+| `MOSA_JIMENG_DESKTOP_DIR` | 即梦桌面版保存登记表目录（`local-outputs`）覆盖；QA/测试运行没给时解析为不存在的临时路径，不碰真实目录 |
 | `COWART_MOSA_CANVAS_DIR` | GravityPort 管理画布目录覆盖 |
 | `MOSA_COWART_REGISTRY_PATH` | Cowart 外部项目注册表路径覆盖（默认 `<CODEX_HOME>/mosa/cowart-projects.json`） |
-| `GRAVITYPORT_DISABLE_BRIDGES` | 禁用指定桥接的逗号分隔列表：`codex`（同时停用 ChatGPT 桌面版对话同步）、`grok`、`cowart`、`cowartDiscovery`；未知名称直接报错 |
+| `GRAVITYPORT_DISABLE_BRIDGES` | 禁用指定桥接的逗号分隔列表：`codex`（同时停用 ChatGPT 桌面版对话同步）、`grok`、`jimengDesktop`、`cowart`、`cowartDiscovery`；未知名称直接报错 |
 | `MOSA_CLIENT_TOKEN` | 管理 API 的 client token；未设置时 `npm start` 每次随机生成，桌面版使用 `userData` 中持久化的值 |
 | `GRAVITYPORT_WEB_CAPTURE_TOKEN` | 启用网页捕获的本地 Token |
 | `GRAVITYPORT_WEB_CAPTURE_ORIGINS` | 网页捕获允许的扩展 origin 列表 |
@@ -847,7 +875,7 @@ Token 写入公共文档、日志或仓库：
 `GRAVITYPORT_*` 为准。各进程入口第一行 `import "lib/apply-env-aliases.mjs"`，把新名折到代码读取的
 `MOSA_*` 上并删掉新名（`lib/env-aliases.mjs`），之后派生的子进程只看到一个值。其余内部变量保留 `MOSA_*`。
 
-GravityPort 只读取已配置的 Codex（含 ChatGPT 桌面版状态文件）、Grok 和 Cowart 位置；不会把 Downloads、Desktop、
+GravityPort 只读取已配置的 Codex（含 ChatGPT 桌面版状态文件）、Grok、即梦桌面版保存登记表和 Cowart 位置（即梦的保存文件夹只在登记表点名某个文件时才读那一个文件）；不会把 Downloads、Desktop、
 Documents 或任意项目图片目录作为默认扫描根。导入路径、画布路径、外部来源和
 打开文件夹操作均经过边界
 校验；运行时隔离检查在写入库或监听端口前失败即停止。请把 Prompt、会话 ID、

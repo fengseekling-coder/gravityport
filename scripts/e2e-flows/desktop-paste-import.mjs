@@ -18,6 +18,7 @@
 // while notes.txt + a png offers exactly one import of that png (task 245).
 //
 // 任务 461：整条流程占用真实系统剪贴板，只在 MOSA_E2E_SYSTEM_CLIPBOARD=1（CI）时跑。
+import { DISABLEABLE_BRIDGES } from "../../lib/runtime-bridges.mjs";
 import { execFileSync } from "node:child_process";
 import { createServer } from "node:http";
 import { copyFile, readFile, writeFile, mkdir, rm } from "node:fs/promises";
@@ -67,7 +68,7 @@ export async function run(ctx) {
       MOSA_CLIENT_TOKEN: ctx.token,
       MOSA_LIBRARY_DIR: ctx.libraryDir,
       MOSA_USER_DATA: ctx.userDataDir,
-      MOSA_DISABLE_BRIDGES: "cowart,cowartDiscovery,codex,grok",
+      MOSA_DISABLE_BRIDGES: DISABLEABLE_BRIDGES.join(","),
       MOSA_PROJECT_DIR: ctx.rootDir,
       MOSA_DESKTOP_PORT: String(port),
       CODEX_GENERATED_IMAGES_DIR: join(guiRoot, "generated-images"),

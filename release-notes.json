@@ -10,6 +10,9 @@
       ],
       "fixed": [
         "通过 MCP 连接的 AI 工具退出时，图库不再整页重新加载。"
+      ],
+      "new": [
+        "新增即梦桌面版收录：在即梦桌面版开启「自动保存到本地」后，新作品会自动进入素材库，并按会话或画布项目归入堆叠；桌面版不提供提示词，在网页版使用扩展时会自动补上。"
       ]
     },
     "en": {
@@ -21,6 +24,9 @@
       ],
       "fixed": [
         "Fixed the gallery reloading in full whenever an AI tool connected over MCP closed."
+      ],
+      "new": [
+        "Added Jimeng desktop capture: with Auto-save to local turned on in the Jimeng desktop app, new works join the library and are stacked by session or canvas project. The desktop app provides no prompts; the extension fills them in on the web version."
       ]
     }
   },

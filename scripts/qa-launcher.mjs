@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { DISABLEABLE_BRIDGES } from "../lib/runtime-bridges.mjs";
 import "../lib/apply-env-aliases.mjs";
 /**
  * Unified MOSA QA launcher.
@@ -37,7 +38,7 @@ const CDP_PORT_FILE = "qa-cdp-port.txt";
 const PID_FILE = "qa-pid.txt";
 const GUI_LOG_FILE = "gui-main.log";
 const GUI_HEALTH_FILE = "gui-health.json";
-const QA_DISABLED_BRIDGES = "cowart,cowartDiscovery,codex,grok";
+const QA_DISABLED_BRIDGES = DISABLEABLE_BRIDGES.join(",");
 
 function parseArgs() {
   const args = process.argv.slice(2);

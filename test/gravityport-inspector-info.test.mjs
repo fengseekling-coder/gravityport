@@ -297,6 +297,22 @@ describe("promptNotice", () => {
     assert.equal(result.text, "该网页未提供原始提示词");
   });
 
+  it("names Jimeng desktop captures and explains the missing prompt", () => {
+    const desktop = {
+      prompt: "",
+      created_at: "2026-12-10T10:00:00.000Z",
+      source: { type: "web-jimeng", provider: "jimeng", capture_channel: "jimeng-desktop", prompt_status: "not-available" },
+    };
+    assert.equal(inspectorInfoModule.describeSource(desktop, "zh").sourceLabel, "即梦桌面版");
+    assert.deepEqual(inspectorInfoModule.promptNotice(desktop), {
+      key: "webPromptUnavailable", text: "即梦桌面版不提供提示词；在网页版使用扩展时会自动补上",
+    });
+    const web = { ...desktop, source: { ...desktop.source, capture_channel: "chrome-extension" } };
+    assert.equal(inspectorInfoModule.describeSource(web, "zh").sourceLabel, "即梦网页版");
+    assert.equal(inspectorInfoModule.promptNotice(web).text, "该网页未提供原始提示词");
+    assert.equal(inspectorInfoModule.describeSource({ ...desktop, source: { type: "web-jimeng", provider: "jimeng" } }, "zh").sourceLabel, "即梦网页版");
+  });
+
   it("returns geminiVisibleUserPromptUnverified for Gemini provider-visible prompt", () => {
     const asset = {
       prompt: "user prompt",

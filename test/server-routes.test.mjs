@@ -1,3 +1,4 @@
+import { DISABLEABLE_BRIDGES } from "../lib/runtime-bridges.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
@@ -706,7 +707,7 @@ test("rejects non-loopback Host headers (DNS rebinding guard)", async (t) => {
       MOSA_PROJECT_DIR: root,
       MOSA_LIBRARY_DIR: join(root, "library"),
       ...isolatedSourceEnv(root),
-      MOSA_DISABLE_BRIDGES: "codex,grok,cowart,cowartDiscovery",
+      MOSA_DISABLE_BRIDGES: DISABLEABLE_BRIDGES.join(","),
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -756,7 +757,7 @@ test("JSON write routes reject non-object bodies with 400 INVALID_JSON_BODY_TYPE
       MOSA_PROJECT_DIR: root,
       MOSA_LIBRARY_DIR: join(root, "library"),
       ...isolatedSourceEnv(root),
-      MOSA_DISABLE_BRIDGES: "codex,grok,cowart,cowartDiscovery",
+      MOSA_DISABLE_BRIDGES: DISABLEABLE_BRIDGES.join(","),
       MOSA_CLIENT_TOKEN: clientToken,
     },
     stdio: ["ignore", "pipe", "pipe"],

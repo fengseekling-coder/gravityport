@@ -3,6 +3,7 @@
 // the three conditions are met (version consistency, first asset page, SSE open),
 // and that the main process writes the update-ready file to the staging area.
 //
+import { DISABLEABLE_BRIDGES } from "../../lib/runtime-bridges.mjs";
 import { createServer } from "node:http";
 import { readFile, mkdir, rm } from "node:fs/promises";
 import { realpathSync } from "node:fs";
@@ -60,7 +61,7 @@ export async function run(ctx) {
       MOSA_CLIENT_TOKEN: ctx.token,
       MOSA_LIBRARY_DIR: ctx.libraryDir,
       MOSA_USER_DATA: userDataDir,
-      MOSA_DISABLE_BRIDGES: "cowart,cowartDiscovery,codex,grok",
+      MOSA_DISABLE_BRIDGES: DISABLEABLE_BRIDGES.join(","),
       MOSA_PROJECT_DIR: ctx.rootDir,
       MOSA_DESKTOP_PORT: String(port),
     },
