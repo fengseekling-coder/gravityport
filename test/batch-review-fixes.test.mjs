@@ -101,7 +101,7 @@ test("a journal pruned into the middle of a batch is reported incomplete", async
     VALUES ('other', ?, 'asset-updated', 'asset', 'x', '[]', '[]', '{}', '2026-01-01T00:00:00.000Z')`);
   raw.transaction(() => { for (let index = 0; index < filler; index += 1) insert.run(revision); })();
   await store.toggleFavorite("default", spare);
-  assert.equal(journalRows(raw), LIBRARY_CHANGE_JOURNAL_LIMIT, "the journal sits at its retention limit");
+  assert.ok(journalRows(raw) >= LIBRARY_CHANGE_JOURNAL_LIMIT && journalRows(raw) <= LIBRARY_CHANGE_JOURNAL_LIMIT + ids.length, "the journal sits at its retention limit");
 
   const delta = await store.listLibraryChangesSince("default", since);
   assert.equal(delta.complete, false, "records of the batch were pruned: the caller must recover instead of trusting the delta");
@@ -139,19 +139,23 @@ function commitFromAnotherConnection(t, raw) {
 
 test("batch trash does not fail when another connection commits mid-transaction", async (t) => {
   const { store, raw, ids } = await openStore(t, { count: 4 });
-  commitFromAnotherConnection(t, raw);
+  const state = commitFromAnotherConnection(t, raw);
   const outcome = await store.deleteAssets("default", ids);
   assert.deepEqual(outcome.results.map((entry) => entry.ok === false ? entry.code : "ok"), ids.map(() => "ok"));
   assert.deepEqual(trashedIds(raw), [...ids].sort());
+  assert.equal(state.fired, 1, "the other connection did try to commit inside the transaction");
+  assert.equal(state.blocked, 1, "and was held out by the write lock the transaction already owned");
 });
 
 test("batch restore does not fail when another connection commits mid-transaction", async (t) => {
   const { store, raw, ids } = await openStore(t, { count: 4 });
   await store.deleteAssets("default", ids);
-  commitFromAnotherConnection(t, raw);
+  const state = commitFromAnotherConnection(t, raw);
   const outcome = await store.restoreAssets("default", ids);
   assert.deepEqual(outcome.results.map((entry) => entry.ok === false ? entry.code : "ok"), ids.map(() => "ok"));
   assert.deepEqual(trashedIds(raw), []);
+  assert.equal(state.fired, 1, "the other connection did try to commit inside the transaction");
+  assert.equal(state.blocked, 1, "and was held out by the write lock the transaction already owned");
 });
 
 test("single trash and restore do not fail when another connection commits mid-transaction", async (t) => {
@@ -159,9 +163,12 @@ test("single trash and restore do not fail when another connection commits mid-t
   const state = commitFromAnotherConnection(t, raw);
   await store.deleteAsset("default", "r0");
   assert.deepEqual(trashedIds(raw), ["r0"]);
+  assert.deepEqual([state.fired, state.blocked], [1, 1], "trash: the other connection was held out");
   state.fired = 0;
+  state.blocked = 0;
   await store.restoreAsset("default", "r0");
   assert.deepEqual(trashedIds(raw), []);
+  assert.deepEqual([state.fired, state.blocked], [1, 1], "restore: the other connection was held out");
 });
 
 // 4 ─────────────────────────────────────────────────────────────────────────
@@ -221,10 +228,13 @@ test("batch restore re-checks every asset inside the transaction", async (t) => 
     },
   );
   const outcome = await store.restoreAssets("default", ids);
+  assert.equal(fired, true, "the other process did trash r1 while the batch was hashing files");
   for (const entry of outcome.results) {
     const stillTrashed = trashedIds(raw).includes(entry.id);
     assert.equal(entry.ok === false, stillTrashed, `${entry.id}: the report matches the stored state`);
   }
+  assert.deepEqual(outcome.results.map((entry) => entry.restored), [true, true], "the next round restores the late arrival");
+  assert.deepEqual(trashedIds(raw), []);
 });
 
 // 7 ─────────────────────────────────────────────────────────────────────────
@@ -262,7 +272,7 @@ test("the startup derivative scan never queues an asset that was trashed or dele
 function recordRowidQueries(t) {
   const seen = [];
   for (const method of ["get", "all"]) {
-    afterStatement(t, method, (statement) => /rowid/.test(statement.source) && /FROM assets/i.test(statement.source), (statement, args) => {
+    afterStatement(t, method, (statement) => /(rowid|SUM\(CASE)/.test(statement.source) && /FROM assets/i.test(statement.source), (statement, args) => {
       seen.push({ source: statement.source, args });
     });
   }
@@ -280,9 +290,11 @@ test("scans over sparse rowids do not run one query per gap, and they search by 
   await store.listNavigationStats("default");
   await store.enqueueMissingDerivatives({ mode: "startup" });
   assert.ok(seen.length < 60, `window queries on a library with three rows: ${seen.length}`);
-  const probe = seen.filter((entry) => /json_extract|mosa_media_kind/.test(entry.source));
-  assert.ok(probe.length >= 2, "both scans were observed");
-  for (const entry of probe) {
+  const navigation = seen.filter((entry) => /SUM\(CASE/.test(entry.source));
+  const derivative = seen.filter((entry) => /mosa_media_kind/.test(entry.source));
+  assert.ok(navigation.length >= 1 && derivative.length >= 1, "both scans were observed");
+  for (const entry of navigation) assert.match(planOf(raw, entry), /SEARCH a USING (COVERING )?INDEX \w+ \(project_id=\?/);
+  for (const entry of derivative) {
     const plan = planOf(raw, entry);
     assert.match(plan, /USING INTEGER PRIMARY KEY \(rowid>\?/, plan);
     assert.doesNotMatch(plan, /assets_[a-z_]*idx/, plan);

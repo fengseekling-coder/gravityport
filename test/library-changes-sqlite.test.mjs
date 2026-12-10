@@ -177,7 +177,8 @@ test("journal retention stays bounded and old revisions report an explicit gap",
   const pruned = new Database(join(store.libraryDir, "mosa.db"));
   const count = pruned.prepare("SELECT COUNT(*) AS count FROM library_changes").get().count;
   pruned.close();
-  assert.ok(count <= LIBRARY_CHANGE_JOURNAL_LIMIT, `journal is bounded (${count})`);
+  // Pruning removes whole revisions: the one the limit falls into is kept whole.
+  assert.ok(count <= LIBRARY_CHANGE_JOURNAL_LIMIT + 1, `journal is bounded (${count})`);
 });
 
 test("delta continuity survives a store restart (crash-safe journal)", async (t) => {

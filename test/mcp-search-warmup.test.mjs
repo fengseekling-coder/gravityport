@@ -6,7 +6,7 @@ import test from "node:test";
 
 import { createAssetStore } from "../lib/asset-store.mjs";
 import { createSqliteAssetStore } from "../lib/sqlite-asset-store.mjs";
-import { scheduleIdleSearchWarmup, warmMcpSearchPath } from "../lib/mcp-server/search-warmup.mjs";
+import { createSearchWarmup, warmMcpSearchPath } from "../lib/mcp-server/search-warmup.mjs";
 import { createMcpWorkspace, startMcpServer } from "./helpers/mcp-server-harness.mjs";
 import { deferTestPathRemoval } from "./test-cleanup.mjs";
 import { uniquePngBytes } from "./helpers/unique-image.mjs";
@@ -72,21 +72,45 @@ test("warm-up stops as soon as the client sends anything", async (t) => {
   assert.equal(queries.length, 1, "only the first read ran");
 });
 
-test("the idle warm-up runs only when no message arrived during the idle time", async () => {
+test("the warm-up controller runs once after the handshake, only while idle", async () => {
+  const timers = [];
+  const cleared = [];
+  const setTimer = (callback, ms) => { const handle = { callback, ms, unref() {} }; timers.push(handle); return handle; };
+  const clearTimer = (handle) => { cleared.push(handle); };
+  let ran = 0;
+  const warmup = createSearchWarmup({ run: () => { ran += 1; }, idleMs: 250, setTimer, clearTimer });
+
+  warmup.onRequestStart();
+  warmup.onRequestEnd();
+  assert.equal(timers.length, 0, "before the handshake nothing is scheduled");
+
+  warmup.onInitialized();
+  assert.equal(timers.length, 1);
+  assert.equal(timers[0].ms, 250);
+  warmup.onRequestStart();
+  assert.equal(cleared.includes(timers[0]), true, "a request in flight cancels it");
+  assert.equal(warmup.busy(), true);
+  timers[0].callback();
+  assert.equal(ran, 0, "a stale timer firing during a request does nothing");
+  warmup.onRequestEnd();
+  assert.equal(timers.length, 2, "idle again: scheduled again");
+  timers[1].callback();
+  assert.equal(ran, 1, "runs once in the idle gap");
+  warmup.onRequestStart();
+  warmup.onRequestEnd();
+  assert.equal(timers.length, 2, "never again once it ran");
+});
+
+test("the warm-up controller gives up once a search was served", async () => {
   const timers = [];
   const setTimer = (callback, ms) => { const handle = { callback, ms, unref() {} }; timers.push(handle); return handle; };
   let ran = 0;
-  let traffic = false;
-  scheduleIdleSearchWarmup({ run: () => { ran += 1; }, hasTraffic: () => traffic, idleMs: 250, setTimer });
-  assert.equal(timers.length, 1);
-  assert.equal(timers[0].ms, 250);
-  timers[0].callback();
-  assert.equal(ran, 1, "silent client: the warm-up runs");
-
-  traffic = true;
-  scheduleIdleSearchWarmup({ run: () => { ran += 1; }, hasTraffic: () => traffic, idleMs: 250, setTimer });
-  timers[1].callback();
-  assert.equal(ran, 1, "a message arrived first: it never runs");
+  const warmup = createSearchWarmup({ run: () => { ran += 1; }, setTimer, clearTimer() {} });
+  warmup.onInitialized();
+  warmup.onRequestStart({ isSearch: true });
+  warmup.onRequestEnd();
+  for (const timer of timers) timer.callback();
+  assert.equal(ran, 0);
 });
 
 test("warm-up is skipped for an empty library, a closed store and a failing store", async (t) => {
@@ -131,6 +155,8 @@ async function firstCalls(t, workspace, { warmup, quietMs }) {
   const startedInit = performance.now();
   await server.request("initialize", { protocolVersion: "2025-11-25" });
   const initialize = performance.now() - startedInit;
+  server.sendRaw(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`);
+  if (quietMs) await new Promise((resolve) => setTimeout(resolve, quietMs));
   const startedCall = performance.now();
   const reply = await server.request("tools/call", { name: "asset_search", arguments: { query: "harbor", limit: 5 } });
   const firstCall = performance.now() - startedCall;
