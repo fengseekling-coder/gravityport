@@ -480,17 +480,17 @@ test("view renders English wording from the i18n table", () => {
   assert.match(html, /Copy details/);
 });
 
-test("jimeng desktop row: a missing save record reads 没找到即梦记录 with the way to switch auto-save on", () => {
+test("jimeng desktop row: a missing save record reads 未找到即梦记录 with the way to switch auto-save on", () => {
   const rows = rowByKey(bridgesStatus({ jimengDesktop: jimengStatus({ sourceFound: false }) }));
   assert.equal(rows.jimeng.nameKey, "即梦桌面版");
-  assert.equal(rows.jimeng.badgeKey, "没找到即梦记录");
+  assert.equal(rows.jimeng.badgeKey, "未找到即梦记录");
   assert.equal(rows.jimeng.tone, "muted");
   assert.equal(rows.jimeng.lines.length, 1);
   assert.equal(rows.jimeng.lines[0].dangerKey, null);
-  assert.equal(rows.jimeng.lines[0].noteKey, "在即梦桌面版的设置里开启「自动保存到本地」，新作品会自动收录。");
+  assert.equal(rows.jimeng.lines[0].noteKey, "在即梦桌面版设置中开启「自动保存到本地」后，新作品将自动收录。");
   assert.equal(rows.jimeng.detailText, "", "nothing is broken, so there is nothing to copy");
   const html = renderCard({ status: bridgesStatus({ jimengDesktop: jimengStatus({ sourceFound: false }) }) });
-  assert.match(html, /没找到即梦记录/);
+  assert.match(html, /未找到即梦记录/);
   assert.match(html, /自动保存到本地/);
   assert.doesNotMatch(html, /复制详细信息/);
   const english = renderCard({ language: "en", status: bridgesStatus({ jimengDesktop: jimengStatus({ sourceFound: false }) }) });

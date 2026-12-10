@@ -218,10 +218,10 @@ function toolRow(
       return {
         key,
         nameKey,
-        badgeKey: "没找到即梦记录",
+        badgeKey: "未找到即梦记录",
         badgeParams: {},
         tone: "muted",
-        lines: [{ dangerKey: null, dangerParams: {}, noteKey: "在即梦桌面版的设置里开启「自动保存到本地」，新作品会自动收录。", noteParams: {} }],
+        lines: [{ dangerKey: null, dangerParams: {}, noteKey: "在即梦桌面版设置中开启「自动保存到本地」后，新作品将自动收录。", noteParams: {} }],
         detailText: "",
       }
     }

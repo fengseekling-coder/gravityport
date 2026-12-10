@@ -14,7 +14,7 @@
 //
 // The Jimeng desktop bridge is ON too, pointed at a temp save-record folder
 // that holds only an account record with auto-save off: its row must read
-// 没找到即梦记录 with the way to switch auto-save on. A record naming one saved
+// 未找到即梦记录 with the way to switch auto-save on. A record naming one saved
 // PNG then lands through the app's own order (file first, record replaced
 // atomically) and the row must flip to 正在收录 · 最近收到.
 //
@@ -38,7 +38,7 @@ import { ensureElectronExecutablePath } from "../desktop-runtime-paths.mjs";
 import { signalProcessTree } from "../process-tree.mjs";
 
 export const name = "settings-bridge-status";
-export const description = "codex/grok/jimeng-desktop bridges live on a temp root: jimeng record without auto-save -> 没找到即梦记录, then a saved png + record -> 正在收录 · 最近收到; grok missing dir -> 未找到生图记录, codex png import -> 正在收录 · 最近收到; chmod 000 -> 无法收录 + permission reason + 复制详细信息 carries EACCES (stubbed clipboard) + light/dark screenshots; chmod back -> 正在收录 again";
+export const description = "codex/grok/jimeng-desktop bridges live on a temp root: jimeng record without auto-save -> 未找到即梦记录, then a saved png + record -> 正在收录 · 最近收到; grok missing dir -> 未找到生图记录, codex png import -> 正在收录 · 最近收到; chmod 000 -> 无法收录 + permission reason + 复制详细信息 carries EACCES (stubbed clipboard) + light/dark screenshots; chmod back -> 正在收录 again";
 
 const QA_FLAGS = process.platform === "win32" ? ["--disable-gpu"] : [];
 
@@ -145,11 +145,11 @@ async function runWindowRound(ctx, server, { codexSessionsDir, codexImagesDir, w
 
     // 即梦桌面版:没开自动保存时给出开启方法;之后按即梦自己的顺序先落文件、再原子替换记录。
     const jimengBadgeBefore = await cdp.evaluate(badgeOfRow("即梦桌面版"));
-    if (jimengBadgeBefore !== "没找到即梦记录") {
+    if (jimengBadgeBefore !== "未找到即梦记录") {
       throw new Error(`jimeng desktop badge before auto-save is ${JSON.stringify(jimengBadgeBefore)}`);
     }
     const jimengCardText = await cdp.evaluate(`document.querySelector('.bridge-status-card')?.textContent || ''`);
-    if (!jimengCardText.includes("在即梦桌面版的设置里开启「自动保存到本地」")) {
+    if (!jimengCardText.includes("在即梦桌面版设置中开启「自动保存到本地」")) {
       throw new Error(`jimeng desktop guidance missing: ${JSON.stringify(jimengCardText.slice(0, 600))}`);
     }
     const jimengPng = await pngFixture(512, 320);
