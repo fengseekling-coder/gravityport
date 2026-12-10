@@ -68,9 +68,11 @@ test("batch restore brings trashed assets back in one request and keeps them sea
   assert.deepEqual(await list("&trash=1"), []);
   assert.deepEqual(await list("&q=batch"), ids, "the search index is rebuilt for every restored asset");
 
-  // The whole batch is one library revision and every asset has its own change record.
+  // Every asset has its own revision and change record, as when restored one
+  // by one: a journal pruned into the middle of a batch is then detectable.
   const delta = await changes(before);
-  assert.equal(delta.currentRevision, before + 1);
+  assert.equal(delta.currentRevision, before + ids.length);
+  assert.equal(new Set(delta.changes.map((change) => change.revision)).size, ids.length);
   assert.deepEqual(delta.changes.filter((change) => change.kind === "asset-restored").map((change) => change.entityId).sort(), ids);
 });
 
@@ -113,7 +115,7 @@ test("batch restore returns stack members to their stack and clears the trash re
   assert.equal(restoredD.asset?.trash_reason ?? restoredD.trash_reason, undefined);
 });
 
-test("batch trash isolates a failing version parent and commits the rest in one revision", async (t) => {
+test("batch trash isolates a failing version parent and commits the rest, one revision per asset", async (t) => {
   const { post, create, list, generated, changes } = await startRuntime(t, ["p", "q", "r"]);
   const parent = await create("p");
   await create("q");
@@ -132,7 +134,18 @@ test("batch trash isolates a failing version parent and commits the rest in one 
   assert.equal(byId.get("p").code, "VERSION_PARENT_HAS_CHILDREN");
   assert.equal(byId.get("q").trashed, true);
   assert.equal(byId.get("r").trashed, true);
-  assert.equal((await changes(before)).currentRevision, before + 1, "one revision for the whole batch");
+  assert.equal((await changes(before)).currentRevision, before + 2, "one revision per trashed asset, none for the failed one");
   assert.equal((await list("")).includes("p"), true);
   assert.equal((await list("")).includes("q"), false);
+});
+
+test("a blank id fails alone in a batch restore and does not block the valid ones", async (t) => {
+  const { post, create, list } = await startRuntime(t, ["a", "b"]);
+  for (const id of ["a", "b"]) await create(id);
+  await post("/api/assets/batch", { action: "trash", projectId: "default", assetIds: ["a", "b"] });
+  const restored = await post("/api/assets/batch", { action: "restore", projectId: "default", assetIds: ["a", " ", "b", ""] });
+  assert.equal(restored.status, 207);
+  assert.equal(restored.json.partial, true);
+  assert.deepEqual(restored.json.results.map((item) => [item.id, item.restored === true]), [["a", true], [" ", false], ["b", true], ["", false]]);
+  assert.deepEqual(await list(""), ["a", "b"]);
 });

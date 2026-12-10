@@ -11,7 +11,7 @@ import { confirmTimeoutMs, createLiveDeletionRequests } from "../lib/live-deleti
 import { assetStoreError } from "../lib/asset-version-history.mjs";
 import { assertExternalVerificationLevel } from "../lib/generation-history.mjs";
 import { searchMcpAssets } from "../lib/mcp-asset-search.mjs";
-import { warmMcpSearchPath } from "../lib/mcp-server/search-warmup.mjs";
+import { scheduleIdleSearchWarmup, warmMcpSearchPath } from "../lib/mcp-server/search-warmup.mjs";
 import { createAssetViaGate, untrustedCreateSource } from "../lib/library-ingest.mjs";
 import { withUserEditMarkers } from "../lib/user-edit-marker.mjs";
 import { planTagWrite } from "../lib/asset-tags.mjs";
@@ -1344,29 +1344,23 @@ function viewerDeletionRefusalResult(assetId, decision) {
   };
 }
 
-// The first search in a new process pays a one-time disk read. Once the
-// handshake is done the client is idle until the model calls a tool, so run
-// one throwaway search then. The timers are unref'd and the run is skipped
-// without a library: it can never delay initialize/tools/list or keep the
-// process alive.
-let searchWarmupScheduled = false;
-// A client that already called a tool has warmed the same pages itself, and a
-// warm-up running behind its first call would only delay the next one.
-let toolCallSeen = false;
-function scheduleSearchWarmup(delayMs = 100) {
-  if (searchWarmupScheduled) return;
-  searchWarmupScheduled = true;
-  setTimeout(() => {
-    if (toolCallSeen) return;
-    void warmMcpSearchPath({ store, isClosed: () => directStoreClosed });
-  }, delayMs).unref();
+// The first search in a new process pays a one-time disk read. If the client
+// stays silent for a moment after the process starts, two tiny reads (the
+// newest asset, then a LIMIT 1 probe with a word from it, no exact total) move
+// that cost off the first real call. Any message from the client ends it: the
+// warm-up never competes with the handshake or a tool call.
+let messageReceived = false;
+const hasTraffic = () => messageReceived;
+if (process.env.MOSA_MCP_SEARCH_WARMUP !== "0") {
+  scheduleIdleSearchWarmup({
+    hasTraffic,
+    idleMs: Number.parseInt(process.env.MOSA_MCP_SEARCH_WARMUP_IDLE_MS || "", 10) || undefined,
+    run: () => warmMcpSearchPath({ store, isClosed: () => directStoreClosed, hasTraffic }),
+  });
 }
-setTimeout(() => scheduleSearchWarmup(0), 3000).unref();
 
 async function handleRequest(message) {
   const { id, method, params } = message;
-  if (method === "notifications/initialized") scheduleSearchWarmup();
-  if (method === "tools/call") toolCallSeen = true;
   // JSON-RPC notifications (no `id`, e.g. notifications/initialized) must never
   // get a response; none of them needs handling here.
   if (!Object.hasOwn(message, "id")) return;
@@ -1388,7 +1382,6 @@ async function handleRequest(message) {
   }
   if (method === "tools/list") {
     sendResult(id, { tools: toolDefinitions().map(withToolAnnotations) });
-    scheduleSearchWarmup();
     return;
   }
   if (method === "tools/call") {
@@ -1472,6 +1465,7 @@ const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity 
 // otherwise the in-flight write dies with "database connection is not open".
 const inFlightRequests = new Set();
 rl.on("line", (line) => {
+  messageReceived = true;
   if (!line.trim()) return;
   const request = handleLine(line);
   inFlightRequests.add(request);

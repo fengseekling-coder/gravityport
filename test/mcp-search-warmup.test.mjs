@@ -4,8 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { createAssetStore } from "../lib/asset-store.mjs";
 import { createSqliteAssetStore } from "../lib/sqlite-asset-store.mjs";
-import { warmMcpSearchPath } from "../lib/mcp-server/search-warmup.mjs";
+import { scheduleIdleSearchWarmup, warmMcpSearchPath } from "../lib/mcp-server/search-warmup.mjs";
+import { createMcpWorkspace, startMcpServer } from "./helpers/mcp-server-harness.mjs";
 import { deferTestPathRemoval } from "./test-cleanup.mjs";
 import { uniquePngBytes } from "./helpers/unique-image.mjs";
 
@@ -30,7 +32,7 @@ function spyOnPages(store) {
   return queries;
 }
 
-test("warm-up searches with a word taken from the newest asset", async (t) => {
+test("warm-up probes with one row and a word taken from the newest asset, and never counts a total", async (t) => {
   const { store, generated } = await openStore(t);
   const imagePath = join(generated, "w.png");
   await writeFile(imagePath, await uniquePngBytes(7));
@@ -38,10 +40,53 @@ test("warm-up searches with a word taken from the newest asset", async (t) => {
   const queries = spyOnPages(store);
 
   assert.equal(await warmMcpSearchPath({ store }), true);
+  assert.equal(queries.length, 2, "the newest asset, then one probe");
   const searched = queries.filter((entry) => entry.query);
-  assert.equal(searched.length, 1, "exactly one search runs");
+  assert.equal(searched.length, 1);
   assert.equal(searched[0].query, "sunrise");
-  assert.equal(searched[0].includeTotal, true, "same shape as an asset_search call");
+  assert.equal(searched[0].limit, 1);
+  assert.ok(queries.every((entry) => entry.includeTotal === false), "no exact total is ever counted");
+});
+
+test("warm-up stops as soon as the client sends anything", async (t) => {
+  const { store, generated } = await openStore(t);
+  const imagePath = join(generated, "w.png");
+  await writeFile(imagePath, await uniquePngBytes(8));
+  await store.createAsset({ projectId: "default", assetId: "w", imagePath, prompt: "sunrise over quiet harbor" });
+
+  let queries = spyOnPages(store);
+  assert.equal(await warmMcpSearchPath({ store, hasTraffic: () => true }), false);
+  assert.equal(queries.length, 0, "traffic before the start: nothing is read");
+
+  // Traffic arrives while the first read runs: the probe is not started.
+  let traffic = false;
+  const original = store.listAssetPage.bind(store);
+  queries = [];
+  store.listAssetPage = async (options) => {
+    queries.push(options);
+    const page = await original(options);
+    traffic = true;
+    return page;
+  };
+  assert.equal(await warmMcpSearchPath({ store, hasTraffic: () => traffic }), false);
+  assert.equal(queries.length, 1, "only the first read ran");
+});
+
+test("the idle warm-up runs only when no message arrived during the idle time", async () => {
+  const timers = [];
+  const setTimer = (callback, ms) => { const handle = { callback, ms, unref() {} }; timers.push(handle); return handle; };
+  let ran = 0;
+  let traffic = false;
+  scheduleIdleSearchWarmup({ run: () => { ran += 1; }, hasTraffic: () => traffic, idleMs: 250, setTimer });
+  assert.equal(timers.length, 1);
+  assert.equal(timers[0].ms, 250);
+  timers[0].callback();
+  assert.equal(ran, 1, "silent client: the warm-up runs");
+
+  traffic = true;
+  scheduleIdleSearchWarmup({ run: () => { ran += 1; }, hasTraffic: () => traffic, idleMs: 250, setTimer });
+  timers[1].callback();
+  assert.equal(ran, 1, "a message arrived first: it never runs");
 });
 
 test("warm-up is skipped for an empty library, a closed store and a failing store", async (t) => {
@@ -55,4 +100,63 @@ test("warm-up is skipped for an empty library, a closed store and a failing stor
   assert.equal(await warmMcpSearchPath({ store: { storageKind: "json", listAssetPage: async () => ({ assets: [] }) } }), false, "legacy JSON store");
   const failing = { storageKind: "sqlite", listAssetPage: async () => { throw new Error("database connection is not open"); } };
   assert.equal(await warmMcpSearchPath({ store: failing }), false, "errors never escape");
+});
+
+// ── the server process ────────────────────────────────────────────────────────
+
+async function seededWorkspace(t, count) {
+  const workspace = await createMcpWorkspace(t, { prefix: "mosa-mcp-warm-latency-" });
+  const store = createAssetStore({
+    projectRoot: workspace.root,
+    managerDir: workspace.root,
+    libraryDir: workspace.libraryDir,
+    explicitLibraryDir: workspace.libraryDir,
+    assetsRoot: join(workspace.libraryDir, "assets"),
+    generatedImagesDir: join(workspace.libraryDir, "imports"),
+  });
+  for (let index = 0; index < count; index += 1) {
+    const imagePath = join(workspace.imagesDir, `m${index}.png`);
+    await writeFile(imagePath, await uniquePngBytes(index + 1));
+    await store.createAsset({ projectId: "default", assetId: `m${index}`, imagePath, prompt: `harbor sunrise ${index}` });
+  }
+  store.close();
+  return workspace;
+}
+
+async function firstCalls(t, workspace, { warmup, quietMs }) {
+  const server = startMcpServer(t, workspace, {
+    env: { MOSA_MCP_SEARCH_WARMUP: warmup ? "1" : "0", MOSA_MCP_SEARCH_WARMUP_IDLE_MS: "150" },
+  });
+  if (quietMs) await new Promise((resolve) => setTimeout(resolve, quietMs));
+  const startedInit = performance.now();
+  await server.request("initialize", { protocolVersion: "2025-11-25" });
+  const initialize = performance.now() - startedInit;
+  const startedCall = performance.now();
+  const reply = await server.request("tools/call", { name: "asset_search", arguments: { query: "harbor", limit: 5 } });
+  const firstCall = performance.now() - startedCall;
+  assert.ok(!reply.error && !reply.result?.isError, JSON.stringify(reply).slice(0, 200));
+  await server.terminateIfRunning();
+  return { initialize, firstCall };
+}
+
+test("initialize and the first tools/call are not slower with the warm-up, silent or immediate client", async (t) => {
+  const workspace = await seededWorkspace(t, 120);
+  const median = (values) => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)];
+  for (const quietMs of [0, 700]) {
+    const control = [];
+    const warmed = [];
+    for (let round = 0; round < 3; round += 1) {
+      control.push(await firstCalls(t, workspace, { warmup: false, quietMs }));
+      warmed.push(await firstCalls(t, workspace, { warmup: true, quietMs }));
+    }
+    const slack = 150;
+    assert.ok(
+      median(warmed.map((run) => run.initialize)) <= median(control.map((run) => run.initialize)) + slack,
+      `initialize (quiet ${quietMs} ms): warmed ${median(warmed.map((run) => run.initialize))} ms, control ${median(control.map((run) => run.initialize))} ms`,
+    );
+    assert.ok(
+      median(warmed.map((run) => run.firstCall)) <= median(control.map((run) => run.firstCall)) + slack,
+      `first call (quiet ${quietMs} ms): warmed ${median(warmed.map((run) => run.firstCall))} ms, control ${median(control.map((run) => run.firstCall))} ms`,
+    );
+  }
 });
