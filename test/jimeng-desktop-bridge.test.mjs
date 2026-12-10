@@ -471,6 +471,35 @@ test("symlinks and paths outside the receipt root are refused", async (t) => {
   assert.equal((await env.assets()).length, 0);
 });
 
+test("an entry whose root the receipt does not declare is refused; a group-bound folder is a declared root", async (t) => {
+  const env = await setup(t);
+  const outside = await realpath(await (async () => { const dir = join(env.root, "elsewhere"); await mkdir(dir, { recursive: true }); return dir; })());
+  const strayBytes = await noisePng(130);
+  const stray = join(outside, "stray.png");
+  await writeFile(stray, strayBytes);
+  const boundDir = join(env.root, "bound");
+  await mkdir(boundDir, { recursive: true });
+  const boundReal = await realpath(boundDir);
+  const boundBytes = await noisePng(131);
+  const bound = join(boundReal, "bound.png");
+  await writeFile(bound, boundBytes);
+  const old = new Date(Date.now() - HOUR);
+  await utimes(stray, old, old);
+  await utimes(bound, old, old);
+  await env.writeReceipt(env.receipt({
+    // The entry names its own root around the file, but no receipt root or
+    // group binding declares that folder.
+    [creationKey("1", "r", "stray")]: { ...env.entry(stray, strayBytes.length), root: outside },
+    [creationKey("2", "r2", "bound")]: { ...env.entry(bound, boundBytes.length), root: boundReal },
+  }, { groupBindings: { [JSON.stringify(["creation", "2"])]: { path: boundReal } } }));
+  const result = await reconcileJimengDesktop({ store: env.store, registryDir: env.registryDir, scanState: createJimengDesktopScanState(), stableWindowMs: 0 });
+  assert.equal(result.imported.length, 1);
+  assert.deepEqual(result.skipped.map((item) => item.reason), ["undeclared-root"]);
+  const assets = await env.assets();
+  assert.equal(assets.length, 1);
+  assert.equal(assets[0].source.provider_asset_id, "bound");
+});
+
 test("an entry whose key has the wrong shape is still captured by content, without an id", async (t) => {
   const env = await setup(t);
   const image = await env.image("即梦/创作/s/odd.png", 130);

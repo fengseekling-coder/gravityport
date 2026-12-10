@@ -182,12 +182,20 @@ export async function reconcileJimengDesktop(options: { store: Store; registryDi
     const files = isPlainObject(document.files) ? document.files : null;
     if (document.enabled === true || (files && Object.keys(files).length > 0)) sourceFound = true;
     if (!files) { if (document.files !== undefined) result.warnings.push(`${name.slice(0, 8)}: files is not an object`); continue; }
+    const declaredRoots = declaredRootsOf(document);
     for (const [key, value] of Object.entries(files)) {
       if (options.shouldContinue?.() === false) break;
       const processedKey = `${name}\u0000${key}`;
       liveKeys.add(processedKey);
       const entry = receiptEntryOf(name, key, value);
       if (!entry) continue;
+      // An entry's own root only bounds the file if the receipt declares it
+      // as a save location (a root or a folder bound to a group); otherwise a
+      // rewritten entry could name any folder on the machine.
+      if (!declaredRoots.has(entry.root)) {
+        result.skipped.push({ path: entry.path, reason: "undeclared-root" });
+        continue;
+      }
       const signature = `${entry.path}\u0000${entry.size}\u0000${entry.mtimeMs ?? ""}`;
       if (scan.processed.get(processedKey) === signature) continue;
       result.candidates += 1;
@@ -327,6 +335,19 @@ export async function reconcileJimengDesktop(options: { store: Store; registryDi
   }
 }
 
+// The save locations a receipt declares: every root it has used (`roots`,
+// including retired ones that still hold earlier saves) and every folder the
+// user bound to a group (`groupBindings`).
+function declaredRootsOf(document: Json): Set<string> {
+  const declared = new Set<string>();
+  const add = (value: unknown): void => {
+    if (isPlainObject(value) && typeof value.path === "string" && isAbsolute(value.path)) declared.add(resolve(value.path));
+  };
+  if (Array.isArray(document.roots)) for (const root of document.roots) add(root);
+  if (isPlainObject(document.groupBindings)) for (const binding of Object.values(document.groupBindings)) add(binding);
+  return declared;
+}
+
 function receiptEntryOf(receiptFile: string, key: string, value: unknown): ReceiptEntry | null {
   if (!isPlainObject(value)) return null;
   if (value.removed === true) return null;
@@ -406,4 +427,4 @@ function lastErrorCodeOf(error: unknown): string | null { const code = (error as
 function mimeTypeForExtension(ext: string): string { return ({ ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif", ".avif": "image/avif", ".mp4": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm" } as Record<string, string>)[ext] || "application/octet-stream"; }
 export async function sha256File(filePath: string): Promise<string> { const hash = createHash("sha256"); await pipeline(createReadStream(filePath), hash); return hash.digest("hex"); }
 function isSafeChildPath(parent: string, child: string): boolean { const p = relative(resolve(parent), resolve(child)); return Boolean(p) && !p.startsWith("..") && !p.includes(`..${sep}`) && !isAbsolute(p); }
-export const __test = { parseJimengReceiptKey, receiptEntryOf, groupTitle, isSafeChildPath, RECEIPT_NAME };
+export const __test = { parseJimengReceiptKey, receiptEntryOf, groupTitle, isSafeChildPath, declaredRootsOf, RECEIPT_NAME };
