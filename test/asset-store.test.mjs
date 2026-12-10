@@ -65,6 +65,35 @@ test("library revision changes for local and external writes without listing ass
   assert.notEqual(sqliteExternal, sqliteLocal, "another SQLite connection advances PRAGMA data_version");
 });
 
+test("another connection reading and closing does not look like an external write", async (t) => {
+  // An MCP process opens the library, reads, and exits while the App keeps it
+  // open. None of that writes, so the App's revision must not move: a moved
+  // data_version with an unmoved counter makes the App reload its whole window.
+  const root = await mkdtemp(join(tmpdir(), "mosa-peer-close-"));
+  deferTestPathRemoval(root, { recursive: true, force: true });
+  const projectRoot = join(root, "project");
+  const libraryDir = join(root, "library");
+  const options = { projectRoot, managerDir: join(projectRoot, "mosa"), libraryDir };
+  const app = createSqliteAssetStore({ ...options, initializeFreshLibrary: true });
+  t.after(() => { try { app.close(); } catch {} });
+  // Enough App writes to leave frames in the WAL for a checkpoint to move.
+  for (let index = 0; index < 5; index += 1) {
+    await app.createGroup({ projectId: "default", name: `Group ${index}` });
+  }
+  const before = await app.libraryRevision("default");
+
+  const peer = createSqliteAssetStore(options);
+  await peer.listAssetPage({ projectId: "default", limit: 20 });
+  peer.close();
+  assert.equal(await app.libraryRevision("default"), before, "a peer that only read and closed leaves the revision unchanged");
+
+  // A real write from a peer still shows up.
+  const writer = createSqliteAssetStore(options);
+  await writer.createGroup({ projectId: "default", name: "From peer" });
+  writer.close();
+  assert.notEqual(await app.libraryRevision("default"), before, "a peer's write still advances the revision");
+});
+
 test("JSON group stats expose automatic source buckets for sidebar navigation", async (t) => {
   withoutMosaLibraryDir(t);
   const root = await mkdtemp(join(tmpdir(), "mosa-source-groups-json-"));
