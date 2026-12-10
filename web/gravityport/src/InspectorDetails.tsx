@@ -4,7 +4,7 @@ import Icon from "./Icon"
 import { ThumbMedia, VideoMark } from "./ThumbMedia"
 import { InlineTextEditor, ReadingText } from "./ReadingText"
 import { aspectRatioLabel, formatVideoDuration, humanSize, resolveReferences, describeSource, promptNotice, trashReasonNotice } from "./inspector-info"
-import { promptEditorActive, type PromptEditTarget } from "./prompt-edit"
+import { promptEditorActive, type PromptDraft } from "./prompt-edit"
 import { changeAssetTags, type MosaAsset, type MosaRecipeHistory } from "./mosa-api"
 import type { AssetField } from "./asset-responses"
 import { assetNoteDrafts } from "./asset-note-drafts"
@@ -22,6 +22,14 @@ export type InspectorDetailsProps = {
   notifyWithAction: (text: string, action: { label: string; run: () => void; valid?: () => boolean }, duration?: number) => void
   project: string
   writeText: (text: string) => Promise<void>
+  /** Copies one text of this asset read from its complete row
+   * (MosaAsset.complete), never from a card's prefix; `write` defaults to
+   * writeText. */
+  copyCompleteText: (
+    pick: (full: MosaAsset) => string,
+    notices: { done: string; empty: string; failed: string },
+    write?: (text: string) => Promise<void>,
+  ) => Promise<void>
   headerLine: string
   trashReasonInfo: ReturnType<typeof trashReasonNotice>
   sourceInfo: ReturnType<typeof describeSource> | null
@@ -50,8 +58,8 @@ export type InspectorDetailsProps = {
   setTagError: React.Dispatch<React.SetStateAction<string>>
   promptVariant: 1 | 2
   setPromptVariant: React.Dispatch<React.SetStateAction<1 | 2>>
-  promptEdit: (PromptEditTarget & { draft: string }) | null
-  setPromptEdit: React.Dispatch<React.SetStateAction<(PromptEditTarget & { draft: string }) | null>>
+  promptEdit: PromptDraft | null
+  setPromptEdit: React.Dispatch<React.SetStateAction<PromptDraft | null>>
   expandedPrompt: boolean
   setExpandedPrompt: React.Dispatch<React.SetStateAction<boolean>>
   shownPrompt: string
@@ -71,7 +79,7 @@ export type InspectorDetailsProps = {
 
 export function InspectorDetails(props: InspectorDetailsProps) {
   const {
-    asset, language, tr, fillNamed, notify, notifyWithAction, project, writeText, headerLine,
+    asset, language, tr, fillNamed, notify, notifyWithAction, project, writeText, copyCompleteText, headerLine,
     trashReasonInfo, sourceInfo, tagsRowRef, tagsMeasureRef,
     setDetail, setPreview, previewOpen, toggleFavorite, applyAssetResponse,
     expandedTags, setExpandedTags, tagItems, collapsedTagCount, tagVendor, currentTags,
@@ -286,10 +294,11 @@ export function InspectorDetails(props: InspectorDetailsProps) {
               <span className="field-actions">
                 <button
                   aria-label={tr("复制提示词")}
-                  onClick={async () => {
-                    if (!shownPrompt) { notify("此素材没有提示词记录"); return }
-                    try { await writeText(shownPrompt); notify("已复制提示词") }
-                    catch { notify("无法复制提示词") }
+                  onClick={() => {
+                    // A card's empty prefix says nothing about the whole text.
+                    if (!shownPrompt && asset.complete) { notify("此素材没有提示词记录"); return }
+                    void copyCompleteText(full => promptVariant === 2 ? full.prompt2 : full.prompt,
+                      { done: "已复制提示词", empty: "此素材没有提示词记录", failed: "无法复制提示词" })
                   }}
                 >
                   <Icon name="copy" size={16} />
@@ -327,7 +336,8 @@ export function InspectorDetails(props: InspectorDetailsProps) {
             <div className="field-heading">
               <span>{tr("用户指令")}</span>
               <button aria-label={tr("复制用户指令")} disabled={!asset.user_instruction}
-                onClick={() => writeText(asset.user_instruction).then(() => notify("已复制用户指令")).catch(() => notify("无法复制用户指令"))}>
+                onClick={() => void copyCompleteText(full => full.user_instruction,
+                  { done: "已复制用户指令", empty: "无法复制用户指令", failed: "无法复制用户指令" })}>
                 <Icon name="copy" size={16} />
               </button>
             </div>
@@ -390,13 +400,10 @@ export function InspectorDetails(props: InspectorDetailsProps) {
               <span>{tr("内容介绍")}</span>
               <button
                 aria-label={tr("复制内容介绍")}
-                onClick={async () => {
-                  // 任务 359（TOAST-06g）：复制失败要有反馈，不再静默。
-                  try {
-                    try { await writeText(asset.introduction) } catch { await navigator.clipboard?.writeText(asset.introduction) }
-                    notify("已复制内容介绍")
-                  } catch { notify("无法复制内容介绍") }
-                }}
+                // 任务 359（TOAST-06g）：复制失败要有反馈，不再静默。
+                onClick={() => void copyCompleteText(full => full.introduction,
+                  { done: "已复制内容介绍", empty: "无法复制内容介绍", failed: "无法复制内容介绍" },
+                  async text => { try { await writeText(text) } catch { await navigator.clipboard?.writeText(text) } })}
               >
                 <Icon name="copy" size={16} />
               </button>

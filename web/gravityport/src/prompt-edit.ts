@@ -6,6 +6,11 @@
 
 export type PromptEditTarget = { project: string; assetId: string }
 
+/** An open prompt draft. `base` is the complete prompt the draft started from:
+ * a gallery card's own prompt can be a prefix (MosaAsset.complete), so the
+ * "nothing changed" check compares against this instead. */
+export type PromptDraft = PromptEditTarget & { draft: string; base: string }
+
 export function promptEditorActive(
   edit: PromptEditTarget | null,
   project: string,

@@ -56,6 +56,13 @@ export type MosaAsset = {
   stack_position?: number
   source: Record<string, unknown>
   references: MosaReference[]
+  /** False for the gallery's card rows (GET /api/assets?fields=card and the
+   * pages/reconcile rows built the same way): prompt, prompt2,
+   * user_instruction and introduction are cut to a prefix, and source keeps
+   * only what a card or the inspector's first paint reads. Anything that
+   * copies, edits or exports text reads a complete row first (fetchAsset);
+   * the inspector loads one for the asset it shows. */
+  complete: boolean
 }
 
 export type MosaReference = {
@@ -322,7 +329,11 @@ export function assetIsAnimated(fields: JsonValue | null | undefined, path: stri
 
 /** Server response carries names and properties in both normalized columns and
  * persisted business_fields; do not fabricate missing metadata. */
-export function normalizeAsset(input: JsonValue, project = "default"): MosaAsset {
+/** `cardList`: the payload is a gallery list answer, which may hold card rows
+ * (MosaAsset.complete). Only there does `fields: "card"` mark one — anywhere
+ * else it could only be an asset's own metadata key. */
+export function normalizeAsset(input: JsonValue, project = "default", options: { cardList?: boolean } = {}): MosaAsset {
+  const cardRow = options.cardList === true && input.fields === "card"
   const fields = (input.business_fields || {}) as JsonValue
   const source = (input.source || {}) as Record<string, unknown>
   const path = String(input.image_path || input.asset || "")
@@ -354,7 +365,12 @@ export function normalizeAsset(input: JsonValue, project = "default"): MosaAsset
   // as 提示词1, so the identical text would only duplicate the tab).
   const modelCaption = String(source.model_caption || "")
   const requestPrompt = String(source.generation_request_prompt || fields.generation_request_prompt || "")
-  const prompt2 = modelCaption || (requestPrompt && requestPrompt.trim() !== String(input.prompt || "").trim() ? requestPrompt : "")
+  // A card row's two texts are cut (MosaAsset.complete), so it carries the
+  // server's verdict on the whole ones instead.
+  const requestDiffers = cardRow
+    ? input.request_prompt_differs === true
+    : requestPrompt.trim() !== String(input.prompt || "").trim()
+  const prompt2 = modelCaption || (requestPrompt && requestDiffers ? requestPrompt : "")
   return {
     id: String(input.id || ""),
     project_id: String(input.project_id || project),
@@ -407,6 +423,7 @@ export function normalizeAsset(input: JsonValue, project = "default"): MosaAsset
     ...(stackPosition != null ? { stack_position: stackPosition } : {}),
     source,
     references: Array.isArray(refs) ? refs as MosaReference[] : [],
+    complete: !cardRow,
   }
 }
 
@@ -428,10 +445,38 @@ export function normalizeAsset(input: JsonValue, project = "default"): MosaAsset
  * mergeAssetDetail, whose inputs really do lack annotations.
  */
 export function mergeGalleryRow(previous: MosaAsset | undefined, row: MosaAsset): MosaAsset {
-  if (previous && !(row.child_asset_ids?.length) && previous.child_asset_ids?.length) {
-    return { ...row, child_asset_ids: previous.child_asset_ids }
+  let merged = keepLoadedText(previous, row)
+  if (previous && !(merged.child_asset_ids?.length) && previous.child_asset_ids?.length) {
+    merged = { ...merged, child_asset_ids: previous.child_asset_ids }
   }
-  return row
+  return merged
+}
+
+/** A card row (texts cut, see MosaAsset.complete) landing on a card whose
+ * complete row is already loaded keeps that row's texts while the asset is
+ * unchanged (same updated_at): the inspector must not fall back to a prefix,
+ * and a copy must not read one. A changed asset takes the card row; whoever
+ * shows it loads the complete row again. */
+export function keepLoadedText(previous: MosaAsset | undefined, row: MosaAsset): MosaAsset {
+  return previous ? withCompleteText(row, previous) : row
+}
+
+/** The card row with the texts of `full`, a complete row of the same asset
+ * version (same updated_at) — the card's sort keys, stack annotations and
+ * everything else stay its own. Any other pairing (an answer older or newer
+ * than the card, a card already complete) leaves the card as it is. */
+export function withCompleteText(row: MosaAsset, full: MosaAsset): MosaAsset {
+  if (row.complete || !full.complete || full.id !== row.id || full.updated_at !== row.updated_at) return row
+  return {
+    ...row,
+    prompt: full.prompt,
+    prompt2: full.prompt2,
+    user_instruction: full.user_instruction,
+    introduction: full.introduction,
+    source: full.source,
+    references: full.references,
+    complete: true,
+  }
 }
 
 /** Derivative widths depend on source aspect ratio: 400/960/1600 are LONGEST
@@ -869,11 +914,14 @@ function assetPagePath(q: AssetQuery, params: URLSearchParams) {
 
 export async function fetchAssetPage(q: AssetQuery, options: { limit?: number; cursor?: string; includeTotal?: boolean; signal?: AbortSignal } = {}): Promise<AssetPage> {
   const params = buildAssetParams(q, { limit: options.limit ?? 100, cursor: options.cursor, includeTotal: options.includeTotal })
+  // The gallery keeps every loaded card in memory: ask for card rows (long
+  // texts cut, see MosaAsset.complete) instead of full asset records.
+  params.set("fields", "card")
   const data = await requestJson<JsonValue>(assetPagePath(q, params), { signal: options.signal })
   const page = (data.page && typeof data.page === "object" ? data.page : {}) as JsonValue
   const stackRaw = data.stack && typeof data.stack === "object" ? (data.stack as JsonValue) : null
   return {
-    assets: (Array.isArray(data.assets) ? data.assets : []).map(item => normalizeAsset(item as JsonValue, q.project)),
+    assets: (Array.isArray(data.assets) ? data.assets : []).map(item => normalizeAsset(item as JsonValue, q.project, { cardList: true })),
     nextCursor: page.nextCursor ? String(page.nextCursor) : null,
     total: page.total == null || !Number.isFinite(Number(page.total)) ? null : Number(page.total),
     revision: data.revision == null ? null : String(data.revision),
@@ -1024,10 +1072,11 @@ export async function fetchGalleryRows(
     const data = await requestJson<JsonValue>("/api/gallery-rows", {
       method: "POST",
       countMutation: false,
-      body: { projectId: query.project, assetIds: chunk, request } as JsonValue,
+      // Card rows, the same shape fetchAssetPage loads (MosaAsset.complete).
+      body: { projectId: query.project, assetIds: chunk, request, fields: "card" } as JsonValue,
     })
     for (const item of Array.isArray(data.rows) ? data.rows : []) {
-      merged.rows.push(normalizeAsset(item as JsonValue, query.project))
+      merged.rows.push(normalizeAsset(item as JsonValue, query.project, { cardList: true }))
     }
     const byId = (data.rowByAssetId && typeof data.rowByAssetId === "object" && !Array.isArray(data.rowByAssetId)
       ? data.rowByAssetId : {}) as JsonValue

@@ -71,6 +71,8 @@ export interface AssetListFilters {
   includeTotal?: boolean;
   boundaryCursor?: string;
   assetIds?: string[];
+  /** Gallery card rows (rowToCardAsset): long texts cut, detail-only fields left out, `fields: "card"`. */
+  cardRows?: boolean;
   [key: string]: unknown;
 }
 

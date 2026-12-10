@@ -13,7 +13,7 @@
 /** The fields a write can answer for. */
 export type AssetField = "tags" | "note"
 
-type AssetCard = { id: string; project_id: string; updated_at: string; tags: string[]; note: string }
+type AssetCard = { id: string; project_id: string; updated_at: string; tags: string[]; note: string; complete?: boolean }
 
 const REVISIONS_KEPT = 500
 
@@ -41,12 +41,17 @@ export function createAssetResponseGate(): AssetResponseGate {
   }
 }
 
-/** The card with only `field` taken from the answer; the later of the two update times is kept. */
+/** The card with only `field` taken from the answer; the later of the two update times is kept.
+ * That later time vouches for `field` alone: a card holding complete texts
+ * (MosaAsset.complete) read at its own, older time is marked incomplete, so
+ * they are read again rather than passed off as the newer version's. */
 export function mergeAssetField<A extends AssetCard>(card: A, updated: A, field: AssetField): A {
-  const later = Date.parse(updated.updated_at) > Date.parse(card.updated_at) ? updated.updated_at : card.updated_at
+  const advanced = Date.parse(updated.updated_at) > Date.parse(card.updated_at)
+  const later = advanced ? updated.updated_at : card.updated_at
+  const stale = advanced && card.complete === true ? { complete: false } : {}
   return field === "tags"
-    ? { ...card, tags: updated.tags, updated_at: later }
-    : { ...card, note: updated.note, updated_at: later }
+    ? { ...card, tags: updated.tags, updated_at: later, ...stale }
+    : { ...card, note: updated.note, updated_at: later, ...stale }
 }
 
 /** True for the card the request was sent for: same project, same asset. */

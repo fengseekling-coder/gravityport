@@ -111,7 +111,27 @@ const FALLBACK_READ_ALLOWANCE = new Set([
   // only present once a note has been saved; the seeded rows have none, and
   // normalizeAsset falls back to "".
   "gallery.curation_note", "detail.curation_note",
+  // input.fields — a gallery list answer marks its card rows (fields=card);
+  // a server that answers with full rows (the JSON backend) has no marker,
+  // and those normalize as complete. Details never read it.
+  "gallery.fields",
 ]);
+
+// The gallery's card rows (GET /api/assets?fields=card, rowToCardAsset) are
+// read with the same fallbacks as full gallery rows ("card.x" is allowed where
+// "gallery.x" is), plus what a card row leaves out on purpose because only the
+// inspector shows it, and the inspector loads the complete row first.
+const CARD_ROW_OMISSIONS = new Set([
+  // references — detail-only (inspector-info resolveReferences); the recipe
+  // history and the complete row supply them.
+  "card.references",
+  // request_prompt_differs — the server's 提示词2 verdict on the whole texts,
+  // sent only when the request prompt differs (absent reads as false); the
+  // seeded rows that are cards have none that differ from their prompt.
+  "card.request_prompt_differs",
+]);
+const cardReadAllowed = (path) => CARD_ROW_OMISSIONS.has(path)
+  || (path.startsWith("card.") && FALLBACK_READ_ALLOWANCE.has(`gallery.${path.slice("card.".length)}`));
 
 // Top-level keys the SQLite gallery rows carry and the legacy JSON backend's
 // rows never will (0.4 retires the JSON backend; a new gap fails the test).
@@ -149,6 +169,7 @@ function setupOnce() {
         await initializeMcp(mcp);
         await waitForImageDerivatives(runtime.url, [IMAGE_A.id, IMAGE_COVER.id, IMAGE_MEMBER.id]);
         const galleryById = await fetchGalleryById(runtime.url);
+        const cardById = await fetchGalleryById(runtime.url, { card: true });
         const detailById = await fetchDetailsById(runtime.url);
         const { normalizeAsset, tempRoot } = await compileNormalizeAsset();
         return {
@@ -156,6 +177,7 @@ function setupOnce() {
           runtime,
           mcp,
           galleryById,
+          cardById,
           detailById,
           normalizeAsset,
           normalizeTempRoot: tempRoot,
@@ -274,8 +296,8 @@ async function writeVideoFixture(filePath) {
   return filePath;
 }
 
-async function fetchGalleryById(baseUrl) {
-  const response = await fetch(`${baseUrl}/api/assets?project=${PROJECT}&limit=250`);
+async function fetchGalleryById(baseUrl, { card = false } = {}) {
+  const response = await fetch(`${baseUrl}/api/assets?project=${PROJECT}&limit=250${card ? "&fields=card" : ""}`);
   assert.equal(response.status, 200);
   const body = await response.json();
   const byId = new Map(body.assets.map((asset) => [asset.id, asset]));
@@ -366,18 +388,18 @@ class ReadRecorder {
   }
 }
 
-test("1. every key normalizeAsset reads exists in the API payloads (gallery and detail)", async () => {
-  const { galleryById, detailById, normalizeAsset } = await setupOnce();
+test("1. every key normalizeAsset reads exists in the API payloads (gallery, card and detail)", async () => {
+  const { galleryById, cardById, detailById, normalizeAsset } = await setupOnce();
   const recorder = new ReadRecorder();
   for (const id of [IMAGE_A.id, VIDEO.id, IMAGE_COVER.id, IMAGE_MEMBER.id]) {
-    for (const [scope, raw] of [["gallery", galleryById.get(id)], ["detail", detailById.get(id)]]) {
+    for (const [scope, raw] of [["gallery", galleryById.get(id)], ["card", cardById.get(id)], ["detail", detailById.get(id)]]) {
       assert.ok(raw, `${scope} payload for ${id} is missing`);
       const proxied = recorder.wrap(raw, scope);
-      normalizeAsset(proxied, PROJECT);
+      normalizeAsset(proxied, PROJECT, { cardList: scope !== "detail" });
     }
   }
   const missing = recorder.missingReads();
-  const unexpected = missing.filter((path) => !FALLBACK_READ_ALLOWANCE.has(path));
+  const unexpected = missing.filter((path) => !FALLBACK_READ_ALLOWANCE.has(path) && !cardReadAllowed(path));
   assert.deepEqual(
     unexpected,
     [],
@@ -386,7 +408,7 @@ test("1. every key normalizeAsset reads exists in the API payloads (gallery and 
 });
 
 test("1b. fields the interface must render carry real server values, not fallback empties", async () => {
-  const { galleryById, detailById, normalizeAsset } = await setupOnce();
+  const { galleryById, cardById, detailById, normalizeAsset } = await setupOnce();
   const expectedKind = new Map([
     [IMAGE_A.id, "image"],
     [VIDEO.id, "video"],
@@ -394,8 +416,8 @@ test("1b. fields the interface must render carry real server values, not fallbac
     [IMAGE_MEMBER.id, "image"],
   ]);
   for (const id of [IMAGE_A.id, VIDEO.id, IMAGE_COVER.id, IMAGE_MEMBER.id]) {
-    for (const raw of [galleryById.get(id), detailById.get(id)]) {
-      const asset = normalizeAsset(raw, PROJECT);
+    for (const [raw, cardList] of [[galleryById.get(id), true], [cardById.get(id), true], [detailById.get(id), false]]) {
+      const asset = normalizeAsset(raw, PROJECT, { cardList });
       assert.equal(asset.id, raw.id, `${id}: id must come from the row, not fall back to ""`);
       assert.ok(asset.name, `${id}: name must resolve (display_name chain), not fall back to ""`);
       assert.equal(asset.name, raw.display_name, `${id}: name comes from the server display_name`);
@@ -415,6 +437,27 @@ test("1b. fields the interface must render carry real server values, not fallbac
       assert.ok(asset.created_at, `${id}: created_at must stay non-empty`);
     }
   }
+});
+
+test("1c. a card row normalizes to the full row's asset, texts and complete flag aside", async () => {
+  const { galleryById, cardById, normalizeAsset } = await setupOnce();
+  for (const id of [IMAGE_A.id, VIDEO.id, IMAGE_COVER.id, IMAGE_MEMBER.id]) {
+    const full = normalizeAsset(galleryById.get(id), PROJECT, { cardList: true });
+    const card = normalizeAsset(cardById.get(id), PROJECT, { cardList: true });
+    assert.equal(full.complete, true, `${id}: a full row is complete`);
+    assert.equal(card.complete, false, `${id}: a card row is not`);
+    // The seeded prompts are shorter than the cut, so they arrive whole.
+    assert.equal(card.prompt, full.prompt, `${id}: prompt`);
+    for (const key of Object.keys(full)) {
+      if (["complete", "references", "source"].includes(key)) continue;
+      assert.deepEqual(card[key], full[key], `${id}: ${key} must match the full row`);
+    }
+    for (const [key, value] of Object.entries(card.source)) {
+      assert.deepEqual(value, full.source[key], `${id}: source.${key} is the full row's`);
+    }
+  }
+  assert.deepEqual(normalizeAsset(cardById.get(IMAGE_A.id), PROJECT, { cardList: true }).references, [], "references are detail-only");
+  assert.equal(normalizeAsset(galleryById.get(IMAGE_A.id), PROJECT).references.length, REFERENCES.length);
 });
 
 test("2. MCP compact fields agree with the API rows for the same assets", async () => {

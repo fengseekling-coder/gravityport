@@ -127,6 +127,7 @@ describe("fetchAssetPage query mapping", () => {
       assert.equal(url.searchParams.get("source"), "web-chatgpt");
       assert.equal(url.searchParams.get("group"), "灵感收集");
       assert.equal(url.searchParams.get("limit"), "42");
+      assert.equal(url.searchParams.get("fields"), "card", "the gallery asks for card rows");
       assert.equal(page.total, 7);
       assert.equal(page.nextCursor, "cur-1");
       assert.equal(page.revision, "r9");
@@ -159,6 +160,7 @@ describe("fetchAssetPage query mapping", () => {
       assert.equal(stackUrl.searchParams.get("includeTotal"), "0");
       assert.equal(stackUrl.searchParams.get("cursor"), "cur-1");
       assert.equal(stackUrl.searchParams.get("view"), null, "stack members are the raw collection");
+      assert.equal(stackUrl.searchParams.get("fields"), "card", "stack pages are card rows too");
     } finally {
       globalThis.fetch = originalFetch;
     }
@@ -186,6 +188,111 @@ describe("fetchAssetPage query mapping", () => {
     }
   });
 });
+
+describe("gallery card rows (MosaAsset.complete)", () => {
+  const cardRow = (id, extra = {}) => adapterModule.normalizeAsset({
+    id, fields: "card", prompt: "cut prompt", updated_at: "2026-12-10T10:00:00.000Z",
+    source: { type: "web-chatgpt", model_caption: "cut caption" }, ...extra,
+  }, "default", { cardList: true })
+  const fullRow = (id, extra = {}) => adapterModule.normalizeAsset({
+    id, prompt: "cut prompt and the rest of it", updated_at: "2026-12-10T10:00:00.000Z",
+    source: { type: "web-chatgpt", model_caption: "cut caption and more", page_url: "https://example.invalid/c/1" },
+    references: [{ reference_id: "r1" }], business_fields: { introduction: "whole introduction" }, ...extra,
+  })
+
+  it("marks card rows incomplete and every other row complete", () => {
+    assert.equal(cardRow("a").complete, false)
+    assert.equal(fullRow("a").complete, true)
+    assert.equal(adapterModule.normalizeAsset({ id: "legacy" }).complete, true, "rows without the marker (detail, JSON backend) are complete")
+    assert.equal(adapterModule.normalizeAsset({ id: "own-key", fields: "card" }).complete, true,
+      "outside a gallery list answer the marker can only be the asset's own metadata key")
+  })
+
+  it("keeps a loaded complete row's texts when an unchanged card row lands on it", () => {
+    const loaded = fullRow("a", { child_asset_ids: ["c1"] })
+    const merged = adapterModule.mergeGalleryRow(loaded, cardRow("a", { favorite: true }))
+    assert.equal(merged.complete, true)
+    assert.equal(merged.prompt, "cut prompt and the rest of it")
+    assert.equal(merged.prompt2, "cut caption and more")
+    assert.equal(merged.introduction, "whole introduction")
+    assert.deepEqual(merged.references, [{ reference_id: "r1" }])
+    assert.equal(merged.source.page_url, "https://example.invalid/c/1")
+    assert.equal(merged.favorite, true, "the fresh row's own fields still win")
+    assert.deepEqual(merged.child_asset_ids, ["c1"])
+  })
+
+  it("takes the card row when the asset changed, or when nothing complete was loaded", () => {
+    const loaded = fullRow("a")
+    const changed = cardRow("a", { updated_at: "2026-12-10T11:00:00.000Z" })
+    assert.equal(adapterModule.mergeGalleryRow(loaded, changed), changed)
+    const previousCard = cardRow("a")
+    const next = cardRow("a", { favorite: true })
+    assert.equal(adapterModule.mergeGalleryRow(previousCard, next), next)
+    const complete = fullRow("a", { favorite: true })
+    assert.equal(adapterModule.mergeGalleryRow(loaded, complete), complete, "a complete row always wins")
+  })
+
+  it("puts complete texts only onto a card of the same version, keeping the card's own keys", () => {
+    const card = cardRow("a", { stack_position: 2, node_sort: { createdAt: "x", sortName: "n", searchScore: null } })
+    const full = { ...fullRow("a"), complete: true }
+    const merged = adapterModule.withCompleteText(card, full)
+    assert.equal(merged.complete, true)
+    assert.equal(merged.prompt, "cut prompt and the rest of it")
+    assert.deepEqual(merged.references, [{ reference_id: "r1" }])
+    assert.equal(merged.stack_position, 2, "the card's stack position stays")
+    assert.equal(merged.node_sort.sortName, "n", "the card's sort keys stay")
+    const older = { ...fullRow("a", { updated_at: "2026-12-10T09:00:00.000Z" }), complete: true }
+    assert.equal(adapterModule.withCompleteText(card, older), card, "an older answer never lands on a newer card")
+    const newer = { ...fullRow("a", { updated_at: "2026-12-10T11:00:00.000Z" }), complete: true }
+    assert.equal(adapterModule.withCompleteText(card, newer), card, "a newer answer waits for its own card")
+    assert.equal(adapterModule.withCompleteText(card, cardRow("a")), card, "a card never completes a card")
+  })
+
+  it("shows 提示词2 on a card row from the server's verdict on the whole texts", () => {
+    const legacy = (extra) => adapterModule.normalizeAsset({
+      id: "old", fields: "card", prompt: "same first part",
+      source: { type: "web-chatgpt", generation_request_prompt: "same first part" }, ...extra,
+    }, "default", { cardList: true })
+    assert.equal(legacy({ request_prompt_differs: true }).prompt2, "same first part", "the cut texts look equal but the whole ones differ")
+    assert.equal(legacy({}).prompt2, "", "no verdict: the whole texts are the same")
+    const full = adapterModule.normalizeAsset({
+      id: "old", prompt: "same first part", source: { generation_request_prompt: "same first part and a different end" },
+    })
+    assert.equal(full.prompt2, "same first part and a different end", "full rows still compare the texts themselves")
+  })
+
+  it("reads the single asset as complete whatever its own metadata says", async () => {
+    const originalFetch = globalThis.fetch
+    globalThis.fetch = async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ asset: {
+      id: "a", fields: "card", prompt: "whole", source: { generation_request_prompt: "a different request" },
+    } }) })
+    try {
+      const asset = await adapterModule.fetchAsset("default", "a")
+      assert.equal(asset.complete, true)
+      assert.equal(asset.prompt2, "a different request", "提示词2 is judged on its own texts, not as a card")
+    } finally {
+      globalThis.fetch = originalFetch
+    }
+  })
+
+  it("asks the reconcile endpoint for card rows", async () => {
+    const originalFetch = globalThis.fetch
+    const bodies = []
+    globalThis.fetch = async (_input, init) => {
+      bodies.push(JSON.parse(String(init?.body || "{}")))
+      return { ok: true, status: 200, text: async () => JSON.stringify({ rows: [{ id: "a", fields: "card" }], rowByAssetId: { a: "a" }, afterCursorRowIds: [], total: 1 }) }
+    }
+    try {
+      const rows = await adapterModule.fetchGalleryRows({
+        project: "default", q: "", sort: "newest", scope: "all", mediaKind: "all",
+      }, ["a"], null, [])
+      assert.equal(bodies[0].fields, "card")
+      assert.equal(rows.rows[0].complete, false)
+    } finally {
+      globalThis.fetch = originalFetch
+    }
+  })
+})
 
 describe("batch mutations", () => {
   it("surfaces a partial trash failure as counts, never as a full success", async () => {

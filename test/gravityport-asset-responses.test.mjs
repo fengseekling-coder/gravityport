@@ -62,6 +62,19 @@ describe("asset responses", () => {
     assert.equal(tagsOnly.updated_at, "2026-12-04T10:00:00.000Z");
   });
 
+  it("marks loaded complete texts stale when the answer moves the update time on", () => {
+    // MosaAsset.complete: the newer update time vouches for the one field
+    // only; the prompt the card holds was read at its own, older time.
+    const complete = card({ complete: true });
+    const later = mergeAssetField(complete, card({ tags: ["x", "y"], updated_at: "2026-12-04T10:00:03.000Z" }), "tags");
+    assert.equal(later.complete, false);
+    assert.equal(later.updated_at, "2026-12-04T10:00:03.000Z");
+    const same = mergeAssetField(complete, card({ note: "新", updated_at: "2026-12-04T10:00:00.000Z" }), "note");
+    assert.equal(same.complete, true, "an answer at the card's own time keeps it complete");
+    const plain = mergeAssetField(card(), card({ tags: ["y"], updated_at: "2026-12-04T10:00:03.000Z" }), "tags");
+    assert.equal("complete" in plain, false, "a card without the flag gets none");
+  });
+
   it("matches a card by project and id", () => {
     assert.equal(isCardOf(card(), "default", "a"), true);
     assert.equal(isCardOf(card({ project_id: "client" }), "default", "a"), false, "an asset of another project with the same id");
