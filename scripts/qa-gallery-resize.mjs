@@ -1,3 +1,4 @@
+import { DISABLEABLE_BRIDGES } from "../lib/runtime-bridges.mjs";
 import "../lib/apply-env-aliases.mjs";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -119,7 +120,7 @@ async function connect() {
     ...(process.env.MOSA_RESIZE_QA_EXECUTABLE ? [] : [root]),
   ], { cwd: root, env: { ...process.env, MOSA_LIBRARY_DIR: libraryDir, MOSA_USER_DATA: userData,
     MOSA_RUNTIME_MODE: "qa", MOSA_QA_RUN: "1", MOSA_DESKTOP_PORT: String(desktopPort),
-    MOSA_DISABLE_BRIDGES: "cowart,cowartDiscovery,codex,grok" }, stdio: ["ignore", "pipe", "pipe"] });
+    MOSA_DISABLE_BRIDGES: DISABLEABLE_BRIDGES.join(",") }, stdio: ["ignore", "pipe", "pipe"] });
   child.stdout.on("data", (chunk) => { output = (output + chunk).slice(-6000); });
   child.stderr.on("data", (chunk) => { output = (output + chunk).slice(-6000); });
   await once(child, "spawn");

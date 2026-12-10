@@ -3,6 +3,7 @@
 // 不花一分钱）。不可信发送方六个通道都 { ok: false }、假 fetch 没被调、库里没
 // 有新 run；报价的 8 种 blocked 各一条；所有返回值 stringify 后搜不到假密钥。
 // 台账（F 节）的 1000 次小额与 50 并发也在这里。
+import { DISABLEABLE_BRIDGES } from "../lib/runtime-bridges.mjs";
 import assert from "node:assert/strict";
 import http from "node:http";
 import { mkdtemp, writeFile, mkdir } from "node:fs/promises";
@@ -119,7 +120,7 @@ async function makeDeps(t, { key = FAKE_CLAUDE_KEY, autoSelect = "claude", crede
     grokSessionsDir: join(root, "grok-sessions"),
     cowartCanvasDir: join(root, "cowart-canvas"),
     cowartRegistryPath: join(root, "state", "cowart-projects.json"),
-    disabledBridges: ["cowart", "cowartDiscovery", "codex", "grok"],
+    disabledBridges: [...DISABLEABLE_BRIDGES],
     // 中图由测试自己用旁路 store 生成（drainDerivatives）。服务的例行维护（启动后
     // 1.8 秒：清理没被引用的中图，再启动它自己的中图生成）会和旁路生成抢同
     // 一批文件——把刚写好的中图当孤儿删掉，或两边同时改名同一个文件。测试

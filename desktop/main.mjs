@@ -1423,7 +1423,8 @@ function startBridgeNotificationPoll(runtimePort, clientToken = "") {
       const codexImported = Number(data.codex?.totalImported || 0);
       const cowartImported = Number(data.cowart?.totalImported || 0);
       const grokImported = Number(data.grok?.totalImported || 0);
-      const totalImported = codexImported + cowartImported + grokImported;
+      const jimengImported = Number(data.jimengDesktop?.totalImported || 0);
+      const totalImported = codexImported + cowartImported + grokImported + jimengImported;
       if (lastImportedCount > 0 && totalImported > lastImportedCount) {
         const delta = totalImported - lastImportedCount;
         const body = getNotificationTextForAssetsImported(delta, currentLocale);

@@ -9,6 +9,7 @@
 // desktop shell via CDP, where the trash state is rebuilt through real UI
 // operations (select -> context menu -> confirm) and the line is emptied for
 // real at the end.
+import { DISABLEABLE_BRIDGES } from "../../lib/runtime-bridges.mjs";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { join } from "node:path";
@@ -217,7 +218,7 @@ async function runDesktopPhase(ctx, ids) {
       MOSA_CLIENT_TOKEN: ctx.token,
       MOSA_LIBRARY_DIR: ctx.libraryDir,
       MOSA_USER_DATA: ctx.userDataDir,
-      MOSA_DISABLE_BRIDGES: "cowart,cowartDiscovery,codex,grok",
+      MOSA_DISABLE_BRIDGES: DISABLEABLE_BRIDGES.join(","),
       MOSA_PROJECT_DIR: ctx.rootDir,
       MOSA_DESKTOP_PORT: String(port),
       CODEX_GENERATED_IMAGES_DIR: join(guiRoot, "generated-images"),

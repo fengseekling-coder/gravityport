@@ -1,3 +1,4 @@
+import { DISABLEABLE_BRIDGES } from "../lib/runtime-bridges.mjs";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
@@ -12,7 +13,7 @@ const initialPackageLock = readFileSync(join(root, "package-lock.json"), "utf8")
 
 const POLLUTED = {
   MOSA_LIBRARY_DIR: "/private/tmp/mosa-polluted-library",
-  MOSA_DISABLE_BRIDGES: "cowart,cowartDiscovery,codex,grok",
+  MOSA_DISABLE_BRIDGES: DISABLEABLE_BRIDGES.join(","),
   MOSA_PORT: "49991",
   MOSA_DESKTOP_PORT: "49992",
   MOSA_COWART_REGISTRY: "/private/tmp/mosa-invalid-registry.json",

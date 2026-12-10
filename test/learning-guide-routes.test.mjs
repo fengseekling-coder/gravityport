@@ -3,6 +3,7 @@
 // for success and failure, plus the boundary: a browser-extension token never
 // reaches them (they are not in bridge-routes' WEB_CAPTURE_API_PATHS), same as
 // the 459 learning-library routes. None of the routes touch money or keys.
+import { DISABLEABLE_BRIDGES } from "../lib/runtime-bridges.mjs";
 import assert from "node:assert/strict";
 import http from "node:http";
 import { mkdtemp } from "node:fs/promises";
@@ -80,7 +81,7 @@ test("learning-guide routes answer per contract and stay out of the extension al
     grokSessionsDir: join(root, "grok-sessions"),
     cowartCanvasDir: join(root, "cowart-canvas"),
     cowartRegistryPath: join(root, "state", "cowart-projects.json"),
-    disabledBridges: ["cowart", "cowartDiscovery", "codex", "grok"],
+    disabledBridges: [...DISABLEABLE_BRIDGES],
     clientToken: CLIENT_TOKEN,
     webCaptureToken: CAPTURE_TOKEN,
   });

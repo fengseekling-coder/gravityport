@@ -13,7 +13,7 @@ npm ci
 npm start
 ```
 
-The default address is `http://127.0.0.1:43517`. This process starts the Codex bridge, the ChatGPT desktop-app conversation tracker (it reads `.codex-global-state.json` in the Codex home folder and keeps its state in `<library>/.chatgpt-desktop-sync.json`; see [PRIVACY.md](../PRIVACY.md#chatgpt-desktop-app-conversations)), Grok media bridge, Cowart bridge, Cowart discovery, the hourly Trash purge, and the derivative worker. New media is collected only while the service is running.
+The default address is `http://127.0.0.1:43517`. This process starts the Codex bridge, the ChatGPT desktop-app conversation tracker (it reads `.codex-global-state.json` in the Codex home folder and keeps its state in `<library>/.chatgpt-desktop-sync.json`; see [PRIVACY.md](../PRIVACY.md#chatgpt-desktop-app-conversations)), Grok media bridge, the Jimeng desktop save-record bridge, Cowart bridge, Cowart discovery, the hourly Trash purge, and the derivative worker. New media is collected only while the service is running.
 
 ### Managed local service
 
@@ -35,7 +35,7 @@ The packaged/Desktop runtime supplies these values automatically: it persists on
 
 A standalone runtime refuses extension pairing unless `MOSA_WEB_CAPTURE_PAIR=auto` is set; otherwise enter the address and Token on the extension's options page. The extension auto-discovers only ports `43517`–`43521`. Scripted POST/PATCH/DELETE calls to `/api/*` need the `x-mosa-client-token` header; set a stable `MOSA_CLIENT_TOKEN` for them, since the token is otherwise random per start. The browser UI receives its own HttpOnly session cookie and needs no token.
 
-Per-source location overrides (`CODEX_HOME`, `CODEX_GENERATED_IMAGES_DIR`, `CODEX_SESSIONS_DIR`, `GROK_SESSIONS_DIR`, `COWART_MOSA_CANVAS_DIR`, `MOSA_COWART_REGISTRY_PATH`) and `GRAVITYPORT_DISABLE_BRIDGES` (`codex`, `grok`, `cowart`, `cowartDiscovery`) are listed in [ARCHITECTURE.md](../ARCHITECTURE.md#8-配置与隐私边界).
+Per-source location overrides (`CODEX_HOME`, `CODEX_GENERATED_IMAGES_DIR`, `CODEX_SESSIONS_DIR`, `GROK_SESSIONS_DIR`, `MOSA_JIMENG_DESKTOP_DIR`, `COWART_MOSA_CANVAS_DIR`, `MOSA_COWART_REGISTRY_PATH`) and `GRAVITYPORT_DISABLE_BRIDGES` (`codex`, `grok`, `jimengDesktop`, `cowart`, `cowartDiscovery`) are listed in [ARCHITECTURE.md](../ARCHITECTURE.md#8-配置与隐私边界).
 
 ### Desktop shell
 
@@ -205,6 +205,7 @@ Expected conditions:
 - Codex bridge diagnostics expose independent `watchingImages` and `watchingSessions` flags. `pendingSessionResults` is the number of generation events still waiting for a standard file or recoverable session result, and `lastSessionBytesRead` shows how many JSONL bytes the most recent incremental scan actually consumed.
 - Standard files under `generated_images` are always preferred. Session-result recovery is only a fallback when the standard file is unavailable; recovered bytes are validated and staged inside GravityPort's private assets area, then copied into the library and removed from staging.
 - `grok.sessionsDir` points at the configured Grok sessions root (default `~/.grok/sessions`).
+- `jimengDesktop.registryDir` points at the Jimeng desktop app's save-record folder (default `~/Library/Application Support/dreamina-desktop/local-outputs` on macOS, `%APPDATA%\dreamina-desktop\local-outputs` on Windows). `sourceFound: false` means no account there has auto-save turned on; `unsupportedVersion: true` means the app writes a record version GravityPort does not read yet. Disable the channel with `GRAVITYPORT_DISABLE_BRIDGES=jimengDesktop`.
 - `lastError` is empty or `null`.
 - `cowartDiscovery` is enabled when the service can read local Codex session records.
 - `webCapture.enabled` is true only when the active runtime has a local ingest Token and at least one approved extension origin. A standalone `npm start` runtime gets those values from explicit configuration; Packaged Desktop provisions them automatically for its fixed extension identities. Its providers list should contain `chatgpt`, `gemini`, `flow`, `google-ai-studio`, `jimeng`, and `midjourney`.

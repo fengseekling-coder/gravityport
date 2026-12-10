@@ -1,3 +1,4 @@
+import { DISABLEABLE_BRIDGES } from "../lib/runtime-bridges.mjs";
 import assert from "node:assert/strict";
 import { readFileSync as readFileSyncForMainSources, readdirSync as readdirSyncForMainSources } from "node:fs";
 import { createHash } from "node:crypto";
@@ -198,7 +199,9 @@ test("preload path, module format, security settings, and API surface are stable
   // 任务 318 更新：加 @electron-forge/plugin-fuses 8.0.1 与 @electron/fuses 2.1.3
   // （打包保险丝：RunAsNode 保持、NodeOptions/Inspect 关、asar 完整性开）。
   // 12-02 Dependabot 告警 #28：@electron/asar 4.3.1→4.3.4（打包用的 glob 13→14.0.7）。
-  assert.equal(sha256(JSON.stringify(manifest.devDependencies)), "f50bccd330006d95b701303ef1d7861b9d812ac8a8f110cc054aa2b583d65e32", "package.json devDependencies were not changed by this phase");
+  // 12-10 依赖安全告警清零：eslint ^10.7.0→^10.16.0（随带 minimatch 11）；同批在 overrides
+  // 里让 @electron/rebuild 用 node-gyp 13（tar 8），c8 的 test-exclude 用 glob 14 与 minimatch 11。
+  assert.equal(sha256(JSON.stringify(manifest.devDependencies)), "15a75f5f39bda8cbacdf509c27cd673657f83a384bd34be8dbe7b8ab1b9d4c85", "package.json devDependencies were not changed by this phase");
   assertPackageLockMatchesManifest(lockfile, manifest, "package-lock.json must preserve dependency identity");
   assert.doesNotMatch(packageJson, /electron-preload-runtime-contract/);
 });
@@ -343,7 +346,7 @@ test("real Electron preload smoke (opt-in)", { skip: process.env.MOSA_ELECTRON_P
       MOSA_RUNTIME_MODE: "qa",
       MOSA_QA_RUN: "1",
       MOSA_DESKTOP_PORT: String(desktopPort),
-      MOSA_DISABLE_BRIDGES: "cowart,cowartDiscovery,codex,grok",
+      MOSA_DISABLE_BRIDGES: DISABLEABLE_BRIDGES.join(","),
       ...isolatedSourceEnv(userDataDir),
       ELECTRON_ENABLE_LOGGING: "1",
     },

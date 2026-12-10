@@ -14,6 +14,7 @@ export function isolatedSourceOptions(root) {
     codexSessionsDir: join(root, "codex-sessions"),
     codexThreadHistoryDir: join(root, "codex-thread-history"),
     grokSessionsDir: join(root, "grok-sessions"),
+    jimengDesktopDir: join(root, "jimeng-desktop-receipts"),
     cowartCanvasDir: join(root, "cowart-canvas"),
     cowartRegistryPath: join(root, "cowart-state", "cowart-projects.json"),
   };
@@ -29,5 +30,6 @@ export function isolatedSourceEnv(root) {
   return {
     CODEX_HOME: join(root, "codex-home"),
     GROK_SESSIONS_DIR: join(root, "grok-sessions"),
+    MOSA_JIMENG_DESKTOP_DIR: join(root, "jimeng-desktop-receipts"),
   };
 }

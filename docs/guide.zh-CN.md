@@ -174,6 +174,10 @@ ChatGPT 桌面应用（现在也承载 Codex）里聊天生成的图片不会写
 
 Prompt 优先级：仅在工具调用与 tool_result 能匹配到该媒体路径时使用工具参数 Prompt；匹配成功但工具未带 prompt 时，才对该条结果回退会话用户指令；孤儿媒体或无法匹配时标记为不可用。视频按原始文件归档与提供服务，不经 sharp/ffmpeg 转码；界面使用原生视频播放；要在系统文件管理器里定位文件，点检视器底部的「素材路径」（打不开时改为复制路径），右键「复制路径」只复制路径。
 
+### 即梦桌面版
+
+在即梦桌面版的设置里开启「自动保存到本地」后，GravityPort 会读取即梦自己的保存记录（macOS 为 `~/Library/Application Support/dreamina-desktop/local-outputs/`，Windows 为 `%APPDATA%\dreamina-desktop\local-outputs\`，可用 `MOSA_JIMENG_DESKTOP_DIR` 覆盖），只收记录里点名的图片和视频，不会扫描你选的保存文件夹，也不会修改即梦的任何文件。作品按即梦的会话或画布项目归入堆叠；桌面版不提供提示词，在网页版使用扩展时会按同一作品自动补上。macOS 第一次读取「下载」等受保护文件夹时系统会询问权限。设置 `GRAVITYPORT_DISABLE_BRIDGES=jimengDesktop` 可关闭这条收录通道。
+
 ### Cowart 画布
 
 GravityPort 始终监听 Codex 根下的专用画布 `<CODEX_HOME>/cowart-data/mosa/`；未设置 `CODEX_HOME` 时就是用户默认的 `.codex/cowart-data/mosa/`。其他项目必须先在 Codex 中真实打开 Cowart 画布；GravityPort 从本地启动记录识别项目，验证 `<项目>/canvas/` 的画布标记后才加入允许列表并监听。

@@ -4,6 +4,7 @@
 // browser-extension token never reaches these routes (they are not in
 // bridge-routes' WEB_CAPTURE_API_PATHS, so the client-token gate covers them
 // exactly like every other non-public API path).
+import { DISABLEABLE_BRIDGES } from "../lib/runtime-bridges.mjs";
 import assert from "node:assert/strict";
 import http from "node:http";
 import { mkdtemp } from "node:fs/promises";
@@ -67,7 +68,7 @@ test("learning-library routes answer per contract and stay out of the extension 
     grokSessionsDir: join(root, "grok-sessions"),
     cowartCanvasDir: join(root, "cowart-canvas"),
     cowartRegistryPath: join(root, "state", "cowart-projects.json"),
-    disabledBridges: ["cowart", "cowartDiscovery", "codex", "grok"],
+    disabledBridges: [...DISABLEABLE_BRIDGES],
     clientToken: CLIENT_TOKEN,
     webCaptureToken: CAPTURE_TOKEN,
   });

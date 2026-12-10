@@ -64,6 +64,7 @@ test("either bridge name disables bridges, and the new name wins", () => {
   assert.deepEqual(parseDisabledBridges({ env: {} }), []);
   assert.deepEqual(parseDisabledBridges({ env: { MOSA_DISABLE_BRIDGES: "codex" } }), ["codex"]);
   assert.deepEqual(parseDisabledBridges({ env: { GRAVITYPORT_DISABLE_BRIDGES: "codex,grok" } }), ["codex", "grok"]);
+  assert.deepEqual(parseDisabledBridges({ env: { GRAVITYPORT_DISABLE_BRIDGES: "jimengDesktop" } }), ["jimengDesktop"]);
   assert.deepEqual(
     parseDisabledBridges({ env: { GRAVITYPORT_DISABLE_BRIDGES: "grok", MOSA_DISABLE_BRIDGES: "codex,cowart" } }),
     ["grok"],

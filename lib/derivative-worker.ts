@@ -6,6 +6,10 @@ import { VIDEO_EXTENSIONS } from "./library-location.mjs";
 import type { PaletteColor } from "./image-palette.js";
 
 const DEFAULT_CONCURRENCY = 2;
+/** An idle processor child exits after this long; the next job starts a new
+ * one. A parked child keeps 25–55 MB (V8 plus libvips and its operation
+ * cache) for work that arrives in bursts: imports and derivative backfills. */
+export const DERIVATIVE_PROCESSOR_IDLE_MS = 60_000;
 const MAX_CLAIM_BACKOFF_MS = 30000;
 const DERIVATIVE_PROCESSOR_PATH = fileURLToPath(new URL("./derivative-processor.js", import.meta.url));
 
@@ -99,14 +103,37 @@ async function createProcessorTransport(): Promise<ProcessorTransport> {
   };
 }
 
-export function createDerivativeProcessor(): DerivativeProcessor {
+export function createDerivativeProcessor(options: { idleMs?: number } = {}): DerivativeProcessor {
   let transport: ProcessorTransport | null = null;
   let starting: Promise<ProcessorTransport> | null = null;
   let generation = 0;
+  const idleMs = Math.max(0, Number(options.idleMs ?? DERIVATIVE_PROCESSOR_IDLE_MS) || 0);
+  let idleTimer: ReturnType<typeof setTimeout> | null = null;
   const pending = new Map<string, {
     resolve: (result: DerivativeProcessorResult) => void;
     reject: (error: Error) => void;
   }>();
+
+  function cancelIdleStop() {
+    if (idleTimer) clearTimeout(idleTimer);
+    idleTimer = null;
+  }
+
+  /** Once no job is pending, stop the child after idleMs. The generation bump
+   * makes its exit a planned one, and the next job forks a fresh child. */
+  function armIdleStop() {
+    cancelIdleStop();
+    if (!idleMs || !transport || pending.size !== 0) return;
+    idleTimer = setTimeout(() => {
+      idleTimer = null;
+      if (pending.size !== 0 || !transport || starting) return;
+      generation += 1;
+      const doomed = transport;
+      transport = null;
+      try { doomed.kill(); } catch {}
+    }, idleMs);
+    idleTimer.unref?.();
+  }
 
   function rejectPending(error: Error) {
     const requests = [...pending.values()];
@@ -122,6 +149,7 @@ export function createDerivativeProcessor(): DerivativeProcessor {
       const request = pending.get(response.requestId);
       if (!request) return;
       pending.delete(response.requestId);
+      armIdleStop();
       if (response.ok === true && response.result && typeof response.result === "object") {
         request.resolve(response.result as DerivativeProcessorResult);
       } else {
@@ -164,6 +192,7 @@ export function createDerivativeProcessor(): DerivativeProcessor {
 
   return {
     async process(job) {
+      cancelIdleStop();
       const child = await ensureTransport();
       const requestId = randomUUID();
       return new Promise<DerivativeProcessorResult>((resolveResult, rejectResult) => {
@@ -181,11 +210,13 @@ export function createDerivativeProcessor(): DerivativeProcessor {
           });
         } catch (error) {
           pending.delete(requestId);
+          armIdleStop();
           rejectResult(error instanceof Error ? error : new Error(String(error)));
         }
       });
     },
     async close() {
+      cancelIdleStop();
       const child = transport || await starting?.catch(() => null) || null;
       generation += 1;
       transport = null;

@@ -9,6 +9,7 @@
 //   object-fit: contain (whole image visible, never distorted).
 // - Hidden web-driver windows never paint, so the task-report screenshot runs
 //   against the real desktop shell via CDP (the viewer-video-controls way).
+import { DISABLEABLE_BRIDGES } from "../../lib/runtime-bridges.mjs";
 import { mkdir, readFile, rm } from "node:fs/promises";
 import { createServer } from "node:net";
 import { join } from "node:path";
@@ -193,7 +194,7 @@ async function runDesktopPhase(ctx) {
       MOSA_CLIENT_TOKEN: ctx.token,
       MOSA_LIBRARY_DIR: ctx.libraryDir,
       MOSA_USER_DATA: ctx.userDataDir,
-      MOSA_DISABLE_BRIDGES: "cowart,cowartDiscovery,codex,grok",
+      MOSA_DISABLE_BRIDGES: DISABLEABLE_BRIDGES.join(","),
       MOSA_PROJECT_DIR: ctx.rootDir,
       MOSA_DESKTOP_PORT: String(port),
       CODEX_GENERATED_IMAGES_DIR: join(guiRoot, "generated-images"),

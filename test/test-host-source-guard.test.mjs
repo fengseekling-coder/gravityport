@@ -56,7 +56,8 @@ test("the npm test preload records the real host source roots and drops shell ov
   const roots = String(process.env[TEST_HOST_SOURCE_ROOTS_ENV] || "").split(delimiter);
   assert.ok(roots.includes(join(homedir(), ".codex")), "the real ~/.codex must be a recorded host root");
   assert.ok(roots.includes(join(homedir(), ".grok")), "the real ~/.grok must be a recorded host root");
-  for (const name of ["CODEX_HOME", "CODEX_SESSIONS_DIR", "CODEX_GENERATED_IMAGES_DIR", "CODEX_THREAD_HISTORY_DIR", "GROK_SESSIONS_DIR", "COWART_MOSA_CANVAS_DIR", "MOSA_COWART_REGISTRY_PATH"]) {
+  assert.ok(roots.some((root) => root.endsWith("dreamina-desktop")), "the real Jimeng desktop user-data folder must be a recorded host root");
+  for (const name of ["CODEX_HOME", "CODEX_SESSIONS_DIR", "CODEX_GENERATED_IMAGES_DIR", "CODEX_THREAD_HISTORY_DIR", "GROK_SESSIONS_DIR", "MOSA_JIMENG_DESKTOP_DIR", "COWART_MOSA_CANVAS_DIR", "MOSA_COWART_REGISTRY_PATH"]) {
     assert.equal(process.env[name], undefined, `${name} from the developer's shell must not reach tests`);
   }
 });

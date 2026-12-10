@@ -17,6 +17,7 @@
 // The renderer runs fully production code and cannot tell the doubles from
 // the real main process; a second reload makes the mount-time subscription
 // query the doubles.
+import { DISABLEABLE_BRIDGES } from "../../lib/runtime-bridges.mjs";
 import { rm, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createServer } from "node:http";
@@ -82,7 +83,7 @@ export async function run(ctx) {
       MOSA_CLIENT_TOKEN: ctx.token,
       MOSA_LIBRARY_DIR: ctx.libraryDir,
       MOSA_USER_DATA: ctx.userDataDir,
-      MOSA_DISABLE_BRIDGES: "cowart,cowartDiscovery,codex,grok",
+      MOSA_DISABLE_BRIDGES: DISABLEABLE_BRIDGES.join(","),
       MOSA_PROJECT_DIR: ctx.rootDir,
       MOSA_DESKTOP_PORT: String(port),
     },

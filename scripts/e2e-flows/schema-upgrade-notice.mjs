@@ -10,6 +10,7 @@
 //   the dialog without a restart, via the library-backfilled announcement;
 // - two desktop-shell screenshots (zh/en) of the dialog land in the
 //   350-dialog-*.png files the task names (kept with MOSA_E2E_SHOT_COPY_TO).
+import { DISABLEABLE_BRIDGES } from "../../lib/runtime-bridges.mjs";
 import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
@@ -326,7 +327,7 @@ async function captureDesktopDialog({ ctx, executable, libraryDir, userDataDir, 
       MOSA_CLIENT_TOKEN: ctx.token,
       MOSA_LIBRARY_DIR: libraryDir,
       MOSA_USER_DATA: userDataDir,
-      MOSA_DISABLE_BRIDGES: "cowart,cowartDiscovery,codex,grok",
+      MOSA_DISABLE_BRIDGES: DISABLEABLE_BRIDGES.join(","),
       MOSA_PROJECT_DIR: ctx.rootDir,
       MOSA_DESKTOP_PORT: String(port),
     },

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { DISABLEABLE_BRIDGES } from "../lib/runtime-bridges.mjs";
 import "../lib/apply-env-aliases.mjs";
 // Task 127: OS-level input smoke against the packaged macOS app.
 //
@@ -64,7 +65,7 @@ async function main() {
       MOSA_DESKTOP_PORT: String(port),
       MOSA_USER_DATA: userData,
       MOSA_QA_RUN: "1",
-      MOSA_DISABLE_BRIDGES: "cowart,cowartDiscovery,codex,grok",
+      MOSA_DISABLE_BRIDGES: DISABLEABLE_BRIDGES.join(","),
     },
     stdio: ["ignore", "pipe", "pipe"],
   });

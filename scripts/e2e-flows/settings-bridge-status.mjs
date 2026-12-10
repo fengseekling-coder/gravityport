@@ -12,6 +12,12 @@
 // error state are taken through CDP. Restoring the permission must flip the
 // row back to 正在收录.
 //
+// The Jimeng desktop bridge is ON too, pointed at a temp save-record folder
+// that holds only an account record with auto-save off: its row must read
+// 未找到即梦记录 with the way to switch auto-save on. A record naming one saved
+// PNG then lands through the app's own order (file first, record replaced
+// atomically) and the row must flip to 正在收录 · 最近收到.
+//
 // Assertions run in a persistent hidden Electron window
 // (scripts/e2e-flows/_bridge-status-window.mjs) driven over CDP: the flow
 // needs to change files on disk between page checks, which the one-shot
@@ -20,7 +26,8 @@
 // CODEX_* environment variables — a desktop round would scan the real
 // ~/.codex, which this flow must never touch.
 import { spawn } from "node:child_process";
-import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rename, rm, utimes, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { createServer } from "node:http";
 import { join, resolve } from "node:path";
@@ -31,7 +38,7 @@ import { ensureElectronExecutablePath } from "../desktop-runtime-paths.mjs";
 import { signalProcessTree } from "../process-tree.mjs";
 
 export const name = "settings-bridge-status";
-export const description = "codex/grok bridges live on a temp root: grok missing dir -> 未找到生图记录, codex png import -> 正在收录 · 最近收到; chmod 000 -> 无法收录 + permission reason + 复制详细信息 carries EACCES (stubbed clipboard) + light/dark screenshots; chmod back -> 正在收录 again";
+export const description = "codex/grok/jimeng-desktop bridges live on a temp root: jimeng record without auto-save -> 未找到即梦记录, then a saved png + record -> 正在收录 · 最近收到; grok missing dir -> 未找到生图记录, codex png import -> 正在收录 · 最近收到; chmod 000 -> 无法收录 + permission reason + 复制详细信息 carries EACCES (stubbed clipboard) + light/dark screenshots; chmod back -> 正在收录 again";
 
 const QA_FLAGS = process.platform === "win32" ? ["--disable-gpu"] : [];
 
@@ -51,14 +58,20 @@ export async function run(ctx) {
   const codexSessionsDir = join(root, "codex", "sessions");
   const grokSessionsDir = join(root, "grok", "sessions");
   const windowUserData = join(root, "window-user-data");
+  const jimengRegistryDir = join(root, "jimeng", "local-outputs");
+  const jimengSaveDir = join(root, "jimeng", "Downloads");
   await mkdir(join(codexSessionsDir, "2026", "11", "20"), { recursive: true });
   // Codex is "installed": its images root exists before the bridge starts (the bridge no longer creates it).
   await mkdir(codexImagesDir, { recursive: true });
   await mkdir(windowUserData, { recursive: true });
+  await mkdir(jimengSaveDir, { recursive: true });
+  // The Jimeng app exists but its auto-save is off: a record with no files.
+  await writeJimengRecord(jimengRegistryDir, { version: 1, enabled: false, roots: [], files: {}, backupSetup: "pending" });
   try {
     const server = await ctx.startServer({
       env: {
         MOSA_DISABLE_BRIDGES: "cowart,cowartDiscovery",
+        MOSA_JIMENG_DESKTOP_DIR: jimengRegistryDir,
         CODEX_GENERATED_IMAGES_DIR: codexImagesDir,
         CODEX_SESSIONS_DIR: codexSessionsDir,
         GROK_SESSIONS_DIR: grokSessionsDir,
@@ -71,8 +84,11 @@ export async function run(ctx) {
         status.codex?.enabled === true
         && status.grok?.enabled === true
         && status.grok?.sourceFound === false
-        && status.grok?.lastError === null,
-      "grok bridge up with sourceFound:false");
+        && status.grok?.lastError === null
+        && status.jimengDesktop?.enabled === true
+        && status.jimengDesktop?.sourceFound === false
+        && status.jimengDesktop?.lastError === null,
+      "grok bridge up with sourceFound:false, jimeng desktop up without auto-save");
 
       // A real PNG inside the Codex images root; the running bridge imports it.
       await mkdir(join(codexImagesDir, "task-e2e"), { recursive: true });
@@ -80,7 +96,7 @@ export async function run(ctx) {
       await waitForBridgeStatus(server.origin, ctx.api, (status) => Boolean(status.codex?.lastImportedAt),
         "codex imports the png");
 
-      const round = await runWindowRound(ctx, server, { codexSessionsDir, codexImagesDir, windowUserData });
+      const round = await runWindowRound(ctx, server, { codexSessionsDir, codexImagesDir, windowUserData, jimengRegistryDir, jimengSaveDir });
       return { tempRoot: root, ...round };
     } finally {
       await server.stop();
@@ -93,7 +109,7 @@ export async function run(ctx) {
   }
 }
 
-async function runWindowRound(ctx, server, { codexSessionsDir, codexImagesDir, windowUserData }) {
+async function runWindowRound(ctx, server, { codexSessionsDir, codexImagesDir, windowUserData, jimengRegistryDir, jimengSaveDir }) {
   const electronBinary = ensureElectronExecutablePath({ rootDir: ctx.rootDir });
   const cdpPort = await freePort();
   const windowUrl = `${server.origin}/#mosa-client-token=${encodeURIComponent(ctx.token)}`;
@@ -126,6 +142,38 @@ async function runWindowRound(ctx, server, { codexSessionsDir, codexImagesDir, w
     if (grokBadgeBefore !== "未找到生图记录") {
       throw new Error(`grok badge before the failure is ${JSON.stringify(grokBadgeBefore)}`);
     }
+
+    // 即梦桌面版:没开自动保存时给出开启方法;之后按即梦自己的顺序先落文件、再原子替换记录。
+    const jimengBadgeBefore = await cdp.evaluate(badgeOfRow("即梦桌面版"));
+    if (jimengBadgeBefore !== "未找到即梦记录") {
+      throw new Error(`jimeng desktop badge before auto-save is ${JSON.stringify(jimengBadgeBefore)}`);
+    }
+    const jimengCardText = await cdp.evaluate(`document.querySelector('.bridge-status-card')?.textContent || ''`);
+    if (!jimengCardText.includes("在即梦桌面版设置中开启「自动保存到本地」")) {
+      throw new Error(`jimeng desktop guidance missing: ${JSON.stringify(jimengCardText.slice(0, 600))}`);
+    }
+    const jimengPng = await pngFixture(512, 320);
+    const jimengPngPath = join(jimengSaveDir, "即梦", "创作", "e2e", "e2e-jimeng.png");
+    await mkdir(join(jimengSaveDir, "即梦", "创作", "e2e"), { recursive: true });
+    await writeFile(jimengPngPath, jimengPng);
+    const longAgo = new Date(Date.now() - 3600_000);
+    await utimes(jimengPngPath, longAgo, longAgo);
+    await writeJimengRecord(jimengRegistryDir, {
+      version: 1,
+      enabled: true,
+      roots: [{ id: "e2e-root", path: jimengSaveDir, device: 1, since: 1 }],
+      files: {
+        [JSON.stringify(["creation", JSON.stringify(["e2e-session", "e2e-record", "e2e-item"]), "main"])]: {
+          path: jimengPngPath, root: jimengSaveDir, name: "e2e-jimeng.png", size: jimengPng.length, mtimeMs: longAgo.getTime(),
+        },
+      },
+    });
+    await waitForBridgeStatus(server.origin, ctx.api, (status) => Boolean(status.jimengDesktop?.lastImportedAt),
+      "jimeng desktop imports the saved png");
+    await reopenConnectionsPage(cdp);
+    await waitForCdpExpression(cdp, badgeOfRow("即梦桌面版"), "jimeng desktop 正在收录 badge", {
+      match: (value) => String(value || "").startsWith("正在收录 · 最近收到"),
+    });
 
     // ② Codex 目录 chmod 000,动一下会话目录触发下一轮扫描。
     await chmodCodexImages(codexImagesDir, 0o000);
@@ -198,6 +246,7 @@ async function runWindowRound(ctx, server, { codexSessionsDir, codexImagesDir, w
 
     return {
       grokBadgeBefore,
+      jimengBadgeBefore,
       copiedEACCES: true,
       screenshots: { light: lightPath, dark: darkPath },
     };
@@ -205,6 +254,15 @@ async function runWindowRound(ctx, server, { codexSessionsDir, codexImagesDir, w
     cdp?.close();
     await stopWindowProcess(child);
   }
+}
+
+// The desktop app replaces its account record atomically: temporary file, then rename.
+async function writeJimengRecord(registryDir, document) {
+  await mkdir(registryDir, { recursive: true });
+  const target = join(registryDir, `${createHash("sha256").update("e2e-account").digest("hex")}.json`);
+  const temporary = `${target}.e2e.tmp`;
+  await writeFile(temporary, JSON.stringify(document));
+  await rename(temporary, target);
 }
 
 async function stopWindowProcess(child) {

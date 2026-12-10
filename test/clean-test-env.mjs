@@ -50,10 +50,17 @@ const HOST_SOURCE_VARIABLES = [
   "CODEX_SESSIONS_DIR",
   "CODEX_THREAD_HISTORY_DIR",
   "GROK_SESSIONS_DIR",
+  "MOSA_JIMENG_DESKTOP_DIR",
   "COWART_MOSA_CANVAS_DIR",
   "MOSA_COWART_REGISTRY_PATH",
 ];
-const hostSourceRoots = new Set([join(homedir(), ".codex"), join(homedir(), ".grok")]);
+// The Jimeng desktop app keeps its receipts under its own user-data folder.
+const jimengDesktopHostRoot = process.platform === "win32"
+  ? join(process.env.APPDATA || join(homedir(), "AppData", "Roaming"), "dreamina-desktop")
+  : process.platform === "darwin"
+    ? join(homedir(), "Library", "Application Support", "dreamina-desktop")
+    : join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "dreamina-desktop");
+const hostSourceRoots = new Set([join(homedir(), ".codex"), join(homedir(), ".grok"), jimengDesktopHostRoot]);
 for (const name of HOST_SOURCE_VARIABLES) {
   const value = process.env[name];
   if (value) hostSourceRoots.add(resolve(value));

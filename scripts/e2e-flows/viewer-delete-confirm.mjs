@@ -21,6 +21,7 @@
 export const name = "viewer-delete-confirm";
 export const description = "real MCP process: asset_trash on the viewed asset -> authorization dialog (Claude/MCP, countdown) -> 允许删除 trashes and the viewer steps; 不允许 and Esc keep it; timeout toast; a pending pairing dialog shows before the deletion one";
 
+import { DISABLEABLE_BRIDGES } from "../../lib/runtime-bridges.mjs";
 import { spawn } from "node:child_process";
 import { mkdirSync, readFileSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
@@ -528,7 +529,7 @@ export async function run(ctx) {
     for (const [theme, cardId] of [["light", created[1].id], ["dark", created[2].id]]) {
       shots[theme] = await captureDialogShot({
         ctx, theme, cardId, mcp,
-        serverEnv: { ...process.env, MOSA_DISABLE_BRIDGES: "cowart,cowartDiscovery,codex,grok" },
+        serverEnv: { ...process.env, MOSA_DISABLE_BRIDGES: DISABLEABLE_BRIDGES.join(",") },
       });
     }
 

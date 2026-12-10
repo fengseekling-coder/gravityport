@@ -1,6 +1,7 @@
 // GravityPort React UI flow (task 465 / 472): Lovart edited image automatically
 // links under its in-library Lovart base image as a solid edge in VersionCanvas,
 // can be deleted from the canvas inspector, and stays unlinked on re-capture.
+import { DISABLEABLE_BRIDGES } from "../../lib/runtime-bridges.mjs";
 import { createServer } from "node:http";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -510,7 +511,7 @@ async function captureInspectorScreenshots(ctx, shotDir, { fake01, ref01, fake02
       MOSA_PROJECT_DIR: ROOT_DIR,
       MOSA_DESKTOP_PORT: String(port),
       MOSA_WEB_CAPTURE_TOKEN: CAPTURE_TOKEN,
-      MOSA_DISABLE_BRIDGES: "cowart,cowartDiscovery,codex,grok",
+      MOSA_DISABLE_BRIDGES: DISABLEABLE_BRIDGES.join(","),
       CODEX_GENERATED_IMAGES_DIR: join(shotRoot, "codex-generated"),
       CODEX_SESSIONS_DIR: join(shotRoot, "codex-sessions"),
       GROK_SESSIONS_DIR: join(shotRoot, "grok-sessions"),

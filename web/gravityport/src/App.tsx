@@ -891,10 +891,17 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         // server's revision counter before the first page is requested.
         const baselineAtStart = await librarySyncRef.current?.ensureBaseline(project) ?? null
         if (controller.signal.aborted) return
-        // Back to a view left unchanged: its kept list is exactly the library
-        // at this revision, so nothing needs fetching.
+        // Back to a kept view: its list is exactly the library at the revision
+        // it was left at, so it commits at once without fetching a page. When
+        // the library has moved on since, the sync baseline drops back to that
+        // revision below and the journal since then is replayed into the list
+        // like any live change (a gap the journal cannot cover falls back to
+        // a same-view reload, which keeps the cards live). Re-fetching the
+        // whole remembered window instead held an active library's every
+        // return behind the dimmed loading state.
         const returning = isViewSwitch ? viewReturnCacheRef.current.get(viewKey) : undefined
-        const reuse = returning && returning.revision !== null && returning.revision === baselineAtStart
+        const reuse = returning && returning.revision !== null && baselineAtStart !== null
+          && returning.revision <= baselineAtStart
           ? returning : null
         let page: AssetPage = reuse
           ? { assets: reuse.assets, nextCursor: reuse.nextCursor, total: reuse.total, revision: null, stack: null }
@@ -1026,8 +1033,9 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
           readyGateRef.current?.markFirstPageOk()
         }
         // The committed window now reflects the library as of this revision:
-        // fold it into the baseline and reconcile whatever came after.
-        librarySyncRef.current?.notePageRevision(page.revision, baselineAtStart)
+        // fold it into the baseline and reconcile whatever came after. A kept
+        // list is exact at the revision it was left at, not at today's.
+        librarySyncRef.current?.notePageRevision(page.revision, reuse ? reuse.revision : baselineAtStart)
         // Sidebar counts after a view switch: the switch reset the sync
         // baseline, so a batch still in flight for the outgoing view (trash
         // a card, click 回收站 at once) is discarded and its navigation
@@ -5687,6 +5695,9 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       notify("已更改存储位置")
       // The library location itself moved: this is a different library, so a
       // full window reload (not an incremental sync) is the correct reaction.
+      // Kept view lists belong to the old library; its revisions say nothing
+      // about the new one.
+      viewReturnCacheRef.current.clear()
       refreshNavigation()
     } catch {
       notify("无法更改存储位置")

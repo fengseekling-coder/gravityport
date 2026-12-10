@@ -1,3 +1,4 @@
+import { DISABLEABLE_BRIDGES } from "../lib/runtime-bridges.mjs";
 import "../lib/apply-env-aliases.mjs";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -262,7 +263,7 @@ async function main() {
         MOSA_QA_RUN: "1",
         MOSA_CLIENT_TOKEN: QA_CLIENT_TOKEN,
         MOSA_DESKTOP_PORT: String(desktopPort),
-        MOSA_DISABLE_BRIDGES: "cowart,cowartDiscovery,codex,grok",
+        MOSA_DISABLE_BRIDGES: DISABLEABLE_BRIDGES.join(","),
       },
       stdio: ["ignore", "pipe", "pipe"],
     });

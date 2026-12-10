@@ -14,6 +14,7 @@
 //   screenshots run against the real desktop shell (task 325 QA windows are
 //   paintWhenInitiallyHidden with background throttling disabled, i.e. rendered
 //   in the background without showing on screen) via CDP, the desktop-input way.
+import { DISABLEABLE_BRIDGES } from "../../lib/runtime-bridges.mjs";
 import { copyFile, mkdir, readFile, rm } from "node:fs/promises";
 import { createServer } from "node:net";
 import { join } from "node:path";
@@ -209,7 +210,7 @@ async function runDesktopPhase(ctx) {
       MOSA_CLIENT_TOKEN: ctx.token,
       MOSA_LIBRARY_DIR: ctx.libraryDir,
       MOSA_USER_DATA: ctx.userDataDir,
-      MOSA_DISABLE_BRIDGES: "cowart,cowartDiscovery,codex,grok",
+      MOSA_DISABLE_BRIDGES: DISABLEABLE_BRIDGES.join(","),
       MOSA_PROJECT_DIR: ctx.rootDir,
       MOSA_DESKTOP_PORT: String(port),
       CODEX_GENERATED_IMAGES_DIR: join(guiRoot, "generated-images"),

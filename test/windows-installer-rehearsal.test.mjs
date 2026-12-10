@@ -3,6 +3,7 @@
 // it uses the per-user install location, Start menu, desktop and registry of
 // the account running it, so it refuses to start when GravityPort is already
 // installed there. CI runs it after `npm run desktop:installer:windows`.
+import { DISABLEABLE_BRIDGES } from "../lib/runtime-bridges.mjs";
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -204,7 +205,7 @@ async function openInstalledApp(exe, sandbox) {
       MOSA_LIBRARY_DIR: libraryDir,
       MOSA_USER_DATA: userData,
       MOSA_DESKTOP_PORT: String(port),
-      MOSA_DISABLE_BRIDGES: "cowart,cowartDiscovery,codex,grok",
+      MOSA_DISABLE_BRIDGES: DISABLEABLE_BRIDGES.join(","),
     },
     stdio: ["ignore", "pipe", "pipe"],
   });

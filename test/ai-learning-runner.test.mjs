@@ -2,6 +2,7 @@
 // learning-service-client + 假 Claude fetch（不向任何真实地址发请求、不花一分
 // 钱）；图用 test/helpers/unique-image.mjs 造真 PNG，中图生成好才开始；
 // concurrency / chunkSize / now 注入。
+import { DISABLEABLE_BRIDGES } from "../lib/runtime-bridges.mjs";
 import assert from "node:assert/strict";
 import http from "node:http";
 import { readFileSync } from "node:fs";
@@ -213,7 +214,7 @@ async function makeHarness(t, {
     grokSessionsDir: join(root, "grok-sessions"),
     cowartCanvasDir: join(root, "cowart-canvas"),
     cowartRegistryPath: join(root, "state", "cowart-projects.json"),
-    disabledBridges: ["cowart", "cowartDiscovery", "codex", "grok"],
+    disabledBridges: [...DISABLEABLE_BRIDGES],
     // 中图由测试自己用旁路 store 生成（drainDerivatives）。服务的例行维护（启动后
     // 1.8 秒：清理没被引用的中图，再启动它自己的中图生成）会和旁路生成抢同
     // 一批文件——把刚写好的中图当孤儿删掉，或两边同时改名同一个文件。测试

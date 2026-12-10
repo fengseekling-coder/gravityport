@@ -31,7 +31,7 @@ export type BridgeIssueLine = {
 }
 
 export type BridgeRowView = {
-  key: "codex" | "grok" | "cowart"
+  key: "codex" | "grok" | "jimeng" | "cowart"
   nameKey: string
   badgeKey: string
   badgeParams: Record<string, string>
@@ -127,7 +127,15 @@ function toolErrorLine(toolKey: string, dir: string, rawDir: string, code: strin
   }
 }
 
-function toolWarningLine(): BridgeIssueLine {
+function toolWarningLine(key: BridgeRowView["key"]): BridgeIssueLine {
+  if (key === "jimeng") {
+    return {
+      dangerKey: null,
+      dangerParams: {},
+      noteKey: "即梦的部分保存记录暂时无法读取，其余作品照常收录。",
+      noteParams: {},
+    }
+  }
   return {
     dangerKey: null,
     dangerParams: {},
@@ -152,6 +160,9 @@ function toolDetailText(toolLabel: string, status: MosaBridgeToolStatus): string
   lines.push(`lastScanAt: ${status.lastScanAt || "(never)"}`)
   if (status.imagesDir) lines.push(`imagesDir: ${status.imagesDir}`)
   if (status.sessionsDir) lines.push(`sessionsDir: ${status.sessionsDir}`)
+  if (status.registryDir) lines.push(`registryDir: ${status.registryDir}`)
+  if (status.lastErrorDir) lines.push(`lastErrorDir: ${status.lastErrorDir}`)
+  if (status.unsupportedVersion) lines.push("unsupportedVersion: true")
   return lines.join("\n")
 }
 
@@ -160,7 +171,7 @@ function loadingRow(key: BridgeRowView["key"], nameKey: string): BridgeRowView {
 }
 
 /**
- * Codex and Grok share the row ladder from the task table: 已停用 → 无法收录
+ * Codex, Grok and Jimeng desktop share the row ladder from the task table: 已停用 → 无法收录
  * → 未找到生图记录 → 警告 → 正在收录.
  */
 function toolRow(
@@ -178,7 +189,9 @@ function toolRow(
   if (status.lastError) {
     const dir = key === "codex"
       ? commonParentOf(status.imagesDir, status.sessionsDir) || status.imagesDir || status.sessionsDir
-      : status.sessionsDir
+      : key === "jimeng"
+        ? status.lastErrorDir || status.registryDir
+        : status.sessionsDir
     return {
       key,
       nameKey,
@@ -189,17 +202,39 @@ function toolRow(
       detailText: toolDetailText(nameKey, status),
     }
   }
+  if (key === "jimeng" && status.unsupportedVersion) {
+    return {
+      key,
+      nameKey,
+      badgeKey: "即梦版本暂不支持",
+      badgeParams: {},
+      tone: "warn",
+      lines: [{ dangerKey: null, dangerParams: {}, noteKey: "更新 GravityPort 后会恢复收录。", noteParams: {} }],
+      detailText: toolDetailText(nameKey, status),
+    }
+  }
   if (status.sourceFound === false) {
+    if (key === "jimeng") {
+      return {
+        key,
+        nameKey,
+        badgeKey: "未找到即梦记录",
+        badgeParams: {},
+        tone: "muted",
+        lines: [{ dangerKey: null, dangerParams: {}, noteKey: "在即梦桌面版设置中开启「自动保存到本地」后，新作品将自动收录。", noteParams: {} }],
+        detailText: "",
+      }
+    }
     return { key, nameKey, badgeKey: "未找到生图记录", badgeParams: {}, tone: "muted", lines: [], detailText: "" }
   }
   if (status.lastWarning) {
     return {
       key,
       nameKey,
-      badgeKey: "正在收录 · 部分提示词未读到",
+      badgeKey: key === "jimeng" ? "正在收录 · 部分记录未读到" : "正在收录 · 部分提示词未读到",
       badgeParams: {},
       tone: "warn",
-      lines: [toolWarningLine()],
+      lines: [toolWarningLine(key)],
       detailText: toolDetailText(nameKey, status),
     }
   }
@@ -299,7 +334,7 @@ function cowartDetailText(cowart: MosaBridgeCowartStatus, discovery: MosaBridgeD
 }
 
 /**
- * The three fixed rows of the 本机 AI 工具 card. `undefined` renders the
+ * The four fixed rows of the 本机 AI 工具 card. `undefined` renders the
  * loading ladder; the fetch-failed case is handled by the card itself.
  */
 export function bridgeRowViews(status: MosaBridgesStatus | undefined, nowMs: number, language: Language): BridgeRowView[] {
@@ -307,12 +342,14 @@ export function bridgeRowViews(status: MosaBridgesStatus | undefined, nowMs: num
     return [
       loadingRow("codex", "Codex"),
       loadingRow("grok", "Grok"),
+      loadingRow("jimeng", "即梦桌面版"),
       loadingRow("cowart", "Cowart 画布"),
     ]
   }
   return [
     toolRow("codex", "Codex", "Codex", status.codex, nowMs, language, status.homeDir),
     toolRow("grok", "Grok", "Grok", status.grok, nowMs, language, status.homeDir),
+    toolRow("jimeng", "即梦桌面版", language === "en" ? "Jimeng desktop" : "即梦桌面版", status.jimengDesktop, nowMs, language, status.homeDir),
     cowartRow(status.cowart, status.cowartDiscovery),
   ]
 }

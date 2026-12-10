@@ -147,6 +147,12 @@ export function resolveReferences(
 /**
  * Describe the asset source, kind, date, and group.
  */
+const JIMENG_DESKTOP_CHANNEL = "jimeng-desktop"
+
+function isJimengDesktopCapture(asset: MosaAsset): boolean {
+  return (asset.source as Record<string, unknown> | undefined)?.capture_channel === JIMENG_DESKTOP_CHANNEL
+}
+
 export function describeSource(asset: MosaAsset, language: "zh" | "en"): SourceDescription {
   // Kind label
   const kindLabel = asset.mediaKind === "video" ? "视频" : "图片"
@@ -154,6 +160,9 @@ export function describeSource(asset: MosaAsset, language: "zh" | "en"): SourceD
   // Source label
   const sourceType = String(asset.source?.type || (asset as MosaAsset & { source_type?: string }).source_type || "")
   let sourceLabel = SOURCE_LABEL_MAP[sourceType] || sourceType || "未知来源"
+  // Works the Jimeng desktop app saved and GravityPort collected from its
+  // save records share the web-jimeng source type; the channel tells them apart.
+  if (sourceType === "web-jimeng" && isJimengDesktopCapture(asset)) sourceLabel = "即梦桌面版"
 
   // Date label
   let dateLabel = ""
@@ -199,6 +208,12 @@ export function promptNotice(asset: MosaAsset): PromptNotice {
   const promptUnavailable = isWebSource && promptStatus === "not-available"
 
   if (!asset.prompt && promptUnavailable) {
+    if (sourceType === "web-jimeng" && isJimengDesktopCapture(asset)) {
+      return {
+        key: "webPromptUnavailable",
+        text: "即梦桌面版不提供提示词；在网页版使用扩展时会自动补上",
+      }
+    }
     return {
       key: "webPromptUnavailable",
       text: "该网页未提供原始提示词",

@@ -173,5 +173,7 @@ test("package metadata stays frozen and the runtime preload preserves its approv
   // @electron/asar 4.3.1 与 @electron/windows-sign 2.1.0（版本对齐 forge 8 实际安装）。
   // 10-29 Dependabot #317：smol-toml 1.8.0→1.9.0。
   // 12-02 Dependabot 告警 #28：@electron/asar 4.3.1→4.3.4（打包用的 glob 13→14.0.7）。
-  assert.equal(sha256(JSON.stringify(manifest.devDependencies)), "f50bccd330006d95b701303ef1d7861b9d812ac8a8f110cc054aa2b583d65e32", "package.json devDependencies must remain unchanged");
+  // 12-10 依赖安全告警清零：eslint ^10.7.0→^10.16.0（随带 minimatch 11）；同批在 overrides
+  // 里让 @electron/rebuild 用 node-gyp 13（tar 8），c8 的 test-exclude 用 glob 14 与 minimatch 11。
+  assert.equal(sha256(JSON.stringify(manifest.devDependencies)), "15a75f5f39bda8cbacdf509c27cd673657f83a384bd34be8dbe7b8ab1b9d4c85", "package.json devDependencies must remain unchanged");
 });

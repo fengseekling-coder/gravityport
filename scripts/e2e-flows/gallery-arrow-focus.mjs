@@ -4,6 +4,7 @@
 // and Delete pressed right after an arrow burst must act on the card the ring
 // shows, never on a stale focused card. All input is trusted CDP key input
 // into the REAL desktop shell (hidden window).
+import { DISABLEABLE_BRIDGES } from "../../lib/runtime-bridges.mjs";
 import { createServer } from "node:http";
 import { mkdir, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
@@ -54,7 +55,7 @@ export async function run(ctx) {
       MOSA_CLIENT_TOKEN: ctx.token,
       MOSA_LIBRARY_DIR: ctx.libraryDir,
       MOSA_USER_DATA: ctx.userDataDir,
-      MOSA_DISABLE_BRIDGES: "cowart,cowartDiscovery,codex,grok",
+      MOSA_DISABLE_BRIDGES: DISABLEABLE_BRIDGES.join(","),
       MOSA_PROJECT_DIR: ctx.rootDir,
       MOSA_DESKTOP_PORT: String(port),
       CODEX_GENERATED_IMAGES_DIR: join(guiRoot, "generated-images"),

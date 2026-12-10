@@ -1,3 +1,4 @@
+import { DISABLEABLE_BRIDGES } from "../lib/runtime-bridges.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdtemp, mkdir, readFile, symlink, utimes, writeFile } from "node:fs/promises";
@@ -272,7 +273,7 @@ async function startAuditRuntime(t, { userDataDir, withStagingRoot }) {
     appDir: join(userDataDir, "app"),
     assetsRoot: join(libraryDir, "assets"),
     generatedImagesDir: join(libraryDir, "imports"),
-    disabledBridges: ["cowart", "cowartDiscovery", "codex", "grok"],
+    disabledBridges: [...DISABLEABLE_BRIDGES],
     ...isolatedSourceOptions(userDataDir),
     importStagingRoot: withStagingRoot ? importStagingDir(userDataDir) : null,
   });
