@@ -464,15 +464,20 @@ function flowSource(config) {
     await waitFor(() => cardIds().length === 3, 'the source group shows its cards again').catch((error) => {
       throw new Error(error.message + ' | ' + diagnose());
     });
-    // A view left unchanged comes back from the kept list without a request.
-    // A write moves the library revision, so 收藏 must be read again.
-    await api('/api/assets/batch', 'POST', { action: 'favorite', projectId: 'default', assetIds: [config.other], favorite: true });
-    await api('/api/assets/batch', 'POST', { action: 'favorite', projectId: 'default', assetIds: [config.other], favorite: false });
-    const failing = hook(isFavoritesList, async () => new Response(JSON.stringify({ error: '临时读取失败' }), {
+    // A kept view comes back from its kept list once the server's revision
+    // confirms the list can be caught up from the journal; library writes no
+    // longer force a re-read. The service is failing here: the revision read
+    // fails as well, so the kept list cannot be trusted and 收藏 is read again.
+    const isRevisionRead = (url) => /\\/api\\/library-revision\\?/.test(url);
+    let listFailures = 0;
+    const failing = hook((url) => {
+      if (isFavoritesList(url)) { listFailures += 1; return true; }
+      return isRevisionRead(url);
+    }, async () => new Response(JSON.stringify({ error: '临时读取失败' }), {
       status: 503, headers: { 'content-type': 'application/json' },
     }));
     navButton('收藏').click();
-    await waitFor(() => current() === '收藏' && failing.hits() >= 1, 'sidebar on 收藏 with the list request failing').catch((error) => {
+    await waitFor(() => current() === '收藏' && listFailures >= 1, 'sidebar on 收藏 with the list request failing').catch((error) => {
       throw new Error(error.message + ' | ' + diagnose());
     });
     const alert = await waitFor(() => document.querySelector('.empty-state[role="alert"]'), 'a load error is on screen');
