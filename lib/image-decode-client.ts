@@ -31,6 +31,10 @@ export const IMAGE_DECODER_CRASHED = "IMAGE_DECODER_CRASHED";
 export const IMAGE_DECODER_TIMEOUT = "IMAGE_DECODER_TIMEOUT";
 
 const DEFAULT_TIMEOUT_MS = 60_000;
+/** An idle decoder child exits after this long; the next call starts a new
+ * one (about 0.1–0.3 s). A parked child costs 25–55 MB of memory (V8 plus
+ * libvips), and decode work comes in bursts: imports and their backfills. */
+export const IMAGE_DECODER_IDLE_MS = 60_000;
 const MAX_CRASHES_PER_INPUT = 2;
 const MAX_BANNED_INPUTS = 1000;
 const IMAGE_DECODE_WORKER_PATH = fileURLToPath(new URL("./image-decode-worker.js", import.meta.url));
@@ -43,6 +47,8 @@ export interface ImageDecodeClientOptions {
   timeoutMs?: number;
   /** Worker entry point override, also settable via MOSA_IMAGE_DECODE_WORKER_PATH (tests). */
   workerPath?: string;
+  /** Stop the child after this long without requests; 0 keeps it running. */
+  idleMs?: number;
 }
 
 export interface ImageDecoder {
@@ -131,6 +137,8 @@ export interface ImageDecodeClient extends ImageDecoder {
 export function createImageDecodeClient(options: ImageDecodeClientOptions = {}): ImageDecodeClient {
   const optionsWorkerPath = options.workerPath;
   const timeoutMs = Math.max(1, Number(options.timeoutMs ?? process.env.MOSA_IMAGE_DECODE_TIMEOUT_MS) || DEFAULT_TIMEOUT_MS);
+  const idleMs = Math.max(0, Number(options.idleMs ?? IMAGE_DECODER_IDLE_MS) || 0);
+  let idleTimer: ReturnType<typeof setTimeout> | null = null;
   let transport: Transport | null = null;
   let starting: Promise<Transport> | null = null;
   let generation = 0;
@@ -196,9 +204,32 @@ export function createImageDecodeClient(options: ImageDecodeClientOptions = {}):
     if (!entry) return false;
     pending.delete(requestId);
     if (entry.timer) clearTimeout(entry.timer);
-    if (pending.size === 0) transport?.unref();
+    if (pending.size === 0) {
+      transport?.unref();
+      armIdleStop();
+    }
     act(entry);
     return true;
+  }
+
+  function cancelIdleStop(): void {
+    if (idleTimer) clearTimeout(idleTimer);
+    idleTimer = null;
+  }
+
+  /** Once nothing is pending, stop the child after idleMs. The generation
+   * bump makes its exit a planned one: no crash is recorded and the next
+   * request starts a fresh child through ensureTransport. */
+  function armIdleStop(): void {
+    cancelIdleStop();
+    if (!idleMs || !transport) return;
+    idleTimer = setTimeout(() => {
+      idleTimer = null;
+      if (pending.size !== 0 || !transport || starting) return;
+      generation += 1;
+      dropTransport();
+    }, idleMs);
+    idleTimer.unref?.();
   }
 
   function rejectPending(error: DecodeError): void {
@@ -277,6 +308,7 @@ export function createImageDecodeClient(options: ImageDecodeClientOptions = {}):
 
   async function request<T>(op: ImageDecodeOp, input: DecodeInput, opOptions: Record<string, unknown> | undefined, postProcess?: (result: unknown) => T): Promise<T> {
     assertNotBanned(op, input);
+    cancelIdleStop();
     const child = await ensureTransport();
     // Requests in flight must hold the event loop (they are its only live
     // handle in short-lived processes); settleRequest parks it again.
@@ -331,6 +363,7 @@ export function createImageDecodeClient(options: ImageDecodeClientOptions = {}):
       });
     },
     async close() {
+      cancelIdleStop();
       generation += 1;
       const child = transport;
       transport = null;

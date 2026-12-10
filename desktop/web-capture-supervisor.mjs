@@ -3,6 +3,7 @@ import "../lib/apply-env-aliases.mjs";
 
 import { timingSafeEqual } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import { get as httpGet } from "node:http";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { DEFAULT_MOSA_DESKTOP_PORT, normalizeMosaPort } from "../lib/runtime-defaults.mjs";
@@ -23,6 +24,53 @@ const DEFAULT_CONTROLLED_TAKEOVER_GRACE_MS = 30_000;
 const DEFAULT_TAKEOVER_POLL_MS = 250;
 const DEFAULT_PROBE_TIMEOUT_MS = 1200;
 const DEFAULT_HANDOFF_POLL_MS = 250;
+
+/**
+ * GET a loopback health URL with node:http, shaped like the subset of a fetch
+ * Response the owner probe reads ({ ok, status, json() }).
+ *
+ * The background agent probes the owner every few seconds for the whole login
+ * session. The global fetch loads undici on first use: a 2026-12 memory audit
+ * measured the agent settling at 31–33 MB with fetch and at 21 MB with this
+ * helper, both after thousands of probes and a forced GC. Each probe opens its
+ * own connection (agent: false), so it never reuses a keep-alive socket the
+ * runtime is about to close. An aborted signal rejects with the signal's
+ * AbortError, as fetch does.
+ */
+export function fetchLocalHealth(url, { signal } = {}) {
+  return new Promise((resolveResponse, rejectResponse) => {
+    let settled = false;
+    const fail = (error) => {
+      if (settled) return;
+      settled = true;
+      rejectResponse(signal?.aborted ? signal.reason : error);
+    };
+    let request;
+    try {
+      request = httpGet(url, { agent: false, signal }, (response) => {
+        const chunks = [];
+        response.on("data", (chunk) => chunks.push(chunk));
+        response.on("error", fail);
+        response.on("end", () => {
+          if (settled) return;
+          settled = true;
+          const text = Buffer.concat(chunks).toString("utf8");
+          const status = Number(response.statusCode) || 0;
+          resolveResponse({ ok: status >= 200 && status < 300, status, json: async () => JSON.parse(text) });
+        });
+      });
+    } catch (error) {
+      fail(error);
+      return;
+    }
+    request.on("error", fail);
+    request.on("close", () => {
+      const error = new Error("The health request closed before a response arrived.");
+      error.code = "ECONNRESET";
+      fail(error);
+    });
+  });
+}
 
 // Constant-time digest comparison (see desktop/service-manager.mjs).
 function digestsEqual(left, right) {
@@ -50,7 +98,7 @@ export function backgroundRuntimeEnv(env = process.env) {
 export async function probeMosaOwner({
   port = process.env.MOSA_PORT || DEFAULT_MOSA_DESKTOP_PORT,
   libraryDir = resolveSupervisorLibraryDir(),
-  fetchImpl = globalThis.fetch,
+  fetchImpl = fetchLocalHealth,
   timeoutMs = DEFAULT_PROBE_TIMEOUT_MS,
   leaseProbe = () => probeRuntimeLease({ libraryDir }),
   handoffProbe = () => probeMosaDesktopStartupHandoff({ libraryDir }),

@@ -3,7 +3,10 @@
   "unreleased": {
     "zh": {
       "improved": [
-        "加快返回最近浏览过的视图：立即显示原来的内容和位置，离开期间新增或改动的素材随后自动补入。"
+        "加快返回最近浏览过的视图：立即显示原来的内容和位置，离开期间新增或改动的素材随后自动补入。",
+        "降低浏览和搜索后的内存占用，关闭窗口在后台运行时同样占用更少。",
+        "导入或生成缩略图结束约一分钟后，释放图片处理占用的内存。",
+        "降低后台收录服务长时间运行后的内存占用。"
       ],
       "fixed": [
         "通过 MCP 连接的 AI 工具退出时，图库不再整页重新加载。"
@@ -11,7 +14,10 @@
     },
     "en": {
       "improved": [
-        "Sped up returning to a recently viewed gallery: its content and position show at once, and assets added or changed in the meantime are filled in afterwards."
+        "Sped up returning to a recently viewed gallery: its content and position show at once, and assets added or changed in the meantime are filled in afterwards.",
+        "Reduced memory use after browsing and searching, including while running in the background with the window closed.",
+        "Released the memory used for image processing about a minute after imports or thumbnail generation finish.",
+        "Reduced the memory the background capture service uses after running for a long time."
       ],
       "fixed": [
         "Fixed the gallery reloading in full whenever an AI tool connected over MCP closed."

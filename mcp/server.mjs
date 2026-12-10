@@ -181,7 +181,7 @@ async function openLibrary() {
   // without blocking each other. The store is configured with:
   //   journal_mode = WAL
   //   busy_timeout = 5000   (5s wait for the writer lock before failing)
-  //   cache_size = -20000   (20 MB page cache)
+  //   cache_size = -8000    (8 MB page cache per connection)
   //   temp_store = MEMORY   (temp tables never touch disk)
   //   foreign_keys = ON
   // A writer commit waits at most 5 s for any active reader snapshot, which is
