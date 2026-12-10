@@ -347,10 +347,14 @@ test("SQLite group Trash move is atomic metadata work and does not touch managed
 
 test("SQLite deleteAsset is a soft-delete and permanent deletion stages files before removing the row", async (t) => {
   const source = await readFile(new URL("../lib/sqlite-asset-store.mjs", import.meta.url), "utf8");
+  // The Trash transition lives in applyTrashRow (shared by deleteAsset and
+  // deleteAssets); both it and the methods that call it must stay file-free.
+  const rowStart = source.indexOf("const applyTrashRow = ");
+  const rowEnd = source.indexOf("const applyRestoreRow = ", rowStart);
   const start = source.indexOf("async deleteAsset(projectId, assetId, context = {})");
   const end = source.indexOf("async restoreAsset(projectId, assetId)", start);
-  assert.ok(start > -1 && end > start, "deleteAsset is present");
-  const body = source.slice(start, end);
+  assert.ok(rowStart > -1 && rowEnd > rowStart && start > -1 && end > start, "deleteAsset is present");
+  const body = source.slice(rowStart, rowEnd) + source.slice(start, end);
   assert.match(body, /UPDATE assets SET deleted_at/);
   assert.doesNotMatch(body, /unlink\(/);
   const permanentStart = source.indexOf("async permanentlyDeleteAsset(projectId, assetId)");

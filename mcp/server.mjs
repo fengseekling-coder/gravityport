@@ -1350,10 +1350,14 @@ function viewerDeletionRefusalResult(assetId, decision) {
 // without a library: it can never delay initialize/tools/list or keep the
 // process alive.
 let searchWarmupScheduled = false;
+// A client that already called a tool has warmed the same pages itself, and a
+// warm-up running behind its first call would only delay the next one.
+let toolCallSeen = false;
 function scheduleSearchWarmup(delayMs = 100) {
   if (searchWarmupScheduled) return;
   searchWarmupScheduled = true;
   setTimeout(() => {
+    if (toolCallSeen) return;
     void warmMcpSearchPath({ store, isClosed: () => directStoreClosed });
   }, delayMs).unref();
 }
@@ -1362,6 +1366,7 @@ setTimeout(() => scheduleSearchWarmup(0), 3000).unref();
 async function handleRequest(message) {
   const { id, method, params } = message;
   if (method === "notifications/initialized") scheduleSearchWarmup();
+  if (method === "tools/call") toolCallSeen = true;
   // JSON-RPC notifications (no `id`, e.g. notifications/initialized) must never
   // get a response; none of them needs handling here.
   if (!Object.hasOwn(message, "id")) return;
