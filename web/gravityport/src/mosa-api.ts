@@ -1304,7 +1304,7 @@ const BATCH_PARTIAL_FALLBACK = "Some assets could not be updated"
 
 async function runBatchAction(
   project: string,
-  action: "favorite" | "trash" | "group" | "curate",
+  action: "favorite" | "trash" | "restore" | "group" | "curate",
   assetIds: string[],
   extra: JsonValue = {},
   onConfirmed?: (item: BatchResult) => void,
@@ -1357,6 +1357,13 @@ async function runBatchAction(
 
 export async function moveAssetsToTrash(project: string, ids: string[]): Promise<BatchOutcome> {
   return runBatchAction(project, "trash", ids)
+}
+
+/** Undo of a move to Trash: one request per chunk instead of one per asset.
+ * Per-asset failures come back in `failedIds` / `firstError` like every other
+ * batch action. */
+export async function restoreAssetsBatch(project: string, ids: string[]): Promise<BatchOutcome> {
+  return runBatchAction(project, "restore", ids)
 }
 
 export async function setAssetsGroup(project: string, ids: string[], group: string): Promise<BatchOutcome> {

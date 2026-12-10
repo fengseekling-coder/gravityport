@@ -11,6 +11,7 @@ import { confirmTimeoutMs, createLiveDeletionRequests } from "../lib/live-deleti
 import { assetStoreError } from "../lib/asset-version-history.mjs";
 import { assertExternalVerificationLevel } from "../lib/generation-history.mjs";
 import { searchMcpAssets } from "../lib/mcp-asset-search.mjs";
+import { warmMcpSearchPath } from "../lib/mcp-server/search-warmup.mjs";
 import { createAssetViaGate, untrustedCreateSource } from "../lib/library-ingest.mjs";
 import { withUserEditMarkers } from "../lib/user-edit-marker.mjs";
 import { planTagWrite } from "../lib/asset-tags.mjs";
@@ -1343,8 +1344,24 @@ function viewerDeletionRefusalResult(assetId, decision) {
   };
 }
 
+// The first search in a new process pays a one-time disk read. Once the
+// handshake is done the client is idle until the model calls a tool, so run
+// one throwaway search then. The timers are unref'd and the run is skipped
+// without a library: it can never delay initialize/tools/list or keep the
+// process alive.
+let searchWarmupScheduled = false;
+function scheduleSearchWarmup(delayMs = 100) {
+  if (searchWarmupScheduled) return;
+  searchWarmupScheduled = true;
+  setTimeout(() => {
+    void warmMcpSearchPath({ store, isClosed: () => directStoreClosed });
+  }, delayMs).unref();
+}
+setTimeout(() => scheduleSearchWarmup(0), 3000).unref();
+
 async function handleRequest(message) {
   const { id, method, params } = message;
+  if (method === "notifications/initialized") scheduleSearchWarmup();
   // JSON-RPC notifications (no `id`, e.g. notifications/initialized) must never
   // get a response; none of them needs handling here.
   if (!Object.hasOwn(message, "id")) return;
@@ -1366,6 +1383,7 @@ async function handleRequest(message) {
   }
   if (method === "tools/list") {
     sendResult(id, { tools: toolDefinitions().map(withToolAnnotations) });
+    scheduleSearchWarmup();
     return;
   }
   if (method === "tools/call") {

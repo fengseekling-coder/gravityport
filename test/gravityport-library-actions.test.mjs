@@ -59,33 +59,37 @@ function mutationHeaders(runtime) {
 // ---------------------------------------------------------------------------
 
 describe("restoreAssets — mock fetch", () => {
-  it("posts to the correct per-asset URL with project in the path", async () => {
+  const jsonResponse = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+
+  it("restores every id with one batch request carrying the project", async () => {
     const calls = [];
     globalThis.fetch = function (url, opts) {
-      calls.push({ url, method: opts.method, body: opts.body });
-      return Promise.resolve(new Response("{}", { status: 200 }));
+      const body = JSON.parse(opts.body);
+      calls.push({ url, method: opts.method, body });
+      return Promise.resolve(jsonResponse({ results: body.assetIds.map((id) => ({ id, restored: true })) }));
     };
     try {
-      await la.restoreAssets("myproject", ["id-a", "id-b"]);
-      assert.equal(calls.length, 2);
+      const outcome = await la.restoreAssets("myproject", ["id-a", "id-b"]);
+      assert.equal(calls.length, 1, "one request, not one per asset");
       assert.equal(calls[0].method, "POST");
-      assert.equal(calls[0].url, "/api/assets/myproject/id-a/restore");
-      assert.equal(calls[1].url, "/api/assets/myproject/id-b/restore");
+      assert.equal(calls[0].url, "/api/assets/batch");
+      assert.deepEqual(calls[0].body, { action: "restore", projectId: "myproject", assetIds: ["id-a", "id-b"] });
+      assert.equal(outcome.succeeded, 2);
+      assert.equal(outcome.failed, 0);
     } finally {
       globalThis.fetch = ORIGINAL_FETCH;
     }
   });
 
-  it("returns partial success when the middle item fails", async () => {
-    let callIndex = 0;
-    globalThis.fetch = function (url) {
-      callIndex++;
-      if (callIndex === 2) {
-        const err = new Error("server error");
-        err.code = "ASSET_TRASH_RESTORE_UNAVAILABLE";
-        return Promise.reject(err);
-      }
-      return Promise.resolve(new Response("{}", { status: 200 }));
+  it("reports the failing item and keeps the rest successful", async () => {
+    globalThis.fetch = function (url, opts) {
+      const body = JSON.parse(opts.body);
+      return Promise.resolve(jsonResponse({
+        partial: true,
+        results: body.assetIds.map((id) => (id === "b"
+          ? { id, ok: false, code: "ASSET_NOT_FOUND", error: "server error" }
+          : { id, restored: true })),
+      }, 207));
     };
     try {
       const result = await la.restoreAssets("default", ["a", "b", "c"]);
@@ -99,16 +103,35 @@ describe("restoreAssets — mock fetch", () => {
     }
   });
 
-  it("deduplicates repeated ids", async () => {
+  it("marks the whole chunk failed when the request itself fails", async () => {
+    globalThis.fetch = function () {
+      const err = new Error("network down");
+      return Promise.reject(err);
+    };
+    try {
+      const result = await la.restoreAssets("default", ["a", "b"]);
+      assert.equal(result.succeeded, 0);
+      assert.deepEqual([...result.failedIds].sort(), ["a", "b"]);
+    } finally {
+      globalThis.fetch = ORIGINAL_FETCH;
+    }
+  });
+
+  it("deduplicates repeated ids and chunks above the 1000-id limit", async () => {
     const calls = [];
-    globalThis.fetch = function (url) {
-      calls.push(url);
-      return Promise.resolve(new Response("{}", { status: 200 }));
+    globalThis.fetch = function (url, opts) {
+      const body = JSON.parse(opts.body);
+      calls.push(body.assetIds);
+      return Promise.resolve(jsonResponse({ results: body.assetIds.map((id) => ({ id, restored: true })) }));
     };
     try {
       await la.restoreAssets("p", ["x", "x", "y", "x"]);
-      assert.equal(calls.length, 2, "only unique ids should be requested");
-      assert.ok(calls.every((u) => u.includes("p/")));
+      assert.deepEqual(calls[0], ["x", "y"], "only unique ids should be requested");
+      calls.length = 0;
+      const many = Array.from({ length: 2300 }, (_, i) => "id-" + i);
+      const outcome = await la.restoreAssets("p", many);
+      assert.deepEqual(calls.map((chunk) => chunk.length), [1000, 1000, 300]);
+      assert.equal(outcome.succeeded, 2300);
     } finally {
       globalThis.fetch = ORIGINAL_FETCH;
     }

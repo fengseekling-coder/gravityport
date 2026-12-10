@@ -16,6 +16,7 @@
 import {
   requestJson,
   moveAssetsToTrash,
+  restoreAssetsBatch,
   type BatchOutcome,
 } from "./mosa-api.js";
 
@@ -42,26 +43,15 @@ function buildOutcome(total: number, ids: string[], itemErrors: Map<string, stri
 // ---------------------------------------------------------------------------
 
 /**
- * Restore one or more assets from the trash.
- * Each asset is restored independently; one failure does not block the rest.
+ * Restore one or more assets from the trash in one batch request (chunked at
+ * the server's batch limit). Each asset is restored independently; one failure
+ * does not block the rest and is reported in `failedIds`.
  */
 export async function restoreAssets(
   project: string,
   ids: string[],
 ): Promise<BatchOutcome> {
-  const uniqueIds = [...new Set(ids)];
-  const itemErrors = new Map<string, string>();
-
-  for (const id of uniqueIds) {
-    try {
-      await requestJson(`/api/assets/${e(project)}/${e(id)}/restore`, { method: "POST" });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      itemErrors.set(id, msg);
-    }
-  }
-
-  return buildOutcome(uniqueIds.length, uniqueIds, itemErrors);
+  return restoreAssetsBatch(project, ids);
 }
 
 /**
