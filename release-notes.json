@@ -7,9 +7,14 @@
       ],
       "improved": [
         "加快返回最近浏览过的视图：立即显示原来的内容和位置，离开期间新增或改动的素材随后自动补入。",
-        "降低浏览和搜索后的内存占用，关闭窗口在后台运行时同样占用更少。",
+        "加快按素材类型搜索时的翻页速度，并减少这类搜索占用的内存，例如搜索「海报」「Logo」「照片」。",
+        "加快批量移到回收站、撤销和从回收站恢复。",
+        "缩短启动后图库首屏的显示时间。",
+        "加快 AI 助手通过 MCP 进行的第一次搜索。",
+        "降低浏览和搜索后的内存占用，提示词较长的素材库下降更明显；关闭窗口在后台运行时同样占用更少。",
         "导入或生成缩略图结束约一分钟后，释放图片处理占用的内存。",
-        "降低后台收录服务长时间运行后的内存占用。"
+        "降低后台收录服务长时间运行后的内存占用。",
+        "降低首次打开较旧的大型素材库时的内存峰值。"
       ],
       "fixed": [
         "通过 MCP 连接的 AI 工具退出时，图库不再整页重新加载。"
@@ -21,9 +26,14 @@
       ],
       "improved": [
         "Sped up returning to a recently viewed gallery: its content and position show at once, and assets added or changed in the meantime are filled in afterwards.",
-        "Reduced memory use after browsing and searching, including while running in the background with the window closed.",
+        "Sped up paging through searches for an asset type, such as poster, logo or photo, and reduced the memory these searches use.",
+        "Sped up moving many assets to Trash, undoing it and restoring them from Trash.",
+        "Shortened the time before the gallery appears after launch.",
+        "Sped up the first search an AI assistant runs through MCP.",
+        "Reduced memory use after browsing and searching, most noticeably in libraries with long prompts, including while running in the background with the window closed.",
         "Released the memory used for image processing about a minute after imports or thumbnail generation finish.",
-        "Reduced the memory the background capture service uses after running for a long time."
+        "Reduced the memory the background capture service uses after running for a long time.",
+        "Lowered the memory peak the first time an older, large library is opened."
       ],
       "fixed": [
         "Fixed the gallery reloading in full whenever an AI tool connected over MCP closed."

@@ -502,3 +502,208 @@ test("a library with nothing to repair opens silently and still writes the marke
   assert.equal(changes.changes.filter((change) => change.kind === "library-repaired").length, 0);
   assert.ok(repairMarkerValue(libraryDir), "the marker is written even on a no-op run");
 });
+
+// --- memory: the 2a walk is paged ---
+
+// A library with every kind of candidate the walk must tell apart: wrong-turn
+// rows (restored), an up-to-date row, a row without a snapshot prompt, a
+// trashed row, a row with unreadable business JSON, and a non-ChatGPT row.
+function seedPagedWalkLibrary(database) {
+  database.transaction(() => {
+    const wrong = (id) => insertAsset(database, {
+      id,
+      prompt: `prompt of ${id}`,
+      source: { type: "web-chatgpt", conversation_id: `conv-${id}`, user_message: "a later turn text" },
+      business: JSON.stringify({ user_message: "a later turn text" }),
+    });
+    wrong("b0");
+    insertAsset(database, { id: "b1", source: { type: "web-chatgpt", conversation_id: "conv-b1", user_message: "first prompt words" } });
+    insertAsset(database, { id: "b2", source: { type: "web-chatgpt", conversation_id: "conv-b2", user_message: "no snapshot here" } });
+    wrong("b3");
+    insertAsset(database, { id: "b4", deletedAt: "2026-05-02T00:00:00.000Z", source: { type: "web-chatgpt", conversation_id: "conv-b4", user_message: "a later turn text" } });
+    insertAsset(database, { id: "b5", business: "{not json", source: { type: "web-chatgpt", conversation_id: "conv-b5", user_message: "a later turn text" } });
+    wrong("b6");
+    insertAsset(database, { id: "c0", sourceType: "manual", source: { type: "manual", user_message: "a later turn text" } });
+    for (const id of ["b0", "b1", "b3", "b4", "b5", "b6", "c0"]) {
+      insertSnapshot(database, { assetId: id, snapshotId: `snap-${id}`, userPrompt: "first prompt words" });
+    }
+  })();
+}
+
+const PAGED_WALK_HELPERS = {
+  commitLibraryChanges: () => {},
+  syncRelationCandidates: () => {},
+  loadMetadata: (row) => ({
+    id: row.id,
+    prompt: row.prompt,
+    source: JSON.parse(row.source_json),
+    business_fields: JSON.parse(row.business_fields_json),
+  }),
+  searchableText: (metadata) => [metadata.prompt, ...Object.values(metadata.source || {}), ...Object.values(metadata.business_fields || {})].join(" "),
+  syncAssetFtsEntry: () => {},
+  replaceAssetShortTerms: () => {},
+};
+
+// Records how many rows every `.all()` over the assets table returns, so a test
+// can prove no statement materialises the whole table at once.
+function countAssetRowReads(database, rowCounts) {
+  return new Proxy(database, {
+    get(target, property) {
+      if (property === "prepare") {
+        return (sql) => {
+          const statement = target.prepare(sql);
+          if (!/FROM assets\b/i.test(sql)) return statement;
+          return new Proxy(statement, {
+            get(inner, innerProperty) {
+              if (innerProperty === "all") {
+                return (...args) => {
+                  const rows = inner.all(...args);
+                  rowCounts.push(rows.length);
+                  return rows;
+                };
+              }
+              const value = inner[innerProperty];
+              return typeof value === "function" ? value.bind(inner) : value;
+            },
+          });
+        };
+      }
+      const value = target[property];
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+}
+
+function sourceMessages(libraryDir) {
+  return withRawDatabase(libraryDir, (database) =>
+    Object.fromEntries(database.prepare("SELECT id, source_json FROM assets ORDER BY id").all()
+      .map((row) => [row.id, JSON.parse(row.source_json).user_message])),
+  );
+}
+
+test("walks the candidates one small page at a time and restores across page boundaries", async (t) => {
+  const paged = await createLibraryRoot(t);
+  withRawDatabase(paged.libraryDir, seedPagedWalkLibrary);
+  clearRepairMarker(paged.libraryDir);
+  const rowCounts = [];
+  const pagedStats = withRawDatabase(paged.libraryDir, (database) =>
+    repairCaptureHistory(countAssetRowReads(database, rowCounts), { ...PAGED_WALK_HELPERS, candidatePageSize: 2 }));
+  assert.deepEqual(pagedStats, { userMessagesRestored: 3, eventsRemoved: 0 });
+  assert.ok(Math.max(...rowCounts) <= 2, `no assets query may return more than one page (saw ${rowCounts.join(",")})`);
+  assert.ok(rowCounts.length >= 3, "six candidates in pages of two take at least three page reads");
+  assert.ok(repairMarkerValue(paged.libraryDir), "the marker is written after the last page");
+
+  // The result is the same one single read of the whole table gives.
+  const whole = await createLibraryRoot(t);
+  withRawDatabase(whole.libraryDir, seedPagedWalkLibrary);
+  clearRepairMarker(whole.libraryDir);
+  const wholeStats = withRawDatabase(whole.libraryDir, (database) =>
+    repairCaptureHistory(database, { ...PAGED_WALK_HELPERS, candidatePageSize: 100_000 }));
+  assert.deepEqual(wholeStats, pagedStats);
+  assert.deepEqual(sourceMessages(paged.libraryDir), sourceMessages(whole.libraryDir));
+  assert.deepEqual(sourceMessages(paged.libraryDir), {
+    b0: "first prompt words",
+    b1: "first prompt words",
+    b2: "no snapshot here",
+    b3: "first prompt words",
+    b4: "a later turn text",
+    b5: "a later turn text",
+    b6: "first prompt words",
+    c0: "a later turn text",
+  });
+});
+
+test("a row that needs a rewrite is re-read in full so the rebuilt search text keeps every field", async (t) => {
+  const { libraryDir } = await createLibraryRoot(t);
+  withRawDatabase(libraryDir, seedPagedWalkLibrary);
+  clearRepairMarker(libraryDir);
+  const loaded = [];
+  withRawDatabase(libraryDir, (database) => {
+    repairCaptureHistory(database, {
+      ...PAGED_WALK_HELPERS,
+      candidatePageSize: 2,
+      loadMetadata: (row) => {
+        loaded.push(Object.keys(row).includes("prompt") && Object.keys(row).includes("metadata_json") && Object.keys(row).includes("search_text"));
+        return PAGED_WALK_HELPERS.loadMetadata(row);
+      },
+    });
+  });
+  assert.deepEqual(loaded, [true, true, true], "loadMetadata only ever sees complete rows, and only for the three rewritten assets");
+  withRawDatabase(libraryDir, (database) => {
+    assert.match(database.prepare("SELECT search_text FROM assets WHERE id = 'b3'").get().search_text, /prompt of b3/);
+  });
+});
+
+// --- paging: cursor pages must seek, and the first page must not skip the smallest key ---
+
+// SQL text of every assets page query the walk prepares, so a test can ask
+// SQLite how it would run each one.
+function capturePreparedAssetSql(database, sqlLog) {
+  return new Proxy(database, {
+    get(target, property) {
+      if (property === "prepare") {
+        return (sql) => {
+          if (/FROM assets\b/i.test(sql) && /LIMIT/i.test(sql)) sqlLog.push(sql);
+          return target.prepare(sql);
+        };
+      }
+      const value = target[property];
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+}
+
+test("every cursor page of the walk seeks into the primary key instead of rescanning from its start", async (t) => {
+  const { libraryDir } = await createLibraryRoot(t);
+  withRawDatabase(libraryDir, seedPagedWalkLibrary);
+  clearRepairMarker(libraryDir);
+  const sqlLog = [];
+  withRawDatabase(libraryDir, (database) => {
+    repairCaptureHistory(capturePreparedAssetSql(database, sqlLog), { ...PAGED_WALK_HELPERS, candidatePageSize: 2 });
+  });
+  const placeholders = (sql) => (sql.match(/\?/g) || []).length;
+  const cursorPages = sqlLog.filter((sql) => placeholders(sql) >= 3);
+  assert.ok(cursorPages.length >= 1, "the walk has a page query that takes a cursor");
+  withRawDatabase(libraryDir, (database) => {
+    for (const sql of cursorPages) {
+      const count = placeholders(sql);
+      // Bind a mid-table cursor and a small limit; only the plan matters.
+      const params = Array.from({ length: count }, (_, index) => (index === count - 1 ? 2 : index === count - 2 ? "b3" : "default"));
+      const plan = database.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params).map((row) => row.detail);
+      assert.ok(plan.some((detail) => /^SEARCH assets\b/.test(detail)), `a cursor page must be an index SEARCH, got: ${plan.join(" | ")}`);
+      assert.ok(!plan.some((detail) => /^SCAN assets\b/.test(detail)), `a cursor page must not SCAN the table or its key from the start, got: ${plan.join(" | ")}`);
+    }
+  });
+});
+
+test("an asset whose project id and asset id are both empty is still repaired", async (t) => {
+  for (const candidatePageSize of [2, 200]) {
+    const { libraryDir } = await createLibraryRoot(t);
+    withRawDatabase(libraryDir, (database) => {
+      database.transaction(() => {
+        insertAsset(database, { id: "e1", source: { type: "web-chatgpt", conversation_id: "conv-e", user_message: "a later turn text" } });
+        insertAsset(database, { id: "e2", source: { type: "web-chatgpt", conversation_id: "conv-e2", user_message: "a later turn text" } });
+        // The smallest possible key: both columns empty. Normal writes never
+        // produce it, but the table constraint allows it.
+        database.prepare("UPDATE assets SET project_id = '', id = '' WHERE id = 'e1'").run();
+        for (const [projectId, assetId] of [["", ""], ["default", "e2"]]) {
+          database.prepare(`
+            INSERT INTO recipe_snapshots (
+              project_id, asset_id, snapshot_id, schema_version, recipe_digest, prompt_digest, effective_prompt, user_prompt,
+              negative_prompt, prompt_status, generation_tool, model, provider, skill, style, ratio, theme,
+              references_json, provenance_json, change_summary, created_at
+            ) VALUES (?, ?, 'snap', '1', '', '', 'first prompt words', 'first prompt words', '', '', '', '', 'chatgpt', '', '', '', '', '[]', '{}', '', ?)
+          `).run(projectId, assetId, DEFAULT_CREATED);
+        }
+      })();
+    });
+    clearRepairMarker(libraryDir);
+    const stats = withRawDatabase(libraryDir, (database) =>
+      repairCaptureHistory(database, { ...PAGED_WALK_HELPERS, candidatePageSize }));
+    assert.equal(stats.userMessagesRestored, 2, `page size ${candidatePageSize}: the empty-key row is restored along with the ordinary one`);
+    withRawDatabase(libraryDir, (database) => {
+      const rows = database.prepare("SELECT project_id, id, source_json FROM assets ORDER BY project_id, id").all();
+      assert.deepEqual(rows.map((row) => JSON.parse(row.source_json).user_message), ["first prompt words", "first prompt words"]);
+    });
+  }
+});

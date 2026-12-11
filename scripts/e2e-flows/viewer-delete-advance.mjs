@@ -184,7 +184,7 @@ export async function run(ctx) {
       const all = await evaluate(`window.__writes || []`);
       const pick = {
         trash: (w) => w.url.includes('/api/assets/batch') && w.body.includes('"trash"'),
-        restore: (w) => w.url.includes('/restore'),
+        restore: (w) => w.url.includes('/restore') || (w.url.includes('/api/assets/batch') && w.body.includes('"restore"')),
         permanent: (w) => w.url.includes('/permanent'),
       }[kind];
       return all.filter(pick).map((w) => {
@@ -1002,7 +1002,7 @@ export async function run(ctx) {
       await waitForValue(`document.querySelector('.asset-grid')?.dataset.viewState === 'live' && document.querySelectorAll('.asset-card[data-asset-id]').length === 5`, "five trashed cards");
       const trashOrder = (await api("GET", "/api/assets?project=default&trash=1&limit=250")).assets.map((asset) => created.find((item) => item.id === asset.id)).filter(Boolean);
       await openViewerOn(trashOrder[1]);
-      await holdRule("restore", `(u, m) => m === 'POST' && u.includes('/restore')`, "hold-before");
+      await holdRule("restore", `(u, m, b) => m === 'POST' && (u.includes('/restore') || (u.includes('/api/assets/batch') && b.includes('\\"restore\\"')))`, "hold-before");
       await viewerMenu("恢复");
       await waitUntil(`window.__rules.get('restore').hits >= 1`, 3000);
       await tryViewerMenu("恢复");

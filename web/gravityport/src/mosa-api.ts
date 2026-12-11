@@ -56,6 +56,13 @@ export type MosaAsset = {
   stack_position?: number
   source: Record<string, unknown>
   references: MosaReference[]
+  /** False for the gallery's card rows (GET /api/assets?fields=card and the
+   * pages/reconcile rows built the same way): prompt, prompt2,
+   * user_instruction and introduction are cut to a prefix, and source keeps
+   * only what a card or the inspector's first paint reads. Anything that
+   * copies, edits or exports text reads a complete row first (fetchAsset);
+   * the inspector loads one for the asset it shows. */
+  complete: boolean
 }
 
 export type MosaReference = {
@@ -322,7 +329,11 @@ export function assetIsAnimated(fields: JsonValue | null | undefined, path: stri
 
 /** Server response carries names and properties in both normalized columns and
  * persisted business_fields; do not fabricate missing metadata. */
-export function normalizeAsset(input: JsonValue, project = "default"): MosaAsset {
+/** `cardList`: the payload is a gallery list answer, which may hold card rows
+ * (MosaAsset.complete). Only there does `fields: "card"` mark one — anywhere
+ * else it could only be an asset's own metadata key. */
+export function normalizeAsset(input: JsonValue, project = "default", options: { cardList?: boolean } = {}): MosaAsset {
+  const cardRow = options.cardList === true && input.fields === "card"
   const fields = (input.business_fields || {}) as JsonValue
   const source = (input.source || {}) as Record<string, unknown>
   const path = String(input.image_path || input.asset || "")
@@ -353,8 +364,18 @@ export function normalizeAsset(input: JsonValue, project = "default"): MosaAsset
   // says something different from 提示词1 (post-353 captures already show it
   // as 提示词1, so the identical text would only duplicate the tab).
   const modelCaption = String(source.model_caption || "")
-  const requestPrompt = String(source.generation_request_prompt || fields.generation_request_prompt || "")
-  const prompt2 = modelCaption || (requestPrompt && requestPrompt.trim() !== String(input.prompt || "").trim() ? requestPrompt : "")
+  // Only a non-empty text is a request prompt (a stray true or 5 from an
+  // older API writer is not one): the same reading as the card query's
+  // verdict below (gallery-page.mjs REQUEST_PROMPT_SQL), so a card and its
+  // full row show the same 提示词2.
+  const requestPrompt = [source.generation_request_prompt, fields.generation_request_prompt]
+    .find((value): value is string => typeof value === "string" && value !== "") ?? ""
+  // A card row's two texts are cut (MosaAsset.complete), so it carries the
+  // server's verdict on the whole ones instead.
+  const requestDiffers = cardRow
+    ? input.request_prompt_differs === true
+    : requestPrompt.trim() !== String(input.prompt || "").trim()
+  const prompt2 = modelCaption || (requestPrompt && requestDiffers ? requestPrompt : "")
   return {
     id: String(input.id || ""),
     project_id: String(input.project_id || project),
@@ -407,6 +428,7 @@ export function normalizeAsset(input: JsonValue, project = "default"): MosaAsset
     ...(stackPosition != null ? { stack_position: stackPosition } : {}),
     source,
     references: Array.isArray(refs) ? refs as MosaReference[] : [],
+    complete: !cardRow,
   }
 }
 
@@ -428,10 +450,119 @@ export function normalizeAsset(input: JsonValue, project = "default"): MosaAsset
  * mergeAssetDetail, whose inputs really do lack annotations.
  */
 export function mergeGalleryRow(previous: MosaAsset | undefined, row: MosaAsset): MosaAsset {
-  if (previous && !(row.child_asset_ids?.length) && previous.child_asset_ids?.length) {
-    return { ...row, child_asset_ids: previous.child_asset_ids }
+  let merged = keepLoadedText(previous, row)
+  if (previous && !(merged.child_asset_ids?.length) && previous.child_asset_ids?.length) {
+    merged = { ...merged, child_asset_ids: previous.child_asset_ids }
   }
-  return row
+  return merged
+}
+
+/** A card row (texts cut, see MosaAsset.complete) landing on a card whose
+ * complete row is already loaded keeps that row's texts while the asset is
+ * unchanged (same updated_at): the inspector must not fall back to a prefix,
+ * and a copy must not read one. A changed asset takes the card row; whoever
+ * shows it loads the complete row again. */
+export function keepLoadedText(previous: MosaAsset | undefined, row: MosaAsset): MosaAsset {
+  return previous ? withCompleteText(row, previous) : row
+}
+
+/** One asset version (`project\0id\0updated_at`): what a complete row's
+ * texts were read for. */
+export function loadedTextKey(asset: Pick<MosaAsset, "project_id" | "id" | "updated_at">): string {
+  return `${asset.project_id}\u0000${asset.id}\u0000${asset.updated_at}`
+}
+
+/** keepLoadedText for a reload that replaces the whole list (a view switch,
+ * a same-view refresh): every card row of an unchanged asset whose complete
+ * row the window had keeps that row's texts — except the versions named
+ * `stale` (loadedTextKey): texts read before the library changed in a way
+ * update times do not show (a server repair keeps updated_at). Returns
+ * `next` itself when nothing was kept. */
+export function keepLoadedTexts(
+  previous: readonly MosaAsset[],
+  next: MosaAsset[],
+  stale?: ReadonlySet<string> | null,
+): MosaAsset[] {
+  const loaded = new Map<string, MosaAsset>()
+  for (const item of previous) {
+    if (item.complete && !stale?.has(loadedTextKey(item))) loaded.set(`${item.project_id}\u0000${item.id}`, item)
+  }
+  if (!loaded.size) return next
+  let kept = false
+  const merged = next.map(row => {
+    const full = row.complete ? undefined : loaded.get(`${row.project_id}\u0000${row.id}`)
+    const result = full ? withCompleteText(row, full) : row
+    if (result !== row) kept = true
+    return result
+  })
+  return kept ? merged : next
+}
+
+/** The card row with the texts of `full`, a complete row of the same asset
+ * version (same updated_at) — the card's sort keys, stack annotations and
+ * everything else stay its own. Any other pairing (an answer older or newer
+ * than the card, a card already complete, another project) leaves the card
+ * as it is. */
+export function withCompleteText(row: MosaAsset, full: MosaAsset): MosaAsset {
+  if (row.complete || !full.complete || full.id !== row.id || full.project_id !== row.project_id
+    || full.updated_at !== row.updated_at) return row
+  return {
+    ...row,
+    prompt: full.prompt,
+    prompt2: full.prompt2,
+    user_instruction: full.user_instruction,
+    introduction: full.introduction,
+    source: full.source,
+    references: full.references,
+    complete: true,
+  }
+}
+
+/** The single-asset answer a card asked for (loading its complete texts)
+ * landing on its row. The same version gives a card its texts
+ * (withCompleteText). A newer one means the asset changed after the row was
+ * read and the live sync has not brought that yet: the row — a card, or one
+ * already completed by an older answer — takes the newer texts and their
+ * update time, so it is complete for that version; waiting for a card of
+ * that version instead could wait forever (a dropped sync batch), leaving
+ * the inspector on a prefix and an edit or the version canvas waiting on it.
+ * Everything else (favorite, name, group, tags, note, stack members) stays
+ * the row's: those decide where the card sits in this view and how many the
+ * view holds, which only the gallery's own rows may change. An older answer,
+ * or the same version over a complete row, leaves the row as it is. */
+export function takeCompleteAnswer(row: MosaAsset, full: MosaAsset): MosaAsset {
+  if (!full.complete || full.id !== row.id || full.project_id !== row.project_id) return row
+  if (!row.complete && full.updated_at === row.updated_at) return withCompleteText(row, full)
+  if (!revisionIsNewer(full.updated_at, row.updated_at)) return row
+  return withCompleteText({ ...row, updated_at: full.updated_at, complete: false }, full)
+}
+
+/** A detail read (the selection's, the live sync's refresh of the inspected
+ * card) landing on its row. The answer replaces the row as mergeAssetDetail
+ * does, unless the row is newer: a late answer never puts an older version
+ * back, complete or not. The row keeps what only a gallery page knows — its
+ * sort keys and its place in a stack (mergeAssetDetail keeps the stack
+ * annotation). Another project's asset of the same id is left alone. */
+export function mergeDetailAnswer(row: MosaAsset, full: MosaAsset): MosaAsset {
+  if (full.id !== row.id || full.project_id !== row.project_id) return row
+  if (revisionIsNewer(row.updated_at, full.updated_at)) return row
+  const merged = mergeAssetDetail(row, full)
+  const keepSort = Boolean(row.node_sort) && !merged.node_sort
+  const keepPosition = row.stack_position !== undefined && merged.stack_position === undefined
+  if (!keepSort && !keepPosition) return merged
+  return {
+    ...merged,
+    ...(keepSort ? { node_sort: row.node_sort } : {}),
+    ...(keepPosition ? { stack_position: row.stack_position } : {}),
+  }
+}
+
+/** Whether update time `candidate` is later than `base`. Unreadable times are
+ * never later. */
+export function revisionIsNewer(candidate: string, base: string): boolean {
+  const later = Date.parse(candidate)
+  const earlier = Date.parse(base)
+  return Number.isFinite(later) && Number.isFinite(earlier) && later > earlier
 }
 
 /** Derivative widths depend on source aspect ratio: 400/960/1600 are LONGEST
@@ -869,11 +1000,14 @@ function assetPagePath(q: AssetQuery, params: URLSearchParams) {
 
 export async function fetchAssetPage(q: AssetQuery, options: { limit?: number; cursor?: string; includeTotal?: boolean; signal?: AbortSignal } = {}): Promise<AssetPage> {
   const params = buildAssetParams(q, { limit: options.limit ?? 100, cursor: options.cursor, includeTotal: options.includeTotal })
+  // The gallery keeps every loaded card in memory: ask for card rows (long
+  // texts cut, see MosaAsset.complete) instead of full asset records.
+  params.set("fields", "card")
   const data = await requestJson<JsonValue>(assetPagePath(q, params), { signal: options.signal })
   const page = (data.page && typeof data.page === "object" ? data.page : {}) as JsonValue
   const stackRaw = data.stack && typeof data.stack === "object" ? (data.stack as JsonValue) : null
   return {
-    assets: (Array.isArray(data.assets) ? data.assets : []).map(item => normalizeAsset(item as JsonValue, q.project)),
+    assets: (Array.isArray(data.assets) ? data.assets : []).map(item => normalizeAsset(item as JsonValue, q.project, { cardList: true })),
     nextCursor: page.nextCursor ? String(page.nextCursor) : null,
     total: page.total == null || !Number.isFinite(Number(page.total)) ? null : Number(page.total),
     revision: data.revision == null ? null : String(data.revision),
@@ -1024,10 +1158,11 @@ export async function fetchGalleryRows(
     const data = await requestJson<JsonValue>("/api/gallery-rows", {
       method: "POST",
       countMutation: false,
-      body: { projectId: query.project, assetIds: chunk, request } as JsonValue,
+      // Card rows, the same shape fetchAssetPage loads (MosaAsset.complete).
+      body: { projectId: query.project, assetIds: chunk, request, fields: "card" } as JsonValue,
     })
     for (const item of Array.isArray(data.rows) ? data.rows : []) {
-      merged.rows.push(normalizeAsset(item as JsonValue, query.project))
+      merged.rows.push(normalizeAsset(item as JsonValue, query.project, { cardList: true }))
     }
     const byId = (data.rowByAssetId && typeof data.rowByAssetId === "object" && !Array.isArray(data.rowByAssetId)
       ? data.rowByAssetId : {}) as JsonValue
@@ -1255,7 +1390,7 @@ const BATCH_PARTIAL_FALLBACK = "Some assets could not be updated"
 
 async function runBatchAction(
   project: string,
-  action: "favorite" | "trash" | "group" | "curate",
+  action: "favorite" | "trash" | "restore" | "group" | "curate",
   assetIds: string[],
   extra: JsonValue = {},
   onConfirmed?: (item: BatchResult) => void,
@@ -1308,6 +1443,13 @@ async function runBatchAction(
 
 export async function moveAssetsToTrash(project: string, ids: string[]): Promise<BatchOutcome> {
   return runBatchAction(project, "trash", ids)
+}
+
+/** Undo of a move to Trash: one request per chunk instead of one per asset.
+ * Per-asset failures come back in `failedIds` / `firstError` like every other
+ * batch action. */
+export async function restoreAssetsBatch(project: string, ids: string[]): Promise<BatchOutcome> {
+  return runBatchAction(project, "restore", ids)
 }
 
 export async function setAssetsGroup(project: string, ids: string[], group: string): Promise<BatchOutcome> {

@@ -35,6 +35,10 @@ export type CanvasNode = {
   round: number | null
   column: number
   prompt: string
+  /** The prompt is the asset's own and only a gallery card row of it is in
+   * (MosaAsset.complete === false): `prompt` stays empty rather than showing
+   * the card's prefix, until the complete row arrives. */
+  promptPending: boolean
   provider: string
   time: string
   /** Raw generation time (ISO), for the round headers on the board. */
@@ -146,6 +150,7 @@ export function canvasFromHistory(
       round: rounds.get(asset.id) ?? null,
       column,
       prompt: event.user_prompt || event.effective_prompt || "",
+      promptPending: false,
       provider: event.provider || "",
       time: formatTime ? formatTime(event.created_at) : "",
       createdAt: event.created_at || "",
@@ -171,7 +176,10 @@ export function canvasFromHistory(
         current.image_url,
       round: null,
       column: 0,
-      prompt: current.prompt || "",
+      // A gallery card row carries only a prompt prefix: never show or copy
+      // that as the prompt (the app loads the complete row meanwhile).
+      prompt: current.complete === false ? "" : current.prompt || "",
+      promptPending: current.complete === false,
       provider: "",
       time: "",
       createdAt: "",

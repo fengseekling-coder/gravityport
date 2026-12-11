@@ -11,6 +11,7 @@ import { confirmTimeoutMs, createLiveDeletionRequests } from "../lib/live-deleti
 import { assetStoreError } from "../lib/asset-version-history.mjs";
 import { assertExternalVerificationLevel } from "../lib/generation-history.mjs";
 import { searchMcpAssets } from "../lib/mcp-asset-search.mjs";
+import { createSearchWarmup, warmMcpSearchPath } from "../lib/mcp-server/search-warmup.mjs";
 import { createAssetViaGate, untrustedCreateSource } from "../lib/library-ingest.mjs";
 import { withUserEditMarkers } from "../lib/user-edit-marker.mjs";
 import { planTagWrite } from "../lib/asset-tags.mjs";
@@ -253,7 +254,13 @@ function importFolderMaxFiles() {
 }
 const IMPORT_FOLDER_MAX_DEPTH = 5;
 
+// Search requests whose outcome the warm-up wants to know: id -> succeeded.
+const searchOutcomes = new Map();
+
 function send(message) {
+  if (message && Object.hasOwn(message, "id") && searchOutcomes.has(message.id)) {
+    searchOutcomes.set(message.id, !message.error && message.result?.isError !== true);
+  }
   process.stdout.write(`${JSON.stringify(message)}\n`);
 }
 
@@ -1343,7 +1350,43 @@ function viewerDeletionRefusalResult(assetId, decision) {
   };
 }
 
+// The first search in a new process pays a one-time disk read. Once the
+// handshake is done and the process has been idle for a moment, one minimal
+// warm-up (the newest asset, then a LIMIT 1 probe, no exact total) moves part
+// of that cost off the first real call. A request that arrives cancels it, and
+// a search that was already served makes it pointless.
+const searchWarmup = createSearchWarmup({
+  idleMs: Number.parseInt(process.env.MOSA_MCP_SEARCH_WARMUP_IDLE_MS || "", 10) || undefined,
+  run: async () => {
+    const started = performance.now();
+    const ran = await warmMcpSearchPath({ store, isClosed: () => directStoreClosed, hasTraffic: () => searchWarmup.busy() });
+    if (process.env.MOSA_MCP_SEARCH_WARMUP_LOG === "1") {
+      process.stderr.write(`[mcp] search warm-up ${ran ? "done" : "skipped"} in ${Math.round(performance.now() - started)} ms\n`);
+    }
+  },
+});
+const searchWarmupEnabled = process.env.MOSA_MCP_SEARCH_WARMUP !== "0";
+
 async function handleRequest(message) {
+  if (!searchWarmupEnabled || !message || typeof message !== "object") return handleRequestUntracked(message);
+  if (message.method === "notifications/initialized") searchWarmup.onInitialized();
+  if (!Object.hasOwn(message, "id")) return handleRequestUntracked(message);
+  const isSearch = message.method === "tools/call" && message.params?.name === "asset_search";
+  searchWarmup.onRequestStart();
+  let searchServed = false;
+  if (isSearch) searchOutcomes.set(message.id, false);
+  try {
+    return await handleRequestUntracked(message);
+  } finally {
+    if (isSearch) {
+      searchServed = searchOutcomes.get(message.id) === true;
+      searchOutcomes.delete(message.id);
+    }
+    searchWarmup.onRequestEnd({ searchServed });
+  }
+}
+
+async function handleRequestUntracked(message) {
   const { id, method, params } = message;
   // JSON-RPC notifications (no `id`, e.g. notifications/initialized) must never
   // get a response; none of them needs handling here.

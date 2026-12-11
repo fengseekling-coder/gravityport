@@ -605,6 +605,69 @@ describe("VersionCanvas entry gate & model (task 421)", () => {
     assert.ok(!html.includes("可能改自"), "suggested lines carry no label on the board");
   });
 
+  // Before an asset's history arrives the canvas shows the asset itself as its
+  // one node, prompt and copy button included. A gallery card row carries only
+  // a prompt prefix (MosaAsset.complete === false).
+  const soloCanvasProps = (asset) => ({
+    ...makeSectionProps(makeHistory()),
+    asset,
+    generationHistory: null,
+    versions: null,
+    onClose: () => {},
+    onOpenAsset: () => {},
+    onRevealAsset: () => {},
+    onSelectVersion: () => {},
+  });
+  const captureCanvas = (props) => {
+    let tree = null;
+    function Capture() {
+      tree = canvasMod.default(props);
+      return tree;
+    }
+    const html = renderStatic(React.createElement(Capture));
+    const button = (label) => findElements(tree, (el) => el.type === "button" && el.props?.["aria-label"] === label)[0];
+    return { html, button };
+  };
+
+  it("shows and copies a card row's prompt only once its complete row is in", () => {
+    const card = makeAsset("solo", "solo.png", { project_id: "default", prompt: "CUT-PREFIX-ONLY", complete: false, updated_at: "2026-12-10T10:00:00.000Z" });
+    const pending = offModel.canvasFromHistory(null, card);
+    assert.equal(pending.nodes[0].prompt, "", "the one node never takes a card's prefix for the prompt");
+    assert.equal(pending.nodes[0].promptPending, true);
+    const whole = offModel.canvasFromHistory(null, { ...card, prompt: "the whole prompt", complete: true });
+    assert.equal(whole.nodes[0].prompt, "the whole prompt");
+    assert.equal(whole.nodes[0].promptPending, false);
+
+    const { html, button } = captureCanvas(soloCanvasProps(card));
+    assert.ok(!html.includes("CUT-PREFIX-ONLY"), "the canvas never shows the prefix");
+    assert.ok(html.includes("正在加载…"), "it says the prompt is still loading");
+    assert.equal(button("复制提示词")?.props.disabled, true, "nothing to copy until the complete row is in");
+    const failed = captureCanvas({ ...soloCanvasProps(card), completeTextFailed: true });
+    assert.ok(failed.html.includes("无法加载") && !failed.html.includes("CUT-PREFIX-ONLY"), "a read that failed says so, still without the prefix");
+  });
+
+  it("copies through the window's one clipboard sequence, so a gallery copy still loading cannot overwrite it", async () => {
+    const desktop = await import(pathToFileURL(join(offDir, "desktop.js")).href);
+    const asset = makeAsset("solo", "solo.png", { project_id: "default", prompt: "the whole prompt", note: "the note", complete: true });
+    const { button } = captureCanvas(soloCanvasProps(asset));
+    const writes = [];
+    const previousWindow = globalThis.window;
+    globalThis.window = { electronAPI: { writeClipboardText: async (text) => { writes.push(text); return { ok: true }; } } };
+    try {
+      const galleryTurn = desktop.takeClipboardTurn();
+      await button("复制提示词").props.onClick();
+      assert.deepEqual(writes, ["the whole prompt"], "the prompt goes out through the desktop bridge");
+      assert.equal(desktop.isClipboardTurn(galleryTurn), false, "the canvas copy moved the sequence on");
+      const beforeNote = desktop.takeClipboardTurn();
+      await button("复制备注").props.onClick();
+      assert.deepEqual(writes, ["the whole prompt", "the note"]);
+      assert.equal(desktop.isClipboardTurn(beforeNote), false, "so did the note copy");
+    } finally {
+      if (previousWindow === undefined) delete globalThis.window;
+      else globalThis.window = previousWindow;
+    }
+  });
+
   it("keeps canvas sources free of sample leftovers and adheres to export/i18n norms", async () => {
     const files = [
       join(uiRoot, "src", "VersionCanvas.tsx"),

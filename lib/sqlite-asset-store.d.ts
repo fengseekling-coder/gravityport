@@ -71,6 +71,8 @@ export interface AssetListFilters {
   includeTotal?: boolean;
   boundaryCursor?: string;
   assetIds?: string[];
+  /** Gallery card rows (rowToCardAsset): long texts cut, detail-only fields left out, `fields: "card"`. */
+  cardRows?: boolean;
   [key: string]: unknown;
 }
 
@@ -240,12 +242,14 @@ export interface SqliteAssetStore {
   archiveAsset(projectId: string, assetId: string): Promise<StoredAsset>;
   deleteAsset(projectId: string, assetId: string, context?: { reason?: string }): Promise<Record<string, unknown>>;
   restoreAsset(projectId: string, assetId: string): Promise<StoredAsset>;
+  deleteAssets(projectId: string, assetIds: string[], context?: { reason?: string }): Promise<{ results: Array<Record<string, unknown>> }>;
+  restoreAssets(projectId: string, assetIds: string[]): Promise<{ results: Array<Record<string, unknown>> }>;
   permanentlyDeleteAsset(projectId: string, assetId: string): Promise<Record<string, unknown>>;
   purgeExpiredTrash(options?: { nowMs?: number; retentionMs?: number }): Promise<{ due: number; removed: number; failed: number }>;
   emptyTrash(projectId?: string): Promise<{ removed: number; failed: Array<Record<string, unknown>>; partial: boolean }>;
   cleanupPermanentDeletionStaging(): Promise<{ removed: number; failed: number }>;
   cleanupOrphanedManagedFiles(options?: { olderThanMs?: number; includeDerivatives?: boolean }): Promise<{ removed: number; failed: number }>;
-  cleanupOrphanedDerivativeFiles(options?: { olderThanMs?: number }): Promise<{ removed: number; failed: number }>;
+  cleanupOrphanedDerivativeFiles(options?: { olderThanMs?: number; signal?: AbortSignal | null }): Promise<{ removed: number; failed: number; skipped?: boolean; reason?: string }>;
   isAssetActive(projectId: string, assetId: string): Promise<boolean>;
   withAssetLifecycleLock<T>(projectId: string, assetId: string, task: () => Promise<T>): Promise<T>;
   duplicateAsset(projectId: string, assetId: string): Promise<StoredAsset>;
