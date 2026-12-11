@@ -1,8 +1,9 @@
 // GravityPort React UI flow: keyboard browsing in the gallery. Arrow keys
 // move the inspected card, Enter opens the viewer, ⌘F / Ctrl+F focuses the
-// search field, and Delete honours 不再询问 like the menu's 移到回收站.
+// search field, and Delete asks with the focus on 移到回收站 and honours
+// 不再询问 like the menu's 移到回收站.
 export const name = "gallery-keyboard";
-export const description = "arrow keys move the inspected card -> Enter opens the viewer -> ⌘F/Ctrl+F focuses search -> Delete skips the confirmation once 不再询问 is ticked";
+export const description = "arrow keys move the inspected card -> Enter opens the viewer -> ⌘F/Ctrl+F focuses search -> Delete opens the confirmation with the focus on 移到回收站 and skips it once 不再询问 is ticked";
 
 export async function run(ctx) {
   await ctx.prepare();
@@ -18,7 +19,7 @@ export async function run(ctx) {
       ids.push(created.asset.id);
     }
     const result = await ctx.runInPage(server, pageSource(), { windowSize: [1440, 940] });
-    const expected = ["arrowMoved", "arrowBack", "enterOpened", "findFocused", "firstDeleteAsked", "secondDeleteSkipped"];
+    const expected = ["arrowMoved", "arrowBack", "enterOpened", "findFocused", "firstDeleteAsked", "deleteFocusOnTrashButton", "secondDeleteSkipped"];
     if (expected.some((key) => result?.[key] !== true)) {
       throw new Error(`gallery-keyboard: ${JSON.stringify(result)}`);
     }
@@ -79,6 +80,11 @@ function pageSource() {
     press('Delete');
     const modal = await waitFor(() => document.querySelector('.delete-modal'), 'the move-to-trash confirmation');
     const firstDeleteAsked = Boolean(modal);
+    // The dialog opens with the focus on the button that does the (undoable)
+    // move, not on the 不再询问 box above it, so Enter confirms.
+    const trashButton = Array.from(modal.querySelectorAll('button')).find((button) => button.textContent.trim() === '移到回收站');
+    await waitFor(() => document.activeElement === trashButton, 'the focus on the 移到回收站 button (it is on ' + (document.activeElement?.tagName || '?') + ' ' + (document.activeElement?.textContent || '').trim() + ')');
+    const deleteFocusOnTrashButton = document.activeElement === trashButton;
     modal.querySelector('input[type="checkbox"]').click();
     Array.from(modal.querySelectorAll('button')).find((button) => button.textContent.trim() === '移到回收站').click();
     await waitFor(() => !document.querySelector('.delete-modal') && cards().length === before - 1, 'the first card in the Trash');
@@ -87,6 +93,6 @@ function pageSource() {
     press('Delete');
     await waitFor(() => cards().length === before - 2, 'the second card in the Trash without a dialog');
     const secondDeleteSkipped = !document.querySelector('.delete-modal');
-    return { arrowMoved, arrowBack, enterOpened, findFocused, firstDeleteAsked, secondDeleteSkipped };
+    return { arrowMoved, arrowBack, enterOpened, findFocused, firstDeleteAsked, deleteFocusOnTrashButton, secondDeleteSkipped };
   })()`;
 }

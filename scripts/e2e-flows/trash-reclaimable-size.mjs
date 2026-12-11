@@ -353,6 +353,8 @@ async function runDesktopPhase(ctx, ids) {
     // Empty the trash for real: the line and the button must both go away.
     await evaluate(`document.querySelector('.toolbar-empty-trash').click()`);
     await waitForValue(`Boolean(document.querySelector('[role="alertdialog"]'))`, "the empty-trash confirm dialog");
+    // Not undoable: the dialog opens on 取消, never on the action.
+    await waitForValue(`document.activeElement?.textContent.trim() === '取消'`, "the empty-trash confirm dialog opens on 取消");
     if (!await clickButton("清空回收站", ".delete-modal")) throw new Error("empty-trash confirm button missing");
     await waitForValue(`!document.querySelector('.trash-reclaimable')`, "the line disappears after emptying");
     await waitForValue(

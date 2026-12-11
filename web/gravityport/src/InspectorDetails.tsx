@@ -420,7 +420,7 @@ export function InspectorDetails(props: InspectorDetailsProps) {
             </div>
           </section>}
           {(() => {
-            const references = resolveReferences(asset, recipeHistory, assets)?.items.filter(item => item.thumbnailUrl) || []
+            const references = resolveReferences(asset, recipeHistory, assets, { completeFailed: completeTextFailed })?.items.filter(item => item.thumbnailUrl) || []
             // Task 316: a failed recipes fetch must not read as "no references".
             if (!references.length && !inspectorFetchError.recipes) return null
             return <section className="detail-section">

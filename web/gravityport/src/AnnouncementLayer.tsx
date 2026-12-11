@@ -36,7 +36,8 @@ function AnnouncementAlert({ announcement, tr, onDismiss }: BodyProps) {
 
   useLayoutEffect(() => {
     const previous = document.activeElement as HTMLElement | null
-    primaryRef.current?.focus({ preventScroll: true })
+    // Same as the confirmation dialogs: the initial focus draws no ring; Tab brings it back.
+    primaryRef.current?.focus({ preventScroll: true, focusVisible: false } as FocusOptions)
     // While the dialog is up focus never settles anywhere behind it, whatever
     // moved it (a Tab from the page body, a script).
     const keepFocusInside = (event: FocusEvent) => {

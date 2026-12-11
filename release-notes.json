@@ -18,7 +18,10 @@
         "加快新版本的更新提醒，发布后约 15 分钟内即可收到；电脑唤醒、解锁屏幕或恢复联网后也会及时检查。"
       ],
       "fixed": [
-        "通过 MCP 连接的 AI 工具退出时，图库不再整页重新加载。"
+        "通过 MCP 连接的 AI 工具退出时，图库不再整页重新加载。",
+        "参考图按添加顺序编号，详情栏加载过程中编号不再变化。",
+        "用键盘删除素材时，确认框的焦点落在「移到回收站」上且不显示焦点框，回车即可确认；按 Tab 后才出现焦点框。",
+        "缩略图生成完成时，详情栏里的长提示词和用户指令不再短暂退回开头部分。"
       ]
     },
     "en": {
@@ -38,7 +41,10 @@
         "Sped up update reminders so a new version is offered within about 15 minutes of its release, with a check after the computer wakes, the screen unlocks or the connection returns."
       ],
       "fixed": [
-        "Fixed the gallery reloading in full whenever an AI tool connected over MCP closed."
+        "Fixed the gallery reloading in full whenever an AI tool connected over MCP closed.",
+        "Fixed reference image numbers shifting while the inspector loads; they now follow the order the references were added in.",
+        "Fixed the move-to-Trash confirmation opening with focus on “Don’t ask again”; it now opens on Move to Trash without a focus ring, so Enter confirms, and the ring shows after Tab is pressed.",
+        "Fixed the inspector briefly dropping long prompts and instructions back to their opening when a thumbnail finishes."
       ]
     }
   },
