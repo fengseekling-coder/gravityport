@@ -633,3 +633,77 @@ test("a row that needs a rewrite is re-read in full so the rebuilt search text k
     assert.match(database.prepare("SELECT search_text FROM assets WHERE id = 'b3'").get().search_text, /prompt of b3/);
   });
 });
+
+// --- paging: cursor pages must seek, and the first page must not skip the smallest key ---
+
+// SQL text of every assets page query the walk prepares, so a test can ask
+// SQLite how it would run each one.
+function capturePreparedAssetSql(database, sqlLog) {
+  return new Proxy(database, {
+    get(target, property) {
+      if (property === "prepare") {
+        return (sql) => {
+          if (/FROM assets\b/i.test(sql) && /LIMIT/i.test(sql)) sqlLog.push(sql);
+          return target.prepare(sql);
+        };
+      }
+      const value = target[property];
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+}
+
+test("every cursor page of the walk seeks into the primary key instead of rescanning from its start", async (t) => {
+  const { libraryDir } = await createLibraryRoot(t);
+  withRawDatabase(libraryDir, seedPagedWalkLibrary);
+  clearRepairMarker(libraryDir);
+  const sqlLog = [];
+  withRawDatabase(libraryDir, (database) => {
+    repairCaptureHistory(capturePreparedAssetSql(database, sqlLog), { ...PAGED_WALK_HELPERS, candidatePageSize: 2 });
+  });
+  const placeholders = (sql) => (sql.match(/\?/g) || []).length;
+  const cursorPages = sqlLog.filter((sql) => placeholders(sql) >= 3);
+  assert.ok(cursorPages.length >= 1, "the walk has a page query that takes a cursor");
+  withRawDatabase(libraryDir, (database) => {
+    for (const sql of cursorPages) {
+      const count = placeholders(sql);
+      // Bind a mid-table cursor and a small limit; only the plan matters.
+      const params = Array.from({ length: count }, (_, index) => (index === count - 1 ? 2 : index === count - 2 ? "b3" : "default"));
+      const plan = database.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params).map((row) => row.detail);
+      assert.ok(plan.some((detail) => /^SEARCH assets\b/.test(detail)), `a cursor page must be an index SEARCH, got: ${plan.join(" | ")}`);
+      assert.ok(!plan.some((detail) => /^SCAN assets\b/.test(detail)), `a cursor page must not SCAN the table or its key from the start, got: ${plan.join(" | ")}`);
+    }
+  });
+});
+
+test("an asset whose project id and asset id are both empty is still repaired", async (t) => {
+  for (const candidatePageSize of [2, 200]) {
+    const { libraryDir } = await createLibraryRoot(t);
+    withRawDatabase(libraryDir, (database) => {
+      database.transaction(() => {
+        insertAsset(database, { id: "e1", source: { type: "web-chatgpt", conversation_id: "conv-e", user_message: "a later turn text" } });
+        insertAsset(database, { id: "e2", source: { type: "web-chatgpt", conversation_id: "conv-e2", user_message: "a later turn text" } });
+        // The smallest possible key: both columns empty. Normal writes never
+        // produce it, but the table constraint allows it.
+        database.prepare("UPDATE assets SET project_id = '', id = '' WHERE id = 'e1'").run();
+        for (const [projectId, assetId] of [["", ""], ["default", "e2"]]) {
+          database.prepare(`
+            INSERT INTO recipe_snapshots (
+              project_id, asset_id, snapshot_id, schema_version, recipe_digest, prompt_digest, effective_prompt, user_prompt,
+              negative_prompt, prompt_status, generation_tool, model, provider, skill, style, ratio, theme,
+              references_json, provenance_json, change_summary, created_at
+            ) VALUES (?, ?, 'snap', '1', '', '', 'first prompt words', 'first prompt words', '', '', '', '', 'chatgpt', '', '', '', '', '[]', '{}', '', ?)
+          `).run(projectId, assetId, DEFAULT_CREATED);
+        }
+      })();
+    });
+    clearRepairMarker(libraryDir);
+    const stats = withRawDatabase(libraryDir, (database) =>
+      repairCaptureHistory(database, { ...PAGED_WALK_HELPERS, candidatePageSize }));
+    assert.equal(stats.userMessagesRestored, 2, `page size ${candidatePageSize}: the empty-key row is restored along with the ordinary one`);
+    withRawDatabase(libraryDir, (database) => {
+      const rows = database.prepare("SELECT project_id, id, source_json FROM assets ORDER BY project_id, id").all();
+      assert.deepEqual(rows.map((row) => JSON.parse(row.source_json).user_message), ["first prompt words", "first prompt words"]);
+    });
+  }
+});
