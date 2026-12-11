@@ -5430,10 +5430,16 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         offerCanvas = versionCanvasOffered(shown, clicked, scope)
       } else if (inspected?.key === `${project}\u0000${clicked.id}` && inspected.load.pending) {
         // The inspector is still on its way to this asset's lineage (it was
-        // selected a moment ago): the menu does not wait for it. The read
-        // starts now, and the menu opens at once without the tree entry, as
-        // it does when the record takes too long.
+        // selected a moment ago): its read starts now instead of after the
+        // beat, and the menu takes its answer under the same cap as the probe
+        // below, so the menu holds the same entries however soon it was asked.
         inspected.load.flush()
+        const history = await Promise.race([
+          inspected.load.historyAnswer(),
+          new Promise<null>(resolve => setTimeout(() => resolve(null), 400)),
+        ])
+        if (request !== menuRequestRef.current || !menuTargetStillValid(frozenTarget, currentMenuMoment())) return
+        offerCanvas = versionCanvasOffered(history, clicked, scope)
       } else {
         offerCanvas = await canvasHasTree(clicked)
         if (request !== menuRequestRef.current || !menuTargetStillValid(frozenTarget, currentMenuMoment())) return

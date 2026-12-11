@@ -5,11 +5,11 @@
 // never sends them, and an asset read a moment ago answers from a short-lived
 // cache until the library changes. The first member of a stack that is opened
 // waits the same beat, and a card menu opened on the asset selected a moment
-// ago does not wait for it.
+// ago starts its sections at once and takes the menu's answer from that read.
 import { PAGE_WAIT_SOURCE } from "./_shared.mjs";
 
 export const name = "inspector-secondary-defer";
-export const description = "select A -> detail goes out at once, versions/history/recipes only after the delay, no false 暂无生成记录 meanwhile -> B, C, D selected in quick succession: only D asks for the three sections -> A selected again answers from the cache without a request -> a change from outside empties the cache and A asks again -> opening a stack reads its first member's sections after the beat, once -> a right-click on the card selected a moment ago opens the menu at once and starts the sections now";
+export const description = "select A -> detail goes out at once, versions/history/recipes only after the delay, no false 暂无生成记录 meanwhile -> B, C, D selected in quick succession: only D asks for the three sections -> A selected again answers from the cache without a request -> a change from outside empties the cache and A asks again -> opening a stack reads its first member's sections after the beat, once -> a right-click on the card selected a moment ago starts the sections now and the menu opens from that read, without a second history request";
 
 export async function run(ctx) {
   await ctx.prepare();
@@ -182,23 +182,23 @@ ${PAGE_WAIT_SOURCE}
     await waitFor(() => secondary(ids.a).length >= 3, 'A asks for its sections again after a change from outside');
     checks.changeEmptiesTheCache = secondary(ids.a).length === 3;
 
-    // 5) A right-click on the card that was selected a moment ago: the menu is
-    // there in the same task as the right-click (it does not wait for the lineage),
-    // and the sections start now instead of after the beat.
+    // 5) A right-click on the card that was selected a moment ago: the sections
+    // start now instead of after the beat, the menu opens from that read (the
+    // same cap as any version-tree probe), and no second history request goes
+    // out for the menu.
     log.length = 0;
     clickVisible(cardFor(ids.e), 'card E');
     await waitFor(() => detail(ids.e).length >= 1, 'the detail read of E');
     const menuAskedAt = performance.now();
     cardFor(ids.e).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 600, clientY: 400 }));
-    // React renders the click's own update in a microtask: two of them are the
-    // same task, a network round trip is not.
-    await Promise.resolve();
-    await Promise.resolve();
-    checks.menuOpensAtOnce = document.querySelectorAll('.context-menu').length === 1;
+    await waitFor(() => document.querySelector('.context-menu'), 'the card menu of E opens');
+    notes.menuOpenMs = Math.round(performance.now() - menuAskedAt);
+    checks.menuOpensWithinTheProbeCap = performance.now() - menuAskedAt < 400;
     await waitFor(() => secondary(ids.e).length >= 3, 'the menu started the three sections of E');
     notes.menuToSectionsMs = Math.round(Math.min(...secondary(ids.e).map((entry) => entry.t)) - menuAskedAt);
     checks.menuStartsTheSectionsNow = Math.min(...secondary(ids.e).map((entry) => entry.t)) - menuAskedAt < MIN_DELAY_MS;
     checks.menuStillOpenAndSingle = document.querySelectorAll('.context-menu').length === 1;
+    checks.menuAddsNoHistoryRead = secondary(ids.e).filter((entry) => entry.kind === 'generation-history').length === 1;
 
     // 6) Opening a stack (the last step: the view stays inside the stack): the sections of the member that gets selected are
     // read after the beat that follows its latest detail read, once each.

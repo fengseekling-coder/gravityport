@@ -114,11 +114,14 @@ type TimerApi = {
  * flight; nothing is handed over after it ran. `flush` starts the read now
  * when the delay is still running (a person acting on this asset needs its
  * lineage), and `pending` says the generation history has not answered yet.
+ * `historyAnswer` settles with the history once it lands, or with null when
+ * the read failed or was cancelled; it never rejects.
  */
 export type InspectorSecondaryLoad = {
   cancel(): void
   flush(): void
   readonly pending: boolean
+  historyAnswer(): Promise<MosaGenerationHistory | null>
 }
 
 export function startInspectorSecondaryLoad({
@@ -140,6 +143,8 @@ export function startInspectorSecondaryLoad({
   const { signal } = controller
   let timer: unknown = null
   let historyAnswered = false
+  let settleHistory: (history: MosaGenerationHistory | null) => void = () => {}
+  const historyAnswer = new Promise<MosaGenerationHistory | null>(resolve => { settleHistory = resolve })
 
   const run = () => {
     timer = null
@@ -154,7 +159,7 @@ export function startInspectorSecondaryLoad({
       // An abort is the selection changing, not a failure.
       if (signal.aborted || (error as Error)?.name === "AbortError") return
       failed = true
-      if (section === "history") { historyAnswered = true; hooks.historySettled() }
+      if (section === "history") { historyAnswered = true; settleHistory(null); hooks.historySettled() }
       if (!reread) hooks.failed(section)
     }
     fetchers.versions(signal).then(history => {
@@ -168,6 +173,7 @@ export function startInspectorSecondaryLoad({
       if (signal.aborted) return
       answers.history = history
       historyAnswered = true
+      settleHistory(history)
       hooks.history(history)
       hooks.historySettled()
       finish("history")
@@ -186,6 +192,7 @@ export function startInspectorSecondaryLoad({
     cancel() {
       if (timer !== null) { timers.clear(timer); timer = null }
       controller.abort()
+      settleHistory(null)
     },
     flush() {
       if (timer === null) return
@@ -193,5 +200,6 @@ export function startInspectorSecondaryLoad({
       run()
     },
     get pending() { return !signal.aborted && !historyAnswered },
+    historyAnswer: () => historyAnswer,
   }
 }

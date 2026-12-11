@@ -189,6 +189,24 @@ describe("startInspectorSecondaryLoad", () => {
     assert.deepEqual(cancelled.calls, [], "a cancelled read cannot be flushed");
   });
 
+  it("historyAnswer settles with the history, or with null on failure and cancel", async () => {
+    const run = harness();
+    const answer = run.load.historyAnswer();
+    run.flush();
+    assert.deepEqual((await answer).events, [{ id: "e1" }]);
+    assert.equal(run.load.historyAnswer(), answer, "one answer per read");
+    const failed = harness({ behavior: { history: "fail" } });
+    failed.flush();
+    assert.equal(await failed.load.historyAnswer(), null);
+    const cancelled = harness({ behavior: { history: "hang" } });
+    cancelled.flush();
+    cancelled.cancel();
+    assert.equal(await cancelled.load.historyAnswer(), null);
+    const neverRun = harness();
+    neverRun.cancel();
+    assert.equal(await neverRun.load.historyAnswer(), null, "cancelled inside the delay");
+  });
+
   it("a family of one version is no section", async () => {
     const timers = [];
     const log = [];
