@@ -330,6 +330,8 @@ function trashUndoImportSource(config) {
     await step('permanent delete removes the asset everywhere', async () => {
       await contextMenuOn(card(permanentVictim), '永久删除').then((item) => item.click());
       await waitFor(() => document.querySelector('[role="alertdialog"]'), 'permanent delete confirm opens');
+      // Not undoable: the dialog opens on 取消, never on the action.
+      await waitFor(() => document.activeElement?.textContent.trim() === '取消', 'the permanent delete confirm opens on 取消 (focus is on ' + (document.activeElement?.textContent || '').trim() + ')');
       clickLabel('永久删除', '.delete-modal');
       await waitFor(async () => {
         const normal = await listingIds(false);

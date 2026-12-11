@@ -1406,12 +1406,15 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     const controls = () => Array.from(dialog?.querySelectorAll<HTMLElement>(
       'button:not([disabled]), input, select, [tabindex="0"]',
     ) || [])
-    const first = controls()[0]
+    // A dialog can name the control that takes the focus first
+    // (data-initial-focus: the move-to-trash button, whose reversible action
+    // is the one to confirm with Enter); without one, the first control does.
+    const initial = dialog?.querySelector<HTMLElement>("[data-initial-focus]") || controls()[0]
     if (formDialogOpen || confirmDialogOpen) {
-      first?.focus()
+      initial?.focus()
       // 带输入框的小框（重命名分组、新建分组并移入）落在输入框上并全选
       // 现有文字；只有按钮的确认框和合并分组的下拉框落在第一个控件（取消/下拉）。
-      if (first instanceof HTMLInputElement && first.type === "text") first.select()
+      if (initial instanceof HTMLInputElement && initial.type === "text") initial.select()
     } else {
       dialog?.focus()
     }

@@ -72,7 +72,9 @@ export function ConfirmDialogs(props: ConfirmDialogsProps) {
                 onClick={() => setDeleting(false)}
               >
                 {tr("取消")}</button>
-              <button className="primary-button" onClick={remove}>
+              {/* Opens with the focus here, not on 不再询问 (the first control):
+                  moving to the Trash is undoable for 90 days, so Enter confirms it. */}
+              <button className="primary-button" data-initial-focus onClick={remove}>
                 {tr("移到回收站")}</button>
             </div>
           </div>
