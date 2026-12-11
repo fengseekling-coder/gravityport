@@ -111,11 +111,15 @@ test("a journal pruned into the middle of a batch is reported incomplete", async
 // Another connection commits between the first read of the transaction and its
 // first write. A deferred transaction then fails with SQLITE_BUSY_SNAPSHOT.
 function commitFromAnotherConnection(t, raw) {
-  const state = { fired: 0, blocked: 0 };
+  const state = { fired: 0, blocked: 0, locked: false };
+  // Only the write lock counts: a plain read snapshot lets other writers in.
+  afterStatement(t, "run", (statement) => /^(BEGIN IMMEDIATE|COMMIT|ROLLBACK)/i.test(String(statement.source)), (statement) => {
+    state.locked = /^BEGIN IMMEDIATE/i.test(String(statement.source));
+  });
   afterStatement(
     t,
     "all",
-    (statement) => statement.database.inTransaction && state.fired === 0,
+    (statement) => state.locked && statement.database.inTransaction && state.fired === 0,
     () => {
       state.fired += 1;
       try {
@@ -126,7 +130,7 @@ function commitFromAnotherConnection(t, raw) {
   afterStatement(
     t,
     "get",
-    (statement) => statement.database.inTransaction && state.fired === 0,
+    (statement) => state.locked && statement.database.inTransaction && state.fired === 0,
     () => {
       state.fired += 1;
       try {

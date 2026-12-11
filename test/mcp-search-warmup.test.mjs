@@ -107,8 +107,8 @@ test("the warm-up controller gives up once a search was served", async () => {
   let ran = 0;
   const warmup = createSearchWarmup({ run: () => { ran += 1; }, setTimer, clearTimer() {} });
   warmup.onInitialized();
-  warmup.onRequestStart({ isSearch: true });
-  warmup.onRequestEnd();
+  warmup.onRequestStart();
+  warmup.onRequestEnd({ searchServed: true });
   for (const timer of timers) timer.callback();
   assert.equal(ran, 0);
 });

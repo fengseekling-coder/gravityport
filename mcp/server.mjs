@@ -254,7 +254,13 @@ function importFolderMaxFiles() {
 }
 const IMPORT_FOLDER_MAX_DEPTH = 5;
 
+// Search requests whose outcome the warm-up wants to know: id -> succeeded.
+const searchOutcomes = new Map();
+
 function send(message) {
+  if (message && Object.hasOwn(message, "id") && searchOutcomes.has(message.id)) {
+    searchOutcomes.set(message.id, !message.error && message.result?.isError !== true);
+  }
   process.stdout.write(`${JSON.stringify(message)}\n`);
 }
 
@@ -1365,11 +1371,18 @@ async function handleRequest(message) {
   if (!searchWarmupEnabled || !message || typeof message !== "object") return handleRequestUntracked(message);
   if (message.method === "notifications/initialized") searchWarmup.onInitialized();
   if (!Object.hasOwn(message, "id")) return handleRequestUntracked(message);
-  searchWarmup.onRequestStart({ isSearch: message.method === "tools/call" && message.params?.name === "asset_search" });
+  const isSearch = message.method === "tools/call" && message.params?.name === "asset_search";
+  searchWarmup.onRequestStart();
+  let searchServed = false;
+  if (isSearch) searchOutcomes.set(message.id, false);
   try {
     return await handleRequestUntracked(message);
   } finally {
-    searchWarmup.onRequestEnd();
+    if (isSearch) {
+      searchServed = searchOutcomes.get(message.id) === true;
+      searchOutcomes.delete(message.id);
+    }
+    searchWarmup.onRequestEnd({ searchServed });
   }
 }
 

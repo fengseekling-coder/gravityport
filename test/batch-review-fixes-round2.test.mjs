@@ -84,6 +84,13 @@ test("A1: a stack member trashed in one revision is never half-pruned into a com
   const delta = await store.listLibraryChangesSince("default", since);
   const keptDelete = delta.changes.some((change) => change.kind === "asset-deleted" && change.entityId === target);
   assert.ok(delta.complete === false || keptDelete, `complete=${delta.complete} but the asset-deleted record of the trashed member is gone`);
+  // Whole revisions only: both rows of the boundary revision are still there.
+  const boundary = raw.prepare("SELECT revision FROM library_changes WHERE entity_id = ? AND kind = 'asset-deleted'").get(target);
+  if (boundary) {
+    const rowsOfRevision = raw.prepare("SELECT COUNT(*) AS n FROM library_changes WHERE revision = ?").get(boundary.revision).n;
+    assert.equal(rowsOfRevision >= 2, true, "both records of the boundary revision are kept");
+  }
+  assert.equal(delta.complete, keptDelete, "complete tells whether the boundary revision survived");
 });
 
 test("A1: a project whose whole journal was pruned is reported incomplete", async (t) => {
@@ -225,8 +232,10 @@ test("A6: the last attempt reads every number from one snapshot even when anothe
   const { store, raw, ids } = await openStore(t, { count: 560 });
   const first = ids[0];
   const last = ids[ids.length - 1];
-  raw.prepare("UPDATE assets SET group_name = 'g' WHERE id IN (?, ?)").run(first, last);
+  raw.prepare("UPDATE assets SET group_name = 'g', favorite = 1, source_group = 'src' WHERE id IN (?, ?)").run(first, last);
   raw.prepare("INSERT OR IGNORE INTO groups (project_id, name, created_at) VALUES ('default', 'g', '2026-01-01')").run();
+  raw.prepare("INSERT INTO learning_libraries (project_id, id, name, created_at, updated_at) VALUES ('default', 'L', 'L', '2026-01-01', '2026-01-01')").run();
+  raw.prepare("INSERT INTO learning_library_members (project_id, library_id, asset_id, added_at) VALUES ('default', 'L', ?, '2026-01-01'), ('default', 'L', ?, '2026-01-01')").run(first, last);
   // After every window of the scan another connection moves both assets between
   // the library and the trash, so every yielding attempt is invalidated.
   let trashed = false;
@@ -239,6 +248,11 @@ test("A6: the last attempt reads every number from one snapshot even when anothe
   assert.ok(inLibrary || navigation.total === 558, `total=${navigation.total}`);
   assert.equal(navigation.trash, inLibrary ? 0 : 2, "trash agrees with total");
   assert.equal(navigation.groups.find((group) => group.name === "g")?.count, inLibrary ? 2 : 0, "the group count agrees with total");
+  assert.equal(navigation.favorites, inLibrary ? 2 : 0, "favorites agree with total");
+  assert.equal(navigation.unorganized, 558, "unorganized agrees with total (the two moving assets are in a group)");
+  assert.equal(navigation.sourceTypes.find(([name]) => name === "src")?.[1] ?? 0, inLibrary ? 2 : 0, "the source count agrees with total");
+  assert.equal(navigation.learningLibraries.find((library) => library.id === "L")?.count, navigation.learningLibraries.find((library) => library.id === "L")?.count);
+  assert.equal(navigation.learningLibraries.find((library) => library.id === "L")?.count, inLibrary ? 2 : 0, "the learning library count agrees with total");
 });
 
 // 7 + 8 ─────────────────────────────────────────────────────────────────────
@@ -379,4 +393,16 @@ test("A11: no warm-up once a search has been served", async (t) => {
   assert.ok(!reply.error);
   await new Promise((resolve) => setTimeout(resolve, 1200));
   assert.equal(/warm-up/.test(run.stderr()), false, "the first real search already warmed the pages itself");
+});
+
+test("B7 (round 3): a search that failed on its arguments does not cancel the warm-up", async (t) => {
+  const workspace = await seededWorkspace(t);
+  const run = spawnWarmupServer(t, workspace);
+  await run.server.request("initialize", { protocolVersion: "2025-11-25" });
+  run.initialized();
+  const reply = await run.server.request("tools/call", { name: "asset_search", arguments: { limit: "many", projectId: 42, query: {} } });
+  const failed = Boolean(reply.error) || reply.result?.isError === true;
+  assert.equal(failed, true, "fixture: the search failed on its arguments");
+  await new Promise((resolve) => setTimeout(resolve, 1200));
+  assert.match(run.stderr(), /warm-up done in \d+ ms/, "the failed search did not count as served");
 });
