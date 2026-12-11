@@ -25,6 +25,19 @@ import { updateChannelForDistribution } from "./update-service.mjs";
 const ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const ACTIONS = new Set(["dismissed", "link"]);
 
+// The address the system browser is handed: https, no embedded credentials.
+// The parser already enforces this on every entry; the check is repeated here
+// so the opener never depends on it.
+function httpsHref(url) {
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== "https:" || parsed.username || parsed.password) return null;
+    return parsed.href;
+  } catch {
+    return null;
+  }
+}
+
 // The QA-only fixture: an unsigned announcements file named by
 // MOSA_QA_ANNOUNCEMENTS_FIXTURE, honoured only when this is a QA run. A normal
 // run never reads the variable's file, whatever the environment holds.
@@ -53,9 +66,10 @@ export function createAnnouncementService({
   conditional = null,
   seenPath,
   now = Date.now,
-  // (url) => Promise<{ ok: boolean }>; the main process wires the existing
-  // external-link policy (allowlist, confirmation for unfamiliar hosts).
-  openLink,
+  // (href) => Promise; hands the address to the operating system's browser.
+  // The announcement is signed, so its own link opens at once: no allowlist
+  // and no confirmation dialog. Only https, only the entry's own link.
+  openExternal,
   // (list) => void; broadcasts "announcements:changed" to the window.
   onChanged = () => {},
   timeoutMs = 8_000,
@@ -187,22 +201,23 @@ export function createAnnouncementService({
     },
 
     // action "dismissed": the user closed it. action "link": the user chose its
-    // link; the address comes from the entry here, never from the window. Both
-    // record the entry as read. Resolves { ok }.
+    // link; the address comes from the entry here, never from the window, and
+    // opens straight away (https only). Both record the entry as read.
+    // Resolves { ok }.
     async dismiss(id, action) {
       if (typeof id !== "string" || !ID_PATTERN.test(id) || !ACTIONS.has(action)) return { ok: false };
       await ensureSeen();
       if (action === "link") {
         const entry = entries.find((item) => item.id === id);
         if (!entry?.link || !announcementAppliesTo(entry, { version: getCurrentVersion(), platform })) return { ok: false };
-        let opened;
+        const href = httpsHref(entry.link.url);
+        if (!href) return { ok: false };
         try {
-          opened = await openLink(entry.link.url);
+          await openExternal(href);
         } catch (error) {
           warn(`[MOSA] announcement link failed: ${error?.message || error}`);
           return { ok: false };
         }
-        if (!opened || opened.ok === false) return { ok: false };
       }
       seenIds = rememberAnnouncementId(seenIds, id);
       // The window already shows the result of its own action, so the next

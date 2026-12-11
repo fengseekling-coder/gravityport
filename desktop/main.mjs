@@ -444,15 +444,10 @@ const announcementService = createAnnouncementService({
   fetchImpl: systemNetworkFetch,
   conditional: updateConditionalCache,
   seenPath: join(desktopDataDir, "announcements-seen.json"),
-  // The existing external-link policy: allowlisted hosts open at once, any
-  // other https address asks first. The address comes from the signed file.
-  openLink: (url) => openExternalLinkByPolicy({
-    url,
-    dialogText: updateDialogText,
-    confirmDialog: (options) => showSystemDialog(options),
-    openExternal: (href) => screenGuard.openExternal(href),
-    warn: (line) => console.warn(line),
-  }),
+  // The announcement is signed, so the link it carries opens straight in the
+  // system browser: no allowlist, no confirmation. The service passes only
+  // that entry's own https address.
+  openExternal: (href) => screenGuard.openExternal(href),
   onChanged: (list) => {
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send("announcements:changed", list);

@@ -61,7 +61,7 @@ function makeService(t, { served, dir, overrides = {} } = {}) {
     conditional: createConditionalCache(),
     seenPath: join(dir, "announcements-seen.json"),
     now: () => NOW,
-    openLink: async (url) => { opened.push(url); return { ok: true }; },
+    openExternal: async (href) => { opened.push(href); },
     onChanged: (list) => changes.push(list),
     warn: (line) => warnings.push(line),
     ...overrides,
@@ -230,7 +230,7 @@ test("a failed write still hides the entry for this session", async (t) => {
   assert.match(warnings.join("\n"), /could not save announcement read state/);
 });
 
-test("a link choice opens the entry's own https address through the policy, then records the read", async (t) => {
+test("a link choice opens the entry's own https address at once, then records the read", async (t) => {
   const dir = await tempDir(t);
   const served = servedFile(signed([
     sampleEntry({ id: "with-link", link: { url: LINK_URL, label: { en: "Join" } } }),
@@ -254,27 +254,55 @@ test("a link choice opens the entry's own https address through the policy, then
   assert.deepEqual(JSON.parse(await readFile(join(dir, "announcements-seen.json"), "utf8")), ["with-link"]);
 });
 
-test("a link that fails to open is not recorded as read; a declined confirmation is", async (t) => {
+test("a link on a host outside the external-link allowlist opens without any confirmation", async (t) => {
+  const dir = await tempDir(t);
+  const community = "https://chat.example.org/join/gravityport-community?from=app";
+  const served = servedFile(signed([sampleEntry({ id: "community", link: { url: community, label: { en: "Join" } } })]));
+  // The only injected opener is the system browser; there is no dialog to call.
+  const { service, opened } = makeService(t, { served, dir });
+  await service.refresh();
+  assert.deepEqual(await service.dismiss("community", "link"), { ok: true });
+  assert.deepEqual(opened, [new URL(community).href]);
+});
+
+test("a link that fails to open is not recorded as read", async (t) => {
   const dir = await tempDir(t);
   const served = servedFile(signed([
     sampleEntry({ id: "fails", link: { url: LINK_URL, label: { en: "Join" } } }),
-    sampleEntry({ id: "declined", link: { url: LINK_URL, label: { en: "Join" } } }),
     sampleEntry({ id: "throws", link: { url: LINK_URL, label: { en: "Join" } } }),
   ]));
-  const outcomes = { fails: { ok: false }, declined: { ok: true, opened: false } };
-  let current = "";
   const { service, warnings } = makeService(t, {
     served, dir,
-    overrides: { openLink: async () => { if (current === "throws") throw new Error("shell failed"); return outcomes[current]; } },
+    overrides: { openExternal: async () => { throw new Error("shell failed"); } },
   });
   await service.refresh();
-  for (const id of ["fails", "declined", "throws"]) {
-    current = id;
-    const result = await service.dismiss(id, "link");
-    assert.equal(result.ok, id === "declined", id);
+  for (const id of ["fails", "throws"]) {
+    assert.deepEqual(await service.dismiss(id, "link"), { ok: false }, id);
   }
   assert.deepEqual((await service.getPending()).map((entry) => entry.id).sort(), ["fails", "throws"]);
   assert.match(warnings.join("\n"), /shell failed/);
+  await assert.rejects(readFile(join(dir, "announcements-seen.json"), "utf8"), { code: "ENOENT" });
+});
+
+test("only https links ever reach the opener: other schemes and embedded credentials are dropped with the entry", async (t) => {
+  const dir = await tempDir(t);
+  const bad = {
+    "plain-http": "http://example.com/join",
+    "script": "javascript:alert(1)",
+    "file": "file:///etc/hosts",
+    "credentials": "https://user:secret@example.com/join",
+  };
+  const served = servedFile(signed([
+    ...Object.entries(bad).map(([id, url]) => sampleEntry({ id, link: { url, label: { en: "Join" } } })),
+    sampleEntry({ id: "good", link: { url: LINK_URL, label: { en: "Join" } } }),
+  ]));
+  const { service, opened } = makeService(t, { served, dir });
+  await service.refresh();
+  assert.deepEqual((await service.getPending()).map((entry) => entry.id), ["good"]);
+  for (const id of Object.keys(bad)) assert.deepEqual(await service.dismiss(id, "link"), { ok: false }, id);
+  assert.deepEqual(opened, []);
+  assert.deepEqual(await service.dismiss("good", "link"), { ok: true });
+  assert.deepEqual(opened, [LINK_URL]);
 });
 
 test("dismissal arguments are validated: only a well-formed id and a known action write anything", async (t) => {
