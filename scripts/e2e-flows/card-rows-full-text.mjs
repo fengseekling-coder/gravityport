@@ -54,6 +54,12 @@ export async function run(ctx) {
     const stored = (await ctx.api(server.origin, "GET", `/api/assets/default/${encodeURIComponent(longAsset.asset.id)}`))?.asset;
     if (stored?.prompt !== fullPrompt) throw new Error(`card-rows-full-text seed: stored prompt differs (${String(stored?.prompt || "").length} chars)`);
     if (stored?.source?.user_message !== fullInstruction) throw new Error(`card-rows-full-text seed: stored instruction ${JSON.stringify(String(stored?.source?.user_message || "").slice(0, 80))}`);
+    // A finished derivative job moves the asset's updated_at, so the next
+    // card row is a new version and the texts read for the old one no longer
+    // apply. On a slow runner that landed in the middle of step 4 (held read,
+    // inspector on the prefix). Every step starts once the seeded assets are
+    // final.
+    for (const asset of [longAsset.asset, shortAsset.asset]) await waitForThumbnailReady(ctx, server, asset.id);
 
     const config = {
       longId: longAsset.asset.id,
@@ -110,6 +116,17 @@ ${PAGE_WAIT_SOURCE}
       });
       if (!response.ok) throw new Error((method || 'GET') + ' ' + path + ' -> ' + response.status);
       return response.json();
+    }
+    // Same reason as on the seeded assets: an asset created here is final
+    // (its derivative job done, updated_at settled) before its step holds or
+    // fails reads of it. Called before the step wraps fetch.
+    async function createFinal(prompt, imagePath) {
+      const asset = (await api('/api/assets/create', 'POST', { projectId: 'default', imagePath, prompt })).asset;
+      await waitFor(async () => {
+        try { return (await api('/api/assets/default/' + encodeURIComponent(asset.id)))?.asset?.thumbnail_ready === true; }
+        catch { return false; }
+      }, 'thumbnail of ' + asset.id, 30000);
+      return asset;
     }
     function menuButton(label) {
       const menu = document.querySelector('.context-menu');
@@ -223,8 +240,7 @@ ${PAGE_WAIT_SOURCE}
       // 6) The held asset's detail request waits until released: the
       // inspector shows the card's prefix, and an edit or a copy started
       // meanwhile waits for the whole prompt instead of using the prefix.
-      const created = await api('/api/assets/create', 'POST', { projectId: 'default', imagePath: config.heldImagePath, prompt: config.heldPrompt });
-      const heldId = created.asset.id;
+      const heldId = (await createFinal(config.heldPrompt, config.heldImagePath)).id;
       let release;
       const gate = new Promise((resolve) => { release = resolve; });
       const heldPath = '/api/assets/default/' + encodeURIComponent(heldId);
@@ -300,8 +316,8 @@ ${PAGE_WAIT_SOURCE}
       // the user doing anything; when every try fails the inspector says it
       // shows only the opening. Each card is also read once by the selection
       // itself, which fails here too.
-      const flaky = (await api('/api/assets/create', 'POST', { projectId: 'default', imagePath: config.flakyImagePath, prompt: config.flakyPrompt })).asset;
-      const broken = (await api('/api/assets/create', 'POST', { projectId: 'default', imagePath: config.brokenImagePath, prompt: config.brokenPrompt })).asset;
+      const flaky = await createFinal(config.flakyPrompt, config.flakyImagePath);
+      const broken = await createFinal(config.brokenPrompt, config.brokenImagePath);
       const flakyPath = '/api/assets/default/' + encodeURIComponent(flaky.id);
       const brokenPath = '/api/assets/default/' + encodeURIComponent(broken.id);
       let flakyFailuresLeft = 3;
@@ -346,7 +362,7 @@ ${PAGE_WAIT_SOURCE}
 
       // 9) A copy still loading its card's text gives way to a copy made
       // after it: the later text is what stays on the clipboard.
-      const late = (await api('/api/assets/create', 'POST', { projectId: 'default', imagePath: config.lateImagePath, prompt: config.latePrompt })).asset;
+      const late = await createFinal(config.latePrompt, config.lateImagePath);
       const latePath = '/api/assets/default/' + encodeURIComponent(late.id);
       let releaseLate;
       const lateGate = new Promise((resolve) => { releaseLate = resolve; });
@@ -453,4 +469,14 @@ ${PAGE_WAIT_SOURCE}
     }
     return { ok: true, copies: sent.length, promptLength: config.editedPrompt.length };
   })()`;
+}
+
+async function waitForThumbnailReady(ctx, server, id) {
+  const deadline = Date.now() + 30000;
+  while (Date.now() < deadline) {
+    const detail = await ctx.api(server.origin, "GET", `/api/assets/default/${encodeURIComponent(id)}`);
+    if (detail?.asset?.thumbnail_ready === true) return;
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  throw new Error(`card-rows-full-text seed: asset ${id} never got a thumbnail (derivative worker did not run)`);
 }
