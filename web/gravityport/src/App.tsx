@@ -96,6 +96,9 @@ import { VersionSection } from "./VersionSection"
 import VersionCanvas from "./VersionCanvas"
 import { InspectorDetails } from "./InspectorDetails"
 import { Sidebar } from "./Sidebar"
+import {
+  INSPECTOR_SECONDARY_DELAY_MS, createInspectorSecondaryCache, startInspectorSecondaryLoad, type InspectorSecondaryLoad,
+} from "./inspector-secondary"
 
 type Scope = "all" | "favorite" | "unorganized" | "trash"
 
@@ -681,6 +684,23 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   // The selection the detail effect last read for (`project\0id`): a new
   // text epoch reads the same one again without blanking its sections.
   const detailTargetRef = useRef("")
+  // The inspector's secondary sections (versions, generation history, recipe
+  // references) are read after the selection holds still, and an asset read a
+  // moment ago answers from this cache (inspector-secondary.ts). Anything that
+  // says the library changed empties it.
+  const [inspectorSecondaryCache] = useState(() => createInspectorSecondaryCache())
+  // True from a selection change until the history request answers (or
+  // failed): the history section shows no "暂无生成记录" meanwhile, since
+  // "not read yet" is not "none".
+  const [historyPending, setHistoryPending] = useState(false)
+  // Whose sections the three states below hold. A selection change renders
+  // once before its effect resets them: that frame still holds the previous
+  // asset's sections, whose own "none" line must not stand under this one.
+  const [sectionsOwner, setSectionsOwner] = useState("")
+  // The running read of the inspected asset's sections, so an action that
+  // needs its lineage right now (the card menu) can start it without waiting
+  // for the selection to settle.
+  const secondaryLoadRef = useRef<{ key: string; load: InspectorSecondaryLoad } | null>(null)
   // A prompt edit or version canvas started on a card row (MosaAsset.complete
   // false) waits here until the inspected row is complete, then starts from
   // that very row; a selection or project change drops it. Each start is its
@@ -1202,6 +1222,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     // Kept view lists hold texts read before as well.
     viewReturnCacheRef.current.clear()
     completeLoadsRef.current.clear()
+    inspectorSecondaryCache.invalidate()
     setDetailEpoch(value => value + 1)
     refreshNavigation()
   }
@@ -1209,7 +1230,11 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   // (review 2-6 E.2). Everything the old refreshNavigation() did after a
   // successful mutation now goes through here; the 刷新 menu, the error
   // retry button and the sync's own fallback keep the full reload.
-  const scheduleSync = () => { librarySyncRef.current?.schedule() }
+  const scheduleSync = () => {
+    // The app's own write: what the inspector read a moment ago may be out of date.
+    inspectorSecondaryCache.invalidate()
+    librarySyncRef.current?.schedule()
+  }
   const lastMetaProjectRef = useRef("")
   useEffect(() => {
     const controller = new AbortController()
@@ -1257,6 +1282,8 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     }
     stream.addEventListener("open", () => {
       if (sseOpenRef.current) {
+        // Pushes missed while the stream was down: nothing read before counts.
+        inspectorSecondaryCache.invalidate()
         sync?.schedule()
         // Task 333: events missed while the stream was down are not replayed
         // (the push carries no backlog), so a reconnect refetches the pairing
@@ -1284,6 +1311,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     })
     stream.addEventListener("library-changed", event => {
       const payload = parsePayload(event)
+      inspectorSecondaryCache.invalidate()
       sync?.notePush({
         revision: typeof payload.revision === "string" ? payload.revision : null,
         fromRevision: typeof payload.fromRevision === "string" ? payload.fromRevision : null,
@@ -1486,38 +1514,65 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       staleTextKeysRef.current?.delete(loadedTextKey(full))
       return full
     }))
-    // A new text epoch reads the same selection again (detailEpoch): its
-    // sections keep what they show until the new answers arrive, and a
-    // failed re-read leaves them as they are.
+    return () => controller.abort()
+    // detailEpoch: the library changed under the inspector (reloadWithFreshTexts).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [project, selected, detailEpoch])
+  // The sections under the details (version family, generation history,
+  // recipe references) are secondary: they wait until the selection has held
+  // still for INSPECTOR_SECONDARY_DELAY_MS, so a pass-through selection never
+  // asks for them and the click's own work (the page, its images) goes first.
+  // An asset read a moment ago answers from the cache and sends nothing.
+  useEffect(() => {
+    if (!selected) { setHistoryPending(false); return }
+    // A new text epoch reads the same selection again (detailEpoch), and so
+    // does a selection that was cleared for a moment and comes back (a stack
+    // opened over its own cover): the sections keep what they show until the
+    // new answers arrive and a failed re-read leaves them as they are. The
+    // wait is the same as for a new selection: nothing on screen is missing.
     const target = `${project}\u0000${selected}`
     const reread = detailTargetRef.current === target
     detailTargetRef.current = target
+    const updatedAt = assetsRef.current.find(item => item.id === selected)?.updated_at
     if (!reread) {
+      setSectionsOwner(target)
+      const cached = inspectorSecondaryCache.get(project, selected, updatedAt)
+      if (cached) {
+        setVersions(cached.versions)
+        setGenerationHistory(cached.history)
+        setRecipeHistory(cached.recipes)
+        setInspectorFetchError({ versions: false, history: false, recipes: false })
+        setHistoryPending(false)
+        return
+      }
       setVersions(null)
       setGenerationHistory(null)
       setInspectorFetchError({ versions: false, history: false, recipes: false })
+      setHistoryPending(true)
     }
-    fetchAssetVersions(project, selected, controller.signal).then(history => {
-      if (!controller.signal.aborted) setVersions(history && history.versions.length > 1 ? history.versions : null)
-    }).catch(error => {
-      // AbortError is the selection changing, not a failure.
-      if (controller.signal.aborted || (error as Error)?.name === "AbortError" || reread) return
-      setInspectorFetchError(old => ({ ...old, versions: true }))
+    const readAtEpoch = inspectorSecondaryCache.epoch()
+    const load = startInspectorSecondaryLoad({
+      delayMs: INSPECTOR_SECONDARY_DELAY_MS,
+      reread,
+      fetchers: {
+        versions: signal => fetchAssetVersions(project, selected, signal),
+        history: signal => fetchAssetGenerationHistory(project, selected, signal),
+        recipes: signal => fetchAssetRecipes(project, selected, signal),
+      },
+      hooks: {
+        versions: setVersions,
+        history: setGenerationHistory,
+        recipes: setRecipeHistory,
+        failed: section => setInspectorFetchError(old => ({ ...old, [section]: true })),
+        historySettled: () => setHistoryPending(false),
+        complete: value => inspectorSecondaryCache.put(project, selected, updatedAt, value, readAtEpoch),
+      },
     })
-    fetchAssetGenerationHistory(project, selected, controller.signal).then(history => {
-      if (!controller.signal.aborted) setGenerationHistory(history)
-    }).catch(error => {
-      if (controller.signal.aborted || (error as Error)?.name === "AbortError" || reread) return
-      setInspectorFetchError(old => ({ ...old, history: true }))
-    })
-    fetchAssetRecipes(project, selected, controller.signal).then(history => {
-      if (controller.signal.aborted) return
-      setRecipeHistory(history)
-    }).catch(error => {
-      if (controller.signal.aborted || (error as Error)?.name === "AbortError" || reread) return
-      setInspectorFetchError(old => ({ ...old, recipes: true }))
-    })
-    return () => controller.abort()
+    secondaryLoadRef.current = { key: target, load }
+    return () => {
+      load.cancel()
+      if (secondaryLoadRef.current?.load === load) secondaryLoadRef.current = null
+    }
     // detailEpoch: the library changed under the inspector (reloadWithFreshTexts).
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [project, selected, detailEpoch])
@@ -1537,6 +1592,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     setRelationBusy(true)
     try {
       await action()
+      inspectorSecondaryCache.invalidate()
       if (identity !== relationSelectionRef.current) return
       const history = await fetchAssetGenerationHistory(project, selected)
       if (identity === relationSelectionRef.current) {
@@ -5350,8 +5406,15 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     let offerCanvas = false
     if (VERSION_CANVAS_ENTRY && scope !== "trash" && ids.length === 1) {
       const shown = historyForAsset(generationHistory, clicked.id)
+      const inspected = secondaryLoadRef.current
       if (shown) {
         offerCanvas = versionCanvasOffered(shown, clicked, scope)
+      } else if (inspected?.key === `${project}\u0000${clicked.id}` && inspected.load.pending) {
+        // The inspector is still on its way to this asset's lineage (it was
+        // selected a moment ago): the menu does not wait for it. The read
+        // starts now, and the menu opens at once without the tree entry, as
+        // it does when the record takes too long.
+        inspected.load.flush()
       } else {
         offerCanvas = await canvasHasTree(clicked)
         if (request !== menuRequestRef.current || !menuTargetStillValid(frozenTarget, currentMenuMoment())) return
@@ -6418,6 +6481,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
           mutateRelation={mutateRelation}
           onAssetUpdated={(requestProject, updated) => {
             if (!applyAssetResponse(requestProject, updated, "note")) return
+            inspectorSecondaryCache.invalidate()
             setGenerationHistory((old) =>
               old
                 ? {
@@ -6906,6 +6970,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
             fillNamed={fillNamed}
             versions={versions}
             generationHistory={generationHistory}
+            historyPending={historyPending || sectionsOwner !== `${project}\u0000${selected}`}
             versionRounds={versionRounds}
             inspectorFetchError={inspectorFetchError}
             relationBusy={relationBusy}
