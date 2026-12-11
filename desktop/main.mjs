@@ -3,7 +3,7 @@ import "../lib/apply-env-aliases.mjs";
 // activation policy before any heavy import lets the process check in with
 // Launch Services as a regular app. See desktop/quiet-test-mode.mjs.
 import "./quiet-test-mode.mjs";
-import { app, BrowserWindow, dialog, ipcMain, clipboard, nativeImage, net, safeStorage, session, shell, Notification } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, clipboard, nativeImage, net, powerMonitor, safeStorage, session, shell, Notification } from "electron";
 import { evaluateQuietQaRunForElectronApp, createScreenGuard } from "./quiet-qa-screen.mjs";
 import { writeFileSync, existsSync, mkdirSync, renameSync, statSync } from "node:fs";
 import { access, readdir, rm, stat } from "node:fs/promises";
@@ -39,7 +39,9 @@ import {
   checkWindowsInstallProcesses,
   formatBytesForDialog,
 } from "./update-preflight.mjs";
-import { backgroundUpdateGatesPass, createUpdateScheduler, updateReadyNotificationCopy } from "./update-scheduler.mjs";
+import { announcementGatesPass, backgroundUpdateGatesPass, createUpdateScheduler, updateReadyNotificationCopy } from "./update-scheduler.mjs";
+import { createConditionalCache } from "./update-conditional.mjs";
+import { createAnnouncementService, readQaAnnouncementsFixture } from "./announcement-service.mjs";
 import { ensureInstallationId, prepareAnonymousUsage } from "./anonymous-usage.mjs";
 import { acknowledgeRenameNotice, evaluateRenameNoticeState } from "./rename-notice.mjs";
 import { openExternalLinkByPolicy } from "./open-external-link.mjs";
@@ -91,6 +93,7 @@ import { createAiSettingsStore } from "./ai/settings-store.mjs";
 import { settlePendingOldLibraryCleanup } from "./library-relocation-cleanup.mjs";
 import { createLibraryVolumeWatch } from "./library-volume-watch.mjs";
 import { registerMiscIpc } from "./ipc/misc.mjs";
+import { registerAnnouncementIpc } from "./ipc/announcements.mjs";
 import { macosUpdateInstallPromise, registerUpdateIpc, windowsUpdateInstallPromise } from "./ipc/updates.mjs";
 import { createMosaDesktopStartupHandoff } from "../lib/runtime-handoff.mjs";
 import { buildMcpClientConfig } from "../lib/mcp-client-config.mjs";
@@ -420,13 +423,58 @@ const rendererConsoleErrors = new Set();
 const MAX_RENDERER_CONSOLE_ERRORS = 32;
 
 // Task 231: the main process owns the update cadence — check ~2 minutes after
-// startup and then every 4 hours, download a newer release into the existing
-// staging root in the background, and announce a verified staged package to
-// the renderer ("update-ready"), which keeps a persistent restart-to-update
-// button. Every gate that must suppress the cadence is evaluated live: a QA
-// run, an unpackaged build, a build without the release public key, an
-// unsupported macOS install location, and a manual install that owns the
-// staging root all pause it.
+// startup and then about every 15 minutes (with jitter, plus a catch-up after
+// wake, unlock and coming back online), download a newer release into the
+// existing staging root in the background, and announce a verified staged
+// package to the renderer ("update-ready"), which keeps a persistent
+// restart-to-update button. The same round reads the signed announcements file
+// (desktop/announcement-service.mjs). The two jobs have their own gates, and
+// the cadence runs while either passes: updates need a QA-free, packaged build
+// with the release public key and a supported install location; announcements
+// need only the first three, so a copy that cannot update itself in place still
+// hears about new versions. Both are evaluated live every round.
+//
+// One ETag cache serves both files, so most rounds end in two bodyless 304s.
+// Manual checks and installs never use it and always read the feed fresh.
+const updateConditionalCache = createConditionalCache();
+const announcementService = createAnnouncementService({
+  getCurrentVersion: () => app.getVersion(),
+  getDistribution: () => expectedServiceIdentity.distribution,
+  getTrusts: () => releaseManifestVerificationTrusts(),
+  fetchImpl: systemNetworkFetch,
+  conditional: updateConditionalCache,
+  seenPath: join(desktopDataDir, "announcements-seen.json"),
+  // The existing external-link policy: allowlisted hosts open at once, any
+  // other https address asks first. The address comes from the signed file.
+  openLink: (url) => openExternalLinkByPolicy({
+    url,
+    dialogText: updateDialogText,
+    confirmDialog: (options) => showSystemDialog(options),
+    openExternal: (href) => screenGuard.openExternal(href),
+    warn: (line) => console.warn(line),
+  }),
+  onChanged: (list) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send("announcements:changed", list);
+    }
+  },
+});
+// QA runs only: announcements from an unsigned fixture file instead of the
+// network (MOSA_QA_ANNOUNCEMENTS_FIXTURE; ignored in every other run).
+{
+  const fixtureText = readQaAnnouncementsFixture({
+    env: process.env,
+    qaRun: Boolean(isolationContext.qaRun),
+    warn: (line) => console.warn(line),
+  });
+  if (fixtureText !== null) {
+    try {
+      announcementService.useFixture(fixtureText);
+    } catch (error) {
+      console.warn(`[MOSA] announcements fixture rejected: ${error?.message || error}`);
+    }
+  }
+}
 const updateScheduler = createUpdateScheduler({
   isVersionBlocked: (version) => failureCountFor({ userDataDir: desktopDataDir, version }) >= UPDATE_FAILURE_CONFIRMED_THRESHOLD,
   gatesPass: () => backgroundUpdateGatesPass({
@@ -436,12 +484,20 @@ const updateScheduler = createUpdateScheduler({
     platform: process.platform,
     installLocation: process.platform === "darwin" ? evaluateMacosInstallLocation(process.execPath) : null,
   }),
+  announcementGatesPass: () => announcementGatesPass({
+    isPackaged: app.isPackaged,
+    qaRun: Boolean(isolationContext.qaRun),
+    releaseManifestTrust: expectedServiceIdentity.releaseManifestTrust,
+  }),
+  checkAnnouncements: () => announcementService.refresh(),
+  isOnline: () => net.isOnline(),
   checkForUpdate: () => checkForMosaUpdate({
     fetchImpl: systemNetworkFetch,
     currentVersion: app.getVersion(),
     currentDistribution: expectedServiceIdentity.distribution,
     releaseManifestTrust: releaseManifestVerificationTrusts(),
     macArch: macosUpdateArchForHost({ arch: process.arch, runningUnderARM64Translation: app.runningUnderARM64Translation }),
+    conditional: updateConditionalCache,
   }),
   artifactForPlatform: (release) => (
     process.platform === "darwin" ? release.macArtifact
@@ -534,6 +590,11 @@ if (!app.requestSingleInstanceLock()) {
     });
     startAnonymousUsageLifecycle();
     void updateScheduler.start();
+    // Wake and unlock ask the scheduler for a catch-up round (random 5-30 s
+    // later, skipped when a round began under 2 minutes ago).
+    for (const event of ["resume", "unlock-screen"]) {
+      powerMonitor.on(event, () => { updateScheduler.requestCatchUp(); });
+    }
     cleanupStaleUpdateTransactions();
     // 任务 389（中15）：安装器不写快捷方式身份号，启动时对齐到与
     // setAppUserModelId 相同的值（函数只 console.warn，不会抛）。
@@ -769,6 +830,7 @@ function registerIPC() {
     resumeLibraryVolumeWatch: (nextDir) => libraryVolumeWatch.resume(nextDir),
     runUpdateCheck,
     updateScheduler,
+    announcementService,
     systemNetworkFetch,
     releaseManifestVerificationTrusts,
     updateFailedTwiceResult,
@@ -785,6 +847,7 @@ function registerIPC() {
   registerMiscIpc(deps);
   registerClipboardIpc(deps);
   registerUpdateIpc(deps);
+  registerAnnouncementIpc(deps);
   registerLibraryLocationIpc(deps);
   registerAiIpc(deps);
   registerAiLearningIpc(deps);
