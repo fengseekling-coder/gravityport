@@ -80,15 +80,71 @@ export function trashReasonNotice(asset: MosaAsset): TrashReasonNotice {
   return TRASH_REASON_TEXTS[code] || null
 }
 
+/** What tells a reference from its siblings: the five fields the recipe digest
+ * is built from (lib/recipe-snapshot.ts referenceDigestMaterial), read with the
+ * same aliases. A snapshot reference and the reference it was made from share
+ * it, whichever extra fields (reference_id, attachment_url) either carries. */
+function referenceIdentity(ref: unknown): string {
+  const text = (value: unknown) => String(value || "").trim()
+  if (typeof ref === "string") return JSON.stringify([text(ref), "", "", [], true])
+  if (!ref || typeof ref !== "object" || Array.isArray(ref)) return ""
+  const r = ref as Record<string, unknown>
+  const scope = r.scope || r.applies_to
+  return JSON.stringify([
+    text(r.asset_id || r.assetId || r.id || r.reference_id),
+    text(r.sha256 || r.content_sha256 || r.digest),
+    text(r.role || r.purpose || r.use),
+    Array.isArray(scope) ? [...new Set(scope.map(text).filter(Boolean))] : [],
+    r.applied !== false,
+  ])
+}
+
+/**
+ * The snapshot's references in the order the asset itself lists them.
+ *
+ * A recipe snapshot keeps its references sorted by content, so the digest does
+ * not depend on the order they were added in (lib/recipe-snapshot.ts
+ * normalizeReferences); that order is an accident of the ids, and numbering
+ * from it renumbers "参考图 1" whenever the list comes from the snapshot
+ * instead of the asset. The asset keeps them as the user added them. Each of
+ * the asset's references takes the snapshot reference of the same identity
+ * (equal ones are taken in turn, a matching reference_id first); snapshot
+ * references the asset does not list follow, in the snapshot's own order.
+ * References only the asset lists have nothing to show and are dropped. An
+ * asset that lists none (a web capture keeps its references in the snapshot
+ * alone) leaves the snapshot's order as it is.
+ */
+function followOwnOrder(snapshotRefs: MosaReference[], own: readonly unknown[]): MosaReference[] {
+  if (own.length === 0 || snapshotRefs.length < 2) return snapshotRefs
+  const pool = snapshotRefs.map(ref => ({ ref, identity: referenceIdentity(ref), taken: false }))
+  const followed: MosaReference[] = []
+  for (const item of own) {
+    const identity = referenceIdentity(item)
+    if (!identity) continue
+    const candidates = pool.filter(entry => !entry.taken && entry.identity === identity)
+    const id = item && typeof item === "object" ? String((item as MosaReference).reference_id || "") : ""
+    const pick = (id && candidates.find(entry => entry.ref.reference_id === id)) || candidates[0]
+    if (!pick) continue
+    pick.taken = true
+    followed.push(pick.ref)
+  }
+  return [...followed, ...pool.filter(entry => !entry.taken).map(entry => entry.ref)]
+}
+
 /**
  * Resolve reference images for the asset.
- * Returns null when still loading (web-* sources without recipe history yet),
+ * Returns null when still loading (web-* sources without recipe history yet,
+ * or the snapshot's references while the asset's own list is still to come),
  * or an object with items (up to 8) and total count.
+ *
+ * `completeFailed`: the asset's complete row could not be read, so its own
+ * list never comes and the snapshot's order has to do.
  */
 export function resolveReferences(
   asset: MosaAsset,
   recipeHistory: MosaRecipeHistory | null | undefined,
-  libraryAssets: MosaAsset[]
+  libraryAssets: MosaAsset[],
+  options: { completeFailed?: boolean } = {}
 ): ResolvedReferences {
   // The server stamps the history with its owner. A history left over from the
   // previously selected asset (same project, other id) counts as not fetched yet,
@@ -104,6 +160,13 @@ export function resolveReferences(
     const snapshots = owned.snapshots
     const snapshot = snapshots.find(s => s.snapshot_id === owned.active_snapshot_id) || snapshots[snapshots.length - 1]
     references = Array.isArray(snapshot?.references) ? snapshot.references : []
+    // Numbered in the order the user added them. A gallery card row lists no
+    // references at all (MosaAsset.complete), so until its complete row is
+    // read there is no order to follow: wait for it rather than show an
+    // order that changes as it arrives.
+    const own = Array.isArray(asset.references) ? asset.references : []
+    if (asset.complete === false && own.length === 0 && references.length > 1 && !options.completeFailed) return null
+    references = followOwnOrder(references, own)
   } else {
     const sourceRefs = asset.source?.references
     const direct = asset.references?.length ? asset.references : Array.isArray(sourceRefs) ? sourceRefs as MosaReference[] : []

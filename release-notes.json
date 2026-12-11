@@ -17,7 +17,8 @@
         "降低首次打开较旧的大型素材库时的内存峰值。"
       ],
       "fixed": [
-        "通过 MCP 连接的 AI 工具退出时，图库不再整页重新加载。"
+        "通过 MCP 连接的 AI 工具退出时，图库不再整页重新加载。",
+        "参考图按添加顺序编号，详情栏加载过程中编号不再变化。"
       ]
     },
     "en": {
@@ -36,7 +37,8 @@
         "Lowered the memory peak the first time an older, large library is opened."
       ],
       "fixed": [
-        "Fixed the gallery reloading in full whenever an AI tool connected over MCP closed."
+        "Fixed the gallery reloading in full whenever an AI tool connected over MCP closed.",
+        "Fixed reference image numbers shifting while the inspector loads; they now follow the order the references were added in."
       ]
     }
   },
