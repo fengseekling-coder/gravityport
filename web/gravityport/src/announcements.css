@@ -1,0 +1,90 @@
+/* Remote announcements (batch 2026-12-11b). The alert reuses the confirmation
+   dialog surface (.delete-modal); the notice belongs to the toast family
+   (.toast): --ui-raised surface, --ui-shadow, --radius-control, toast-in.
+   No borders on any control; states differ by background only. */
+
+.app .announcement-modal h3,
+.app .announcement-modal .announcement-body {
+  overflow-wrap: anywhere;
+}
+/* Plain text with the sender's line breaks; a long body scrolls inside the
+   dialog instead of pushing the buttons off a short window. */
+.app .announcement-modal .announcement-body {
+  white-space: pre-wrap;
+  max-height: min(320px, 50dvh);
+  overflow-y: auto;
+}
+
+.app .announcement-notice {
+  position: fixed;
+  z-index: 100;
+  left: 50%;
+  bottom: var(--space-7);
+  box-sizing: border-box;
+  width: 400px;
+  max-width: calc(100vw - var(--space-10));
+  display: grid;
+  grid-template-columns: var(--space-4) minmax(0, 1fr) auto;
+  column-gap: var(--space-2);
+  align-items: start;
+  padding: var(--space-2) var(--space-2) var(--space-4) var(--space-4);
+  border: 0;
+  border-radius: var(--radius-control);
+  background: var(--ui-raised);
+  box-shadow: var(--ui-shadow);
+  color: var(--ui-text);
+  font-size: var(--type-body-size);
+  line-height: var(--space-4);
+  animation: toast-in 280ms var(--ease-out) both;
+  -webkit-app-region: no-drag;
+}
+/* Row one is as tall as the close button, so icon, title and × share a centre line. */
+.app .announcement-notice > svg {
+  grid-column: 1;
+  grid-row: 1;
+  align-self: center;
+  color: var(--ui-accent);
+}
+.app .announcement-notice-title {
+  grid-column: 2;
+  grid-row: 1;
+  align-self: center;
+  margin: 0;
+  font-size: var(--type-body-size);
+  line-height: var(--space-4);
+  font-weight: 600;
+  color: var(--ui-text);
+  overflow-wrap: anywhere;
+}
+.app .announcement-notice-close {
+  grid-column: 3;
+  grid-row: 1;
+}
+.app .announcement-notice-body {
+  grid-column: 2 / 4;
+  grid-row: 2;
+  margin: 0;
+  padding-right: var(--space-2);
+  font-size: var(--type-body-size);
+  line-height: var(--space-5);
+  color: var(--ui-secondary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: calc(var(--space-5) * 6);
+  overflow-y: auto;
+}
+.app .announcement-notice-actions {
+  grid-column: 2 / 4;
+  grid-row: 3;
+  display: flex;
+  margin-top: var(--space-3);
+}
+
+/* While a notice is up, the ordinary result toast takes the row above it. */
+.app .toast.toast-above-notice {
+  bottom: calc(var(--space-7) + var(--announcement-notice-height, 0px) + var(--space-2));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .app .announcement-notice { animation: none; }
+}

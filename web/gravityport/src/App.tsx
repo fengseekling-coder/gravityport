@@ -24,6 +24,8 @@ import { groupNameForActive } from "./import-target"
 import { importVisibleInActiveView, pasteImportDecision, renameSynthesizedPasteFiles } from "./paste-import"
 import { trashRemainingDays } from "./trash-ui"
 import { desktopAPI, isClipboardTurn, takeClipboardTurn, type UpdateReadyState } from "./desktop"
+import { AnnouncementLayer } from "./AnnouncementLayer"
+import { useAnnouncements } from "./use-announcements"
 import { focusSelection, logicalSelection, pruneSelection, replaceSelection, toggleModifierSelection } from "./selection"
 import { captureMenuTarget, deleteSubject, expandDeleteTargets, galleryViewKey, galleryViewState, menuTargetStillValid, type DeleteSubject, type MenuTarget } from "./operation-target"
 import { boxFromPoints, boxesIntersect, marqueeAutoScrollDelta, marqueeAutoScrollStep, marqueeSelection, masonryCardBoxes, MARQUEE_AUTO_SCROLL_TICK_MS, MARQUEE_DRAG_THRESHOLD_PX, type Box } from "./marquee"
@@ -628,6 +630,27 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   const [versionTreeOpen, setVersionTreeOpen] = useState(false)
   const [canvasOpen, setCanvasOpen] = useState(false)
   const [canvasSession, setCanvasSession] = useState(0)
+  // Remote announcements (batch 2026-12-11b): an alert is a modal dialog, a
+  // notice a quiet card. Neither shows before the first screen, nor over the
+  // viewer, the settings window, the version canvas, the import review, a
+  // context menu or any other dialog (importReviewBlocked already lists most
+  // of those; native dialogs opened inside a panel are watched by the hook);
+  // they take their turn when those close.
+  // `loading` is true again on every view change; only the very first load
+  // counts here, or a notice would blink out whenever the user navigates.
+  const [firstScreenShown, setFirstScreenShown] = useState(false)
+  useEffect(() => { if (!loading) setFirstScreenShown(true) }, [loading])
+  const announcements = useAnnouncements(language, {
+    firstScreenPending: !firstScreenShown,
+    overlayOpen: Boolean(importReviewBlocked || activeImportReview || canvasOpen || menu
+      || learningLibraryCreate || learningLibraryRename || learningLibraryDeleteConfirm),
+  })
+  const announcementAlertOpen = announcements.current?.level === "alert"
+  // The key, copy and paste listeners are armed by effects; they read the ref
+  // so an alert that just opened is already in force (same reason as the
+  // rename and upgrade notices above).
+  const announcementAlertRef = useRef(announcementAlertOpen)
+  announcementAlertRef.current = announcementAlertOpen
   // The version compare keeps its selection inside the block (task 217); the
   // blocks remount per asset, so switching assets resets both to defaults.
   // The prompt draft is bound to one concrete asset; it never outlives the
@@ -3940,7 +3963,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   const searchInputRef = useRef<HTMLInputElement>(null)
   const focusSearchRef = useRef<() => void>(() => {})
   focusSearchRef.current = () => {
-    if (settings || pinterestActive) return
+    if (settings || pinterestActive || announcementAlertRef.current) return
     if (preview) setPreview(false)
     window.setTimeout(() => {
       searchInputRef.current?.focus()
@@ -3962,7 +3985,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       activeIsEditable: isEditableTarget(document.activeElement),
       // The Pinterest view hides the gallery; its keydown ⌘A returns early
       // without preventDefault, so this menu path must refuse it too.
-      galleryIdle: !preview && !settings && !menu && !deleting && !renameNoticeOpen && !schemaNoticeOpen && !authorizationActive && !pinterestActive && !canvasOpen,
+      galleryIdle: !preview && !settings && !menu && !deleting && !renameNoticeOpen && !schemaNoticeOpen && !authorizationActive && !pinterestActive && !canvasOpen && !announcementAlertOpen,
       msSinceKeySelectAll: keySelectAllAtRef.current ? Date.now() - keySelectAllAtRef.current : null,
     })
     if (target === "text") document.execCommand("selectAll")
@@ -3974,6 +3997,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     // viewer does not count: copying the image being viewed and back-closing
     // the viewer stay live.
     const overlaysUp = Boolean(menu || deleting || renameNoticeOpen || schemaNoticeOpen || authorizationActive || settings
+      || announcementAlertRef.current
       || groupRename || stackRename || groupMerge || groupCreateWithSelection || groupDeleteConfirm
       || learningLibraryCreate || learningLibraryRename || learningLibraryDeleteConfirm
       || stackDissolveConfirm || stackTrashConfirm || emptyTrashConfirm || permanentDeleteIds)
@@ -3987,6 +4011,9 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     }
     const key = (e: KeyboardEvent) => {
       if (canvasOpen) return
+      // A remote announcement alert owns the keyboard: Esc does not close it
+      // (only its buttons do), and no gallery shortcut may act behind it.
+      if (announcementAlertRef.current) return
       // Composition input (an input method choosing text) owns Enter and Space.
       if (e.isComposing && (e.key === "Enter" || e.key === " ")) return
       if (e.key === "Escape") {
@@ -4662,7 +4689,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       const dataTransfer = event.clipboardData
       const topFiles = Array.from(dataTransfer?.files || [])
       const targetIsEditable = isEditableTarget(event.target)
-      const hasOverlay = Boolean(menu || deleting || renameNoticeOpen || schemaNoticeOpen || permanentDeleteIds || emptyTrashConfirm
+      const hasOverlay = Boolean(announcementAlertRef.current || menu || deleting || renameNoticeOpen || schemaNoticeOpen || permanentDeleteIds || emptyTrashConfirm
         || groupDeleteConfirm || groupMerge || groupRename || stackRename || stackDissolveConfirm
         || stackTrashConfirm || groupStats || groupCreateWithSelection || authorizationActive
         || learningLibraryCreate || learningLibraryRename || learningLibraryDeleteConfirm)
@@ -6982,6 +7009,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         tr={tr}
         fillNamed={fillNamed}
       />
+      <AnnouncementLayer announcement={announcements.current} tr={tr} onDismiss={announcements.dismiss} />
       {activeImportReview && !importReviewBlocked && (
         <div
           className="modal-layer import-review-layer"
@@ -7012,7 +7040,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
           readable while the viewer is open — that is the moment it fires.
           Gallery toasts keep the historical viewer-exclusion. */}
       {toast && (!preview || toast.overViewer) && (
-        <div className={preview ? "toast toast-over-viewer" : "toast"} role="status" aria-live="polite">
+        <div className={preview ? "toast toast-over-viewer" : announcements.current?.level === "notice" ? "toast toast-above-notice" : "toast"} role="status" aria-live="polite">
           <Icon name="info" size={16} />
           {toast.text}
           {toast.action && (
