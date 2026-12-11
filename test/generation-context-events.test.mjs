@@ -12,7 +12,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { generationEventFromRow, sqliteGenerationContextEvents } from "../lib/sqlite-store/generation-rows.mjs";
-import { initializeSchema, openDatabase } from "../lib/sqlite-store/schema.mjs";
+import { CURRENT_SCHEMA_VERSION, initializeSchema, openDatabase } from "../lib/sqlite-store/schema.mjs";
 
 // Verbatim copy of the pre-optimisation implementation (the reference).
 function legacyGenerationContextEvents(database, projectId, assetId, lineageEvents, candidates, limit) {
@@ -364,14 +364,21 @@ test("every lookup of the context query is an index search, never a scan of the 
   assert.ok(plans[2].some((detail) => detail.includes("(project_id=? AND id=?)")), plans[2].join(" | "));
 });
 
-test("the conversation index the context query relies on exists after an upgrade pass", (t) => {
+test("the conversation index the context query relies on is recreated when a library is opened", (t) => {
   const database = schemaDatabase(t);
   const indexed = () => database.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'generation_events_conversation_idx'").get();
   assert.ok(indexed());
+  // A current-version library that lacks the index (the plain reopen path)...
   database.exec("DROP INDEX generation_events_conversation_idx");
   assert.equal(indexed(), undefined);
   initializeSchema(database);
   assert.ok(indexed(), "reopening a library recreates the index");
+  // ...and a library written by an older schema (the upgrade path).
+  database.exec("DROP INDEX generation_events_conversation_idx");
+  database.prepare("UPDATE library_meta SET value = '12' WHERE key = 'schema_version'").run();
+  initializeSchema(database);
+  assert.equal(Number(database.prepare("SELECT value FROM library_meta WHERE key = 'schema_version'").get().value), CURRENT_SCHEMA_VERSION, "the older library went through the upgrade path");
+  assert.ok(indexed(), "upgrading an older library creates the index");
   const columns = database.prepare("SELECT name FROM pragma_index_info('generation_events_conversation_idx') ORDER BY seqno").all().map((row) => row.name);
   assert.deepEqual(columns, ["project_id", "provider", "conversation_id", "created_at", "id"]);
 });
