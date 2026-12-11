@@ -466,13 +466,27 @@ export function keepLoadedText(previous: MosaAsset | undefined, row: MosaAsset):
   return previous ? withCompleteText(row, previous) : row
 }
 
+/** One asset version (`project\0id\0updated_at`): what a complete row's
+ * texts were read for. */
+export function loadedTextKey(asset: Pick<MosaAsset, "project_id" | "id" | "updated_at">): string {
+  return `${asset.project_id}\u0000${asset.id}\u0000${asset.updated_at}`
+}
+
 /** keepLoadedText for a reload that replaces the whole list (a view switch,
  * a same-view refresh): every card row of an unchanged asset whose complete
- * row the window had keeps that row's texts. Returns `next` itself when
- * nothing was kept. */
-export function keepLoadedTexts(previous: readonly MosaAsset[], next: MosaAsset[]): MosaAsset[] {
+ * row the window had keeps that row's texts — except the versions named
+ * `stale` (loadedTextKey): texts read before the library changed in a way
+ * update times do not show (a server repair keeps updated_at). Returns
+ * `next` itself when nothing was kept. */
+export function keepLoadedTexts(
+  previous: readonly MosaAsset[],
+  next: MosaAsset[],
+  stale?: ReadonlySet<string> | null,
+): MosaAsset[] {
   const loaded = new Map<string, MosaAsset>()
-  for (const item of previous) if (item.complete) loaded.set(`${item.project_id}\u0000${item.id}`, item)
+  for (const item of previous) {
+    if (item.complete && !stale?.has(loadedTextKey(item))) loaded.set(`${item.project_id}\u0000${item.id}`, item)
+  }
   if (!loaded.size) return next
   let kept = false
   const merged = next.map(row => {

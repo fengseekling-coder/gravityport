@@ -71,7 +71,7 @@ import {
   moveAssetsToStack, openLibraryFolder,
   fetchSchemaUpgradeNotice, acknowledgeSchemaUpgradeNotice,
   fetchLibraryRevision, fetchLibraryChanges, fetchGalleryRows, readMutationState,
-  mosaMutationHeaders, mergeAssetDetail, mergeDetailAnswer, keepLoadedTexts, takeCompleteAnswer, revisionIsNewer, galleryImageSrcSet, type MosaAsset, type MosaNavigation, type MosaLibraryLocation,
+  mosaMutationHeaders, mergeAssetDetail, mergeDetailAnswer, keepLoadedTexts, loadedTextKey, takeCompleteAnswer, withCompleteText, revisionIsNewer, galleryImageSrcSet, type MosaAsset, type MosaNavigation, type MosaLibraryLocation,
   type AssetQuery, type AssetPage, type MosaVersionRow, type MosaGenerationHistory, type MosaRecipeHistory,
   fetchAssetRecipes,
   fetchImportSimilarCheck, resolveImportDuplicates, type ImportSimilarState,
@@ -640,6 +640,24 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   // (`project\0id\0updated_at`), so one asset version is asked for once.
   const detailInFlightRef = useRef(new Map<string, Promise<MosaAsset | null>>())
   const completeLoadsRef = useRef(new Map<string, Promise<MosaAsset>>())
+  // The texts this window read can be out of date with no update time
+  // moving: a server repair keeps updated_at (library-repaired), and so may
+  // a backfill or a writer the live sync could not follow. Each reload for
+  // such a change (reloadWithFreshTexts) starts a new text epoch: a read
+  // still on its way from before never lands, the inspected asset is read
+  // again (detailEpoch), and the reload does not keep the complete texts
+  // the window held (staleTextKeysRef, loadedTextKey) — only those read
+  // since.
+  const textEpochRef = useRef(0)
+  const staleTextKeysRef = useRef<Set<string> | null>(null)
+  const [detailEpoch, setDetailEpoch] = useState(0)
+  // A complete row whose texts were read in the current text epoch: what an
+  // edit, a copy or the version canvas may start from. One read before the
+  // library changed under it counts as a card until it is read again.
+  const textIsCurrent = (row: MosaAsset) => row.complete && !staleTextKeysRef.current?.has(loadedTextKey(row))
+  // The selection the detail effect last read for (`project\0id`): a new
+  // text epoch reads the same one again without blanking its sections.
+  const detailTargetRef = useRef("")
   // A prompt edit or version canvas started on a card row (MosaAsset.complete
   // false) waits here until the inspected row is complete, then starts from
   // that very row; a selection or project change drops it. Each start is its
@@ -857,7 +875,9 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       const leavingStackId = (() => {
         try { return String((JSON.parse(leavingKey || "[]") as unknown[])[5] ?? "") } catch { return "?" }
       })()
-      if (leavingKey && assetsRef.current.length && !leavingStackId) {
+      // Not while texts read before a library change are still on screen
+      // (reloadWithFreshTexts): returning would bring them back.
+      if (leavingKey && assetsRef.current.length && !leavingStackId && !staleTextKeysRef.current) {
         const sync = librarySyncRef.current
         const cache = viewReturnCacheRef.current
         cache.delete(leavingKey)
@@ -1026,8 +1046,12 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         setCardsViewKey(viewKey)
         // Card rows of unchanged assets keep the complete texts the window
         // already read (keepLoadedTexts): the inspector must not drop to a
-        // prefix that a selection could copy by hand.
-        setAssets(old => keepLoadedTexts(old, collected))
+        // prefix that a selection could copy by hand. Not those read before
+        // the library changed without their update time moving
+        // (reloadWithFreshTexts): this reload drops them all.
+        const stale = staleTextKeysRef.current
+        staleTextKeysRef.current = null
+        setAssets(old => keepLoadedTexts(old, collected, stale))
         setNextCursor(page.nextCursor)
         setPageTotal(page.total)
         loadGenerationRef.current += 1
@@ -1139,6 +1163,25 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [preview])
   const refreshNavigation = () => setRefreshKey(value => value + 1)
+  // A full reload after a change the update times may not show (a live-sync
+  // fallback: a server repair, a backfill, a change it could not follow; a
+  // refresh the user asked for; another library): see textEpochRef.
+  const reloadWithFreshTexts = () => {
+    textEpochRef.current += 1
+    const stale = staleTextKeysRef.current ?? new Set<string>()
+    staleTextKeysRef.current = stale
+    const markStale = (list: readonly MosaAsset[]) => { for (const item of list) if (item.complete) stale.add(loadedTextKey(item)) }
+    markStale(assetsRef.current)
+    // And the texts already on their way into the list (queued, not yet
+    // rendered): the updater sees the list with them, before any read made
+    // in the new epoch lands.
+    setAssets(old => { markStale(old); return old })
+    // Kept view lists hold texts read before as well.
+    viewReturnCacheRef.current.clear()
+    completeLoadsRef.current.clear()
+    setDetailEpoch(value => value + 1)
+    refreshNavigation()
+  }
   // A mutation finished: reconcile its effect instead of reloading the window
   // (review 2-6 E.2). Everything the old refreshNavigation() did after a
   // successful mutation now goes through here; the 刷新 menu, the error
@@ -1404,38 +1447,50 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   useEffect(() => {
     if (!selected) return
     const controller = new AbortController()
+    const epoch = textEpochRef.current
     trackDetailRequest(project, selected, fetchAsset(project, selected, controller.signal).then(full => {
-      if (controller.signal.aborted) return null
+      if (controller.signal.aborted || epoch !== textEpochRef.current) return null
       // Never an older version over a newer row (mergeDetailAnswer).
       setAssets(old => old.map(item => item.id === full.id ? mergeDetailAnswer(item, full) : item))
+      // Read in this epoch: a reload may keep it.
+      staleTextKeysRef.current?.delete(loadedTextKey(full))
       return full
     }))
-    setVersions(null)
-    setGenerationHistory(null)
-    setInspectorFetchError({ versions: false, history: false, recipes: false })
+    // A new text epoch reads the same selection again (detailEpoch): its
+    // sections keep what they show until the new answers arrive, and a
+    // failed re-read leaves them as they are.
+    const target = `${project}\u0000${selected}`
+    const reread = detailTargetRef.current === target
+    detailTargetRef.current = target
+    if (!reread) {
+      setVersions(null)
+      setGenerationHistory(null)
+      setInspectorFetchError({ versions: false, history: false, recipes: false })
+    }
     fetchAssetVersions(project, selected, controller.signal).then(history => {
       if (!controller.signal.aborted) setVersions(history && history.versions.length > 1 ? history.versions : null)
     }).catch(error => {
       // AbortError is the selection changing, not a failure.
-      if (controller.signal.aborted || (error as Error)?.name === "AbortError") return
+      if (controller.signal.aborted || (error as Error)?.name === "AbortError" || reread) return
       setInspectorFetchError(old => ({ ...old, versions: true }))
     })
     fetchAssetGenerationHistory(project, selected, controller.signal).then(history => {
       if (!controller.signal.aborted) setGenerationHistory(history)
     }).catch(error => {
-      if (controller.signal.aborted || (error as Error)?.name === "AbortError") return
+      if (controller.signal.aborted || (error as Error)?.name === "AbortError" || reread) return
       setInspectorFetchError(old => ({ ...old, history: true }))
     })
     fetchAssetRecipes(project, selected, controller.signal).then(history => {
       if (controller.signal.aborted) return
       setRecipeHistory(history)
     }).catch(error => {
-      if (controller.signal.aborted || (error as Error)?.name === "AbortError") return
+      if (controller.signal.aborted || (error as Error)?.name === "AbortError" || reread) return
       setInspectorFetchError(old => ({ ...old, recipes: true }))
     })
     return () => controller.abort()
+    // detailEpoch: the library changed under the inspector (reloadWithFreshTexts).
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [project, selected])
+  }, [project, selected, detailEpoch])
   // History/round switching: an in-flight response is invalidated by a newer
   // history click, any explicit focus switch, a selection takeover, or a view
   // change — the guards below discard it, so a late response can neither
@@ -1477,10 +1532,15 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     const requestRevision = selectionRevisionRef.current
     const controller = new AbortController()
     historySelectAbortRef.current = controller
-    fetchAsset(project, id, controller.signal).then(full => {
+    const read = (): Promise<void> => {
+      const epoch = textEpochRef.current
+      return fetchAsset(project, id, controller.signal).then(full => {
       if (controller.signal.aborted || viewKeyRef.current !== requestViewKey
         || historyIntentRef.current !== requestIntent
         || selectionRevisionRef.current !== requestRevision) return
+      // Read before the library changed under it (a new text epoch): the
+      // click still stands, so read again.
+      if (epoch !== textEpochRef.current) return read()
       setAssets(old => old.some(item => item.id === full.id) ? old.map(item => item.id === full.id ? mergeAssetDetail(item, full) : item) : [...old, full])
       // The revision guard above pins the selection to the click-time one, so
       // focusSelection resolves against exactly the state the user acted on:
@@ -1488,7 +1548,9 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       // instead of leaving hidden A/B members as batch targets.
       const committed = focusSelection(selectionRef.current.selectedIds, selectionRef.current.selected, id)
       applySelection(committed.selectedIds, committed.selected)
-    }).catch(error => {
+      })
+    }
+    read().catch(error => {
       if (!controller.signal.aborted) notify(errorMessage(error, language))
     })
   }
@@ -1542,15 +1604,28 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     const pending = completeLoadsRef.current.get(key)
     if (pending) return pending
     // The whole read is bounded (a re-sign-in inside it included), so a
-    // hung request still ends in the retries and the failure notice.
-    const read = fetchAsset(target.project_id, target.id, AbortSignal.timeout(COMPLETE_LOAD_TIMEOUT_MS))
-    const load = Promise.race([
-      read,
-      new Promise<never>((_, reject) => window.setTimeout(() => reject(new Error("complete row read timed out")), COMPLETE_LOAD_TIMEOUT_MS)),
-    ]).then(full => {
-      setAssets(old => old.map(item => item.id === full.id && item.project_id === full.project_id ? takeCompleteAnswer(item, full) : item))
-      return full
-    }).finally(() => completeLoadsRef.current.delete(key))
+    // hung request still ends in the retries and the failure notice. One
+    // that started before the library changed under it (a new text epoch)
+    // asks again.
+    const read = (): Promise<MosaAsset> => {
+      const epoch = textEpochRef.current
+      return Promise.race([
+        fetchAsset(target.project_id, target.id, AbortSignal.timeout(COMPLETE_LOAD_TIMEOUT_MS)),
+        new Promise<never>((_, reject) => window.setTimeout(() => reject(new Error("complete row read timed out")), COMPLETE_LOAD_TIMEOUT_MS)),
+      ]).then(full => {
+        if (epoch !== textEpochRef.current) return read()
+        // Read in this epoch: over a row whose texts were read before the
+        // library changed under it, the same version's texts are these.
+        const wasStale = staleTextKeysRef.current?.delete(loadedTextKey(full)) ?? false
+        setAssets(old => old.map(item => {
+          if (item.id !== full.id || item.project_id !== full.project_id) return item
+          if (wasStale && item.complete && item.updated_at === full.updated_at) return withCompleteText({ ...item, complete: false }, full)
+          return takeCompleteAnswer(item, full)
+        }))
+        return full
+      })
+    }
+    const load = read().finally(() => { if (completeLoadsRef.current.get(key) === load) completeLoadsRef.current.delete(key) })
     completeLoadsRef.current.set(key, load)
     return load
   }
@@ -1564,7 +1639,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     const current = target
       ? assetsRef.current.find(item => item.id === target.id && item.project_id === target.project_id) ?? target
       : target
-    if (!current || current.complete) { setAwaitingComplete(null); openCanvasNow(); return }
+    if (!current || textIsCurrent(current)) { setAwaitingComplete(null); openCanvasNow(); return }
     setAwaitingComplete({ action: "open-canvas", project: current.project_id, assetId: current.id })
   }
   // The inspector's asset (also the version canvas's) stays a complete row
@@ -1573,7 +1648,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   // changed asset reconciled in) and the unselected first card. One request
   // per card version, and only after a detail request for the same asset
   // (the selection's, a live sync's) still on its way has not done it.
-  const inspectorCardKey = (detail || canvasOpen || awaitingComplete) && asset && !asset.complete
+  const inspectorCardKey = (detail || canvasOpen || awaitingComplete) && asset && !textIsCurrent(asset)
     ? `${asset.project_id}\u0000${asset.id}\u0000${asset.updated_at}`
     : ""
   // Runs again for every new card version of the asset and every new start
@@ -1586,7 +1661,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     const target = asset
     const key = inspectorCardKey
     const waiting = awaitingComplete
-    if (!key || !target || target.complete) return
+    if (!key || !target || textIsCurrent(target)) return
     // A new start on this card begins a new round: the inspector waits again
     // instead of saying the last round failed.
     if (waiting) setCompleteLoadFailed(old => old?.key === key && old.waiting !== waiting ? null : old)
@@ -1603,7 +1678,8 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       if (detail && !revisionIsNewer(target.updated_at, detail.updated_at)) return
       for (let attempt = 0; ; attempt += 1) {
         if (left) return
-        const full = await loadCompleteAsset(target).catch(() => null)
+        // A row read before the library changed under it is read again.
+        const full = await loadCompleteAsset(target.complete ? { ...target, complete: false } : target).catch(() => null)
         // An answer older than the card cannot complete it
         // (takeCompleteAnswer): that try failed too.
         if (full && !revisionIsNewer(target.updated_at, full.updated_at)) return
@@ -1639,10 +1715,11 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     if (waiting === settledAwaitingRef.current) return
     const failed = (completeLoadFailed?.waiting === waiting && completeLoadFailed.key === inspectorCardKey)
       || awaitingExpired === waiting
-    if (!asset.complete && !failed) return
+    const ready = textIsCurrent(asset)
+    if (!ready && !failed) return
     settledAwaitingRef.current = waiting
     setAwaitingComplete(null)
-    if (!asset.complete) notify("无法加载")
+    if (!ready) notify("无法加载")
     else if (waiting.action === "edit-prompt") beginPromptEdit(asset)
     else openCanvasNow()
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -2932,10 +3009,15 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     if (commit.inspectorRefreshNeeded) {
       const targetId = followed(selectionRef.current.selected)
       if (targetId && validIds.has(targetId)) {
+        const epoch = textEpochRef.current
         trackDetailRequest(project, targetId, fetchAsset(project, targetId).then(full => {
+          // Read before the library changed under it: the selection reads
+          // again (detailEpoch).
+          if (epoch !== textEpochRef.current) return null
           // A late answer lands only on its own project's row, and never
           // puts an older version over a newer one (mergeDetailAnswer).
           setAssets(old => old.map(item => item.id === full.id ? mergeDetailAnswer(item, full) : item))
+          staleTextKeysRef.current?.delete(loadedTextKey(full))
           return full
         }))
       }
@@ -2994,7 +3076,9 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         const target = followedGroupRename(changes, active.slice("group:".length))
         if (target) goTo({ active: `group:${target}` }, { replace: true })
       }
-      refreshNavigation()
+      // The batch it dropped may have changed texts without moving their
+      // update times (library-repaired keeps them so the order stays).
+      reloadWithFreshTexts()
     },
   }
   refreshNavigationStatsRef.current = () => {
@@ -4662,10 +4746,13 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   const toggleFavorite = () => toggleFavoriteOf(asset)
   const toggleFavoriteOf = async (target: MosaAsset | undefined) => {
     if (!target || !cardsLiveNow()) return
+    const epoch = textEpochRef.current
     try {
       const updated = await toggleAssetFavorite(target.project_id, target.id)
-      // Never an older version over a newer row (mergeDetailAnswer).
-      setAssets(old => old.map(a => a.id === updated.id ? mergeDetailAnswer(a, updated) : a))
+      // Never an older version over a newer row (mergeDetailAnswer), nor an
+      // answer from before the library changed under it: the reload that
+      // change set off brings the favorite.
+      if (epoch === textEpochRef.current) setAssets(old => old.map(a => a.id === updated.id ? mergeDetailAnswer(a, updated) : a))
       scheduleSync()
     } catch (error) { notify(errorMessage(error, language)) }
   }
@@ -5033,8 +5120,11 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     // images, files, the web copy event, the version canvas, settings cards:
     // desktop.ts takeClipboardTurn) move the turn on.
     const turn = takeClipboardTurn()
+    // A menu's card is only where to look: the row as it is now is read, and
+    // read again when its texts are from before the library changed.
+    const current = assetsRef.current.find(item => item.id === target.id && item.project_id === target.project_id) ?? target
     let full: MosaAsset
-    try { full = await loadCompleteAsset(target) }
+    try { full = await loadCompleteAsset(textIsCurrent(current) || !current.complete ? current : { ...current, complete: false }) }
     catch { if (isClipboardTurn(turn)) notify(notices.failed); return }
     if (!isClipboardTurn(turn)) return
     const text = pick(full)
@@ -5781,7 +5871,8 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     else if (id === "paste-import") void desktopAPI()?.pasteFromClipboard?.()
     else if (id === "create-group") createNamedGroup()
     else if (id === "select-all") void selectAllAcrossPages()
-    else if (id === "refresh" || id === "refresh-library") refreshCurrentView()
+    // The user's 刷新 reads everything again, texts included.
+    else if (id === "refresh" || id === "refresh-library") { notify("正在刷新…"); reloadWithFreshTexts() }
   }
   const showInLibrary = (target: MosaAsset | undefined = asset) => {
     setMenu(null)
@@ -5924,7 +6015,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       // Kept view lists belong to the old library; its revisions say nothing
       // about the new one.
       viewReturnCacheRef.current.clear()
-      refreshNavigation()
+      reloadWithFreshTexts()
     } catch {
       notify("无法更改存储位置")
     }
@@ -5977,7 +6068,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   // row waits for its complete row (awaitingComplete).
   const startPromptEdit = () => {
     if (!asset) return
-    if (asset.complete) { setAwaitingComplete(null); beginPromptEdit(asset); return }
+    if (textIsCurrent(asset)) { setAwaitingComplete(null); beginPromptEdit(asset); return }
     setAwaitingComplete({ action: "edit-prompt", project: asset.project_id, assetId: asset.id })
   }
   const savePrompt = () => {

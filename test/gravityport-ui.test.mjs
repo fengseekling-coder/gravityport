@@ -266,6 +266,21 @@ describe("gallery card rows (MosaAsset.complete)", () => {
     assert.equal(adapterModule.keepLoadedTexts([loaded], elsewhere), elsewhere, "another project's asset of the same id is left alone")
   })
 
+  it("drops the texts read before a repair even when the update time did not move", () => {
+    // A server repair (library-repaired) rewrites texts and keeps updated_at:
+    // the texts read before it are named stale and the reload's card wins.
+    const loaded = { ...fullRow("a"), complete: true }
+    const kept = { ...fullRow("b"), complete: true }
+    const next = [cardRow("a", { prompt: "repaired prompt, cut" }), cardRow("b")]
+    const stale = new Set([`${loaded.project_id}\u0000${loaded.id}\u0000${loaded.updated_at}`])
+    const merged = adapterModule.keepLoadedTexts([loaded, kept], next, stale)
+    assert.equal(merged[0], next[0], "the repaired card is shown, not the text read before the repair")
+    assert.equal(merged[0].prompt, "repaired prompt, cut")
+    assert.equal(merged[1].complete, true, "a text read since the repair is kept")
+    assert.equal(merged[1].prompt, "cut prompt and the rest of it")
+    assert.equal(adapterModule.keepLoadedTexts([loaded], [next[0]], new Set())[0].complete, true, "an empty stale set keeps as before")
+  })
+
   it("takes a complete answer at least as new as the card, and never an older one", () => {
     const card = cardRow("a", { stack_position: 2, node_sort: { createdAt: "x", sortName: "n", searchScore: null }, stack: { id: "s1", name: "栈", count: 3, cover_asset_id: "a" } })
     const same = adapterModule.takeCompleteAnswer(card, { ...fullRow("a"), complete: true })

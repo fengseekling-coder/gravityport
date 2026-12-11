@@ -8,7 +8,7 @@
 import { PAGE_WAIT_SOURCE } from "./_shared.mjs";
 
 export const name = "card-rows-full-text";
-export const description = "long prompt + instruction seeded via API -> gallery asks for fields=card and gets a 300-char prefix -> card-menu copy, inspector text, inspector copies and the prompt editor all use the full text -> saving keeps the full prompt -> a search word past the prefix still finds the card, the list swap keeps the inspector's full text without a read, and the menu copies the full prompt -> with the detail request held, an edit or copy started on a card row waits and then uses the full text -> a read answering a newer version (another prompt) than the card still lets a waiting edit go on, with that version's prompt -> failed reads are retried twice, and a read that keeps failing is said in the inspector -> a copy still loading its text gives way to a later copy";
+export const description = "long prompt + instruction seeded via API -> gallery asks for fields=card and gets a 300-char prefix -> card-menu copy, inspector text, inspector copies and the prompt editor all use the full text -> saving keeps the full prompt -> a search word past the prefix still finds the card, the list swap keeps the inspector's full text without a read, and the menu copies the full prompt -> with the detail request held, an edit or copy started on a card row waits and then uses the full text -> a read answering a newer version (another prompt) than the card still lets a waiting edit go on, with that version's prompt -> failed reads are retried twice, and a read that keeps failing is said in the inspector -> a copy still loading its text gives way to a later copy -> a server repair that keeps the update time (library-repaired) reloads without the texts read before it and reads the inspected asset again";
 
 const CARD_TEXT_LIMIT = 300;
 const TAIL_WORD = "zebratailword";
@@ -384,6 +384,69 @@ ${PAGE_WAIT_SOURCE}
       } finally {
         releaseLate();
         window.fetch = fetchBeforeLate;
+      }
+
+      // 10) A server repair rewrites an asset's texts without moving its
+      // update time (the gallery's order stays) and announces itself with a
+      // library-repaired record: the live sync falls back to a full reload,
+      // which must not keep the texts the window read before, and the
+      // inspected asset is read again. The responses play the repair: the
+      // pages and the asset's own reads answer with the repaired prompt and
+      // the same updated_at, and the next push carries the announcement.
+      await openInspector(config.longId);
+      const beforeRepair = (await api(longPath)).asset;
+      await waitFor(() => promptText() === beforeRepair.prompt, 'the inspector shows the whole prompt before the repair');
+      const repairedPrompt = 'Repaired by the history repair. ' + beforeRepair.prompt;
+      const repairAsset = (asset) => {
+        if (!asset || asset.id !== config.longId) return;
+        asset.prompt = asset.fields === 'card' ? repairedPrompt.slice(0, config.limit) : repairedPrompt;
+      };
+      const fetchBeforeRepair = window.fetch;
+      const parseBeforeRepair = JSON.parse;
+      let announce = true;
+      let repairedPages = 0;
+      window.fetch = async (input, init) => {
+        const url = new URL(typeof input === 'string' ? input : input.url, location.href);
+        const pageRead = url.pathname === '/api/assets' && (!init?.method || init.method === 'GET');
+        if (!pageRead && !readsOf(longPath, input, init)) return fetchBeforeRepair(input, init);
+        const response = await fetchBeforeRepair(input, init);
+        const body = await response.json();
+        if (pageRead) { for (const asset of body.assets || []) repairAsset(asset); if (!announce) repairedPages += 1; }
+        else repairAsset(body.asset);
+        return new Response(JSON.stringify(body), { status: response.status, headers: { 'content-type': 'application/json' } });
+      };
+      JSON.parse = function (text, reviver) {
+        const value = parseBeforeRepair.call(this, text, reviver);
+        if (announce && value && Array.isArray(value.changes) && value.changes.length
+          && ('fromRevision' in value || 'sinceRevision' in value)) {
+          announce = false;
+          const last = value.changes[value.changes.length - 1];
+          value.changes.push({ ...last, kind: 'library-repaired', entityType: 'library', entityId: '', assetIds: [], flags: undefined, detail: { reason: 'e2e-repair' } });
+        }
+        return value;
+      };
+      try {
+        const fallbacks = () => Number(window.__mosaLibrarySync?.stats()?.['unknown-kind']) || 0;
+        const fallbacksBefore = fallbacks();
+        // Any change sets a push off; the announcement rides along with it.
+        await api('/api/assets/default/' + encodeURIComponent(config.shortId) + '/favorite', 'POST');
+        await waitFor(() => fallbacks() > fallbacksBefore, 'the repair announcement sends the live sync to a full reload');
+        await waitFor(() => promptText() === repairedPrompt, 'the inspector shows the repaired prompt (same update time)');
+        // Whichever came first, the selection's new read or the reload, the
+        // reload's commit must not bring the old text back.
+        await waitFor(() => repairedPages > 0, 'the full reload reads the repaired page');
+        await sleep(500); /* e2e-sleep: 整页提交之后复核检视栏仍是修复后的文本 */
+        if (promptText() !== repairedPrompt) throw new Error('after the reload the inspector shows ' + describe(promptText()));
+        const copied = sent.length;
+        clickVisible(document.querySelector('.details button[aria-label="复制提示词"]'), 'repaired inspector copy prompt');
+        await waitFor(() => sent.length === copied + 1, 'the repaired copy reaches the bridge');
+        if (sent.at(-1) !== repairedPrompt) throw new Error('repaired copy got ' + describe(String(sent.at(-1) || '')));
+        await copyFromCardMenu(config.longId);
+        await waitFor(() => sent.length === copied + 2, 'the repaired menu copy reaches the bridge');
+        if (sent.at(-1) !== repairedPrompt) throw new Error('repaired menu copy got ' + describe(String(sent.at(-1) || '')));
+      } finally {
+        window.fetch = fetchBeforeRepair;
+        JSON.parse = parseBeforeRepair;
       }
     } finally {
       delete window.electronAPI;
