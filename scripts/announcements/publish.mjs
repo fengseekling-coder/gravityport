@@ -15,13 +15,20 @@
 //   --channel <name>    release | development
 //   --dry-run           validate and sign, write the result to --out, upload nothing
 //   --out <file>        where --dry-run writes the signed file (outside the repository)
+//   --live-file <file>  with --dry-run: take this file as the one now live
+//                       instead of reading it from the public address (offline)
 //   --allow-warnings    publish even when the check reports warnings (unknown
 //                       platform or language values, an empty list, a window that
 //                       never opens, an interval outside 15-360 minutes)
 //
 // A draft with any entry the App would drop is refused: nothing is published
-// half-valid. `publishedAt` is filled in when missing. To take an announcement
-// down, publish the draft without it; an empty list is fine.
+// half-valid. `publishedAt` is filled in when missing, for the file and for
+// each entry: an entry the file now live already carries keeps the time it has
+// there, so publishing again never makes an old announcement look new; an id
+// that is not live yet gets the current time. The live file is read from the
+// public address (read-only, also in --dry-run); when it cannot be read it
+// counts as empty and one line says so. To take an announcement down, publish
+// the draft without it; an empty list is fine.
 //
 // Machine-specific settings stay outside the repository, as for the
 // development channel (~/.config/mosa/release.env and dev-channel.env):
@@ -82,12 +89,13 @@ export function announcementsTarget(channel) {
 
 // Draft text to the signed file text, with every check the App will apply.
 // Throws PublishError on anything that would publish a damaged or half-valid
-// file.
+// file. `liveTimes` maps the id of each entry now live to its publishedAt.
 export function prepareAnnouncementsFile({
   draftText,
   privateKeyPem,
   primaryTrust,
   backupTrust = null,
+  liveTimes = new Map(),
   now = new Date(),
   allowWarnings = false,
 }) {
@@ -104,6 +112,20 @@ export function prepareAnnouncementsFile({
   const document = { ...draft, schema: ANNOUNCEMENTS_SCHEMA };
   delete document.signature;
   if (document.publishedAt === undefined || document.publishedAt === null) document.publishedAt = now.toISOString();
+  // An entry without its own publishedAt keeps the time it has in the live
+  // file, or is dated now when its id is new. A time the draft wrote itself
+  // (even a broken one, which the check below refuses) is left alone.
+  const keptIds = [];
+  const newIds = [];
+  if (Array.isArray(document.announcements)) {
+    document.announcements = document.announcements.map((entry) => {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) return entry;
+      if (entry.publishedAt !== undefined && entry.publishedAt !== null) return entry;
+      const liveTime = typeof entry.id === "string" ? liveTimes.get(entry.id) : undefined;
+      (liveTime ? keptIds : newIds).push(entry.id);
+      return { ...entry, publishedAt: liveTime ?? now.toISOString() };
+    });
+  }
   if (document.announcements === undefined) document.announcements = [];
 
   const checked = parseAnnouncementsDocument(document);
@@ -125,7 +147,51 @@ export function prepareAnnouncementsFile({
   if (JSON.stringify(reread.announcements) !== JSON.stringify(checked.announcements) || reread.dropped.length) {
     die("the signed file does not read back as the draft");
   }
-  return { text, announcements: reread.announcements, checkIntervalMinutes: reread.checkIntervalMinutes, warnings: checked.warnings };
+  return {
+    text,
+    announcements: reread.announcements,
+    checkIntervalMinutes: reread.checkIntervalMinutes,
+    warnings: checked.warnings,
+    keptIds,
+    newIds,
+  };
+}
+
+// The publishedAt of each entry in the file now live, by id. Read-only: the
+// public address, or `liveFile` in an offline dry run. A file that is missing,
+// cannot be fetched or does not verify counts as empty, with one line saying
+// so, and every entry without a time of its own is then dated now.
+export async function readLiveAnnouncementTimes({
+  target,
+  trusts,
+  fetchImpl = globalThis.fetch,
+  liveFile = null,
+  readText = readFileSync,
+  timeoutMs = 10_000,
+  say = log,
+}) {
+  try {
+    let text;
+    if (liveFile) {
+      text = readText(liveFile, "utf8");
+    } else {
+      const response = await fetchImpl(target.url, {
+        headers: { "cache-control": "no-cache" },
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (response.status === 404) {
+        say("no announcements file is live on this channel yet; every entry without a publishedAt is dated now");
+        return new Map();
+      }
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      text = await response.text();
+    }
+    const live = parseAnnouncementsText(text, { trusts });
+    return new Map(live.announcements.filter((entry) => entry.publishedAt).map((entry) => [entry.id, entry.publishedAt]));
+  } catch (error) {
+    say(`could not read the file now live (${error?.message || error}); treating it as empty, so every entry without a publishedAt is dated now`);
+    return new Map();
+  }
 }
 
 // --- repository boundary -------------------------------------------------------
@@ -240,6 +306,7 @@ function parseOptions(argv) {
       channel: { type: "string" },
       out: { type: "string" },
       "dry-run": { type: "boolean" },
+      "live-file": { type: "string" },
       "allow-warnings": { type: "boolean" },
       help: { type: "boolean" },
     },
@@ -251,6 +318,8 @@ function summarize(prepared, target) {
   log("channel", target.channel, "->", target.key);
   log("entries", prepared.announcements.length, prepared.announcements.map((item) => `${item.id} (${item.level})`).join(", ") || "(none; this takes every announcement down)");
   log("checkIntervalMinutes", prepared.checkIntervalMinutes ?? "(not set; the App keeps its 15 minutes)");
+  if (prepared.keptIds.length) log("publishedAt kept from the live file:", prepared.keptIds.join(", "));
+  if (prepared.newIds.length) log("publishedAt set to now:", prepared.newIds.join(", "));
   for (const line of prepared.warnings) log("warning:", line);
 }
 
@@ -266,6 +335,7 @@ async function main(argv = process.argv.slice(2), { env = process.env } = {}) {
   const dryRun = Boolean(options["dry-run"]);
   if (dryRun && !options.out) die("--dry-run needs --out <file>");
   if (!dryRun && options.out) die("--out belongs to --dry-run");
+  if (!dryRun && options["live-file"]) die("--live-file belongs to --dry-run");
   const draftPath = assertOutsideRepository(options.draft, "the draft");
   const outPath = dryRun ? assertOutsideRepository(options.out, "--out") : null;
 
@@ -292,11 +362,18 @@ async function main(argv = process.argv.slice(2), { env = process.env } = {}) {
     // A test checkout without the committed backup key still signs and verifies
     // with the primary key alone.
   }
+  const trusts = releaseManifestTrustSet(primaryTrust, backupTrust);
+  const liveTimes = await readLiveAnnouncementTimes({
+    target,
+    trusts,
+    liveFile: options["live-file"] ? resolve(options["live-file"]) : null,
+  });
   const prepared = prepareAnnouncementsFile({
     draftText: readFileSync(draftPath, "utf8"),
     privateKeyPem: readFileSync(config.privateKeyFile, "utf8"),
     primaryTrust,
     backupTrust,
+    liveTimes,
     allowWarnings: Boolean(options["allow-warnings"]),
   });
   summarize(prepared, target);
@@ -314,7 +391,7 @@ async function main(argv = process.argv.slice(2), { env = process.env } = {}) {
       target,
       text: prepared.text,
       announcements: prepared.announcements,
-      trusts: releaseManifestTrustSet(primaryTrust, backupTrust),
+      trusts,
       r2: createR2Runner(config),
       workDir,
     });

@@ -15,6 +15,7 @@ import {
   assertOutsideRepository,
   prepareAnnouncementsFile,
   publishAnnouncementsFile,
+  readLiveAnnouncementTimes,
 } from "../scripts/announcements/publish.mjs";
 import { assertDevChannelKey, selectDevChannelRetention } from "../scripts/dev-channel/channel.mjs";
 import {
@@ -22,6 +23,7 @@ import {
   fakeResponse,
   makeSigningKeys,
   sampleEntry,
+  signedAnnouncementsText,
 } from "./helpers/announcement-fixtures.mjs";
 import { removeTestPath } from "./test-cleanup.mjs";
 
@@ -71,6 +73,132 @@ test("a draft becomes a signed file the App's own parser accepts, with published
   parseAnnouncementsText(again.text, { trusts: [keys.trust] });
   // A draft's own publishedAt is kept.
   assert.equal(JSON.parse(prepare(announcementsDocument()).text).publishedAt, "2026-12-20T18:00:00.000Z");
+});
+
+test("an entry without a publishedAt keeps the time it has in the live file, a new id is dated now, a time the draft wrote stays", () => {
+  const liveTimes = new Map([
+    ["kept", "2026-12-01T09:00:00.000Z"],
+    ["also-live", "2026-12-02T10:00:00.000Z"],
+  ]);
+  const draft = {
+    announcements: [
+      sampleEntry({ id: "kept" }),
+      sampleEntry({ id: "brand-new" }),
+      sampleEntry({ id: "also-live", publishedAt: "2026-12-15T00:00:00Z" }),
+      sampleEntry({ id: "scheduled", startsAt: "2027-01-05T00:00:00Z" }),
+    ],
+  };
+  const prepared = prepare(draft, { liveTimes });
+  const times = Object.fromEntries(JSON.parse(prepared.text).announcements.map((entry) => [entry.id, entry.publishedAt]));
+  assert.deepEqual(times, {
+    kept: "2026-12-01T09:00:00.000Z",
+    "brand-new": NOW.toISOString(),
+    "also-live": "2026-12-15T00:00:00Z",
+    scheduled: NOW.toISOString(),
+  }, "the entry's own time outranks its start and the live one");
+  assert.deepEqual(prepared.keptIds, ["kept"]);
+  assert.deepEqual(prepared.newIds, ["brand-new", "scheduled"]);
+  // What the App sees is exactly that time.
+  const reread = parseAnnouncementsText(prepared.text, { trusts: [keys.trust] });
+  assert.deepEqual(reread.announcements.map((entry) => entry.publishedAt), ["2026-12-01T09:00:00.000Z", NOW.toISOString(), "2026-12-15T00:00:00Z", NOW.toISOString()]);
+  // Nothing is changed in the draft's own object, and with no live file every entry is dated now.
+  const fresh = prepare(draft);
+  assert.deepEqual(JSON.parse(fresh.text).announcements.map((entry) => entry.publishedAt), [NOW.toISOString(), NOW.toISOString(), "2026-12-15T00:00:00Z", NOW.toISOString()]);
+  assert.equal(draft.announcements[0].publishedAt, undefined);
+  // The current time, not the file-level publishedAt the draft may carry.
+  const withFileTime = prepare({ publishedAt: "2026-12-01T00:00:00.000Z", announcements: [sampleEntry({ id: "brand-new" })] });
+  assert.equal(JSON.parse(withFileTime.text).publishedAt, "2026-12-01T00:00:00.000Z");
+  assert.equal(JSON.parse(withFileTime.text).announcements[0].publishedAt, NOW.toISOString());
+});
+
+test("a time the draft wrote that is not a valid time is refused, never replaced by the live one", () => {
+  assert.throws(
+    () => prepare({ announcements: [sampleEntry({ id: "kept", publishedAt: "yesterday" })] }, { liveTimes: new Map([["kept", "2026-12-01T09:00:00.000Z"]]) }),
+    /kept: bad-time/,
+  );
+});
+
+test("publishing the same announcements again later does not make the old ones look new", () => {
+  const draft = { announcements: [sampleEntry({ id: "old-one" }), sampleEntry({ id: "second" })] };
+  const first = prepare(draft, { now: new Date("2026-12-20T18:00:00.000Z") });
+  const liveTimes = new Map(parseAnnouncementsText(first.text, { trusts: [keys.trust] }).announcements.map((entry) => [entry.id, entry.publishedAt]));
+  const later = prepare({ announcements: [sampleEntry({ id: "newer" }), ...draft.announcements] }, { liveTimes, now: new Date("2026-12-27T08:00:00.000Z") });
+  const times = Object.fromEntries(JSON.parse(later.text).announcements.map((entry) => [entry.id, entry.publishedAt]));
+  assert.deepEqual(times, {
+    newer: "2026-12-27T08:00:00.000Z",
+    "old-one": "2026-12-20T18:00:00.000Z",
+    second: "2026-12-20T18:00:00.000Z",
+  });
+});
+
+// --- reading the file now live ------------------------------------------------------
+
+const liveTarget = announcementsTarget("release");
+const liveText = signedAnnouncementsText(announcementsDocument([
+  sampleEntry({ id: "live-a", publishedAt: "2026-12-03T08:00:00Z" }),
+  sampleEntry({ id: "live-b", startsAt: "2026-12-04T00:00:00Z" }),
+  sampleEntry({ id: "live-c" }),
+]), keys);
+
+const readLive = (options) => {
+  const lines = [];
+  return readLiveAnnouncementTimes({ target: liveTarget, trusts: [keys.trust], say: (...parts) => lines.push(parts.join(" ")), ...options })
+    .then((times) => ({ times, lines }));
+};
+
+test("the live file is read from the public address, read-only and with no identifier", async () => {
+  const requests = [];
+  const { times, lines } = await readLive({
+    fetchImpl: async (url, init) => { requests.push({ url, init }); return fakeResponse(200, liveText); },
+  });
+  assert.deepEqual([...times], [
+    ["live-a", "2026-12-03T08:00:00Z"],
+    ["live-b", "2026-12-04T00:00:00Z"],
+    ["live-c", "2026-12-20T18:00:00.000Z"],
+  ], "each entry's ordering time as the App computes it");
+  assert.deepEqual(lines, []);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].url, liveTarget.url);
+  assert.deepEqual(Object.keys(requests[0].init).sort(), ["headers", "signal"]);
+  assert.deepEqual(requests[0].init.headers, { "cache-control": "no-cache" });
+  assert.equal(requests[0].init.method, undefined, "a plain GET");
+});
+
+test("a live file that is missing, unreachable or does not verify counts as empty, with one line saying so", async () => {
+  const other = makeSigningKeys();
+  const cases = {
+    "404": async () => fakeResponse(404),
+    "503": async () => fakeResponse(503, "busy"),
+    "network": async () => { throw new Error("getaddrinfo ENOTFOUND"); },
+    "not json": async () => fakeResponse(200, "<html>captive portal</html>"),
+    "wrong key": async () => fakeResponse(200, signedAnnouncementsText(announcementsDocument(), other)),
+  };
+  for (const [name, fetchImpl] of Object.entries(cases)) {
+    const { times, lines } = await readLive({ fetchImpl });
+    assert.equal(times.size, 0, name);
+    assert.equal(lines.length, 1, `${name}: ${lines.join(" | ")}`);
+    assert.match(lines[0], name === "404" ? /no announcements file is live/ : /could not read the file now live/, name);
+    assert.match(lines[0], /dated now/, name);
+  }
+});
+
+test("a draft is dated now throughout when the live file cannot be read, and the old entries' times are not kept", async () => {
+  const { times } = await readLive({ fetchImpl: async () => { throw new Error("offline"); } });
+  const prepared = prepare({ announcements: [sampleEntry({ id: "live-a" })] }, { liveTimes: times });
+  assert.deepEqual(prepared.newIds, ["live-a"]);
+  assert.equal(JSON.parse(prepared.text).announcements[0].publishedAt, NOW.toISOString());
+});
+
+test("--live-file replaces the public read, and a file that cannot be read gets the same one-line answer", async (t) => {
+  const dir = await tempDir(t);
+  const file = join(dir, "live.json");
+  await writeFile(file, liveText);
+  const never = async () => { throw new Error("the network must not be used"); };
+  const read = await readLive({ fetchImpl: never, liveFile: file });
+  assert.deepEqual([...read.times.keys()], ["live-a", "live-b", "live-c"]);
+  const missing = await readLive({ fetchImpl: never, liveFile: join(dir, "nope.json") });
+  assert.equal(missing.times.size, 0);
+  assert.match(missing.lines.join("\n"), /could not read the file now live/);
 });
 
 test("an empty list publishes: that is how everything is taken down", () => {
@@ -230,7 +358,11 @@ async function cliSetup(t) {
   const privateKeyFile = join(dir, "release-private.pem");
   await writeFile(publicKeyFile, keys.publicPem);
   await writeFile(privateKeyFile, keys.privatePem, { mode: 0o600 });
-  const run = (args) => spawnSync(process.execPath, [script, ...args], {
+  // A dry run reads the file now live from the public address unless told
+  // otherwise; every test here names a local file (or a missing one) instead,
+  // so no command line in this suite touches the network.
+  const liveFile = join(dir, "live.json");
+  const run = (args) => spawnSync(process.execPath, [script, ...args.concat(args.includes("--dry-run") && !args.includes("--live-file") ? ["--live-file", liveFile] : [])], {
     // HOME points at an empty folder: the real ~/.config/mosa settings are never read.
     env: {
       PATH: process.env.PATH,
@@ -240,7 +372,7 @@ async function cliSetup(t) {
     },
     encoding: "utf8",
   });
-  return { dir, run };
+  return { dir, run, liveFile };
 }
 
 test("--dry-run signs the draft into --out, readable by the App with the release key, and uploads nothing", async (t) => {
@@ -256,6 +388,34 @@ test("--dry-run signs the draft into --out, readable by the App with the release
   assert.deepEqual(parsed.announcements.map((entry) => entry.id), ["dry-run"]);
   assert.equal(parsed.checkIntervalMinutes, 45);
   assert.doesNotMatch(result.stdout + result.stderr, /PRIVATE|privateKey/i);
+});
+
+test("--dry-run keeps the live time of an old entry and dates a new one now, reading only the file it is given", async (t) => {
+  const { dir, run, liveFile } = await cliSetup(t);
+  await writeFile(liveFile, liveText);
+  const draft = join(dir, "draft.json");
+  const out = join(dir, "out.json");
+  await writeFile(draft, JSON.stringify({ announcements: [sampleEntry({ id: "live-a" }), sampleEntry({ id: "fresh-one" })] }));
+  const before = Date.now();
+  const result = run(["--draft", draft, "--channel", "release", "--dry-run", "--out", out]);
+  assert.equal(result.status, 0, result.stderr + result.stdout);
+  assert.match(result.stdout, /publishedAt kept from the live file: live-a/);
+  assert.match(result.stdout, /publishedAt set to now: fresh-one/);
+  const [kept, fresh] = parseAnnouncementsText(readFileSync(out, "utf8"), { trusts: [keys.trust] }).announcements;
+  assert.equal(kept.publishedAt, "2026-12-03T08:00:00Z");
+  assert.ok(Date.parse(fresh.publishedAt) >= before - 1000 && Date.parse(fresh.publishedAt) <= Date.now() + 1000, fresh.publishedAt);
+});
+
+test("--dry-run with a live file that cannot be read says so in one line and dates every entry now", async (t) => {
+  const { dir, run } = await cliSetup(t);
+  const draft = join(dir, "draft.json");
+  const out = join(dir, "out.json");
+  await writeFile(draft, JSON.stringify({ announcements: [sampleEntry({ id: "live-a" })] }));
+  const result = run(["--draft", draft, "--channel", "release", "--dry-run", "--out", out]);
+  assert.equal(result.status, 0, result.stderr + result.stdout);
+  assert.equal(result.stdout.split("\n").filter((line) => line.includes("could not read the file now live")).length, 1);
+  assert.match(result.stdout, /publishedAt set to now: live-a/);
+  assert.ok(Date.now() - Date.parse(parseAnnouncementsText(readFileSync(out, "utf8"), { trusts: [keys.trust] }).announcements[0].publishedAt) < 60_000);
 });
 
 test("the command line refuses what it should: a draft in the repository, a damaged draft, missing options", async (t) => {
@@ -280,6 +440,7 @@ test("the command line refuses what it should: a draft in the repository, a dama
   assert.match(run(["--draft", draft, "--channel", "nightly", "--dry-run", "--out", out]).stderr, /--channel must be/);
   assert.match(run(["--draft", draft, "--channel", "release", "--dry-run"]).stderr, /--dry-run needs --out/);
   assert.match(run(["--draft", draft, "--channel", "release", "--out", out]).stderr, /--out belongs to --dry-run/);
+  assert.match(run(["--draft", draft, "--channel", "release", "--live-file", out]).stderr, /--live-file belongs to --dry-run/);
   // Without R2 settings a real publish stops before reading or signing anything.
   await writeFile(draft, JSON.stringify({ announcements: [] }));
   const noR2 = run(["--draft", draft, "--channel", "release"]);
