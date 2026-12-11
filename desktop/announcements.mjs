@@ -9,8 +9,14 @@
 //     schema, publishedAt, checkIntervalMinutes?, announcements: [ {
 //       id, level: "alert" | "notice", title: {zh?, en?}, body: {zh?, en?},
 //       link?: { url (https), label: {zh?, en?} },
-//       minVersion?, maxVersion?, platforms?, languages?, startsAt?, endsAt?
+//       minVersion?, maxVersion?, platforms?, languages?, startsAt?, endsAt?,
+//       publishedAt?
 //     } ], signature }
+//
+// Ordering time of an entry (what the window receives as `publishedAt`): the
+// entry's own `publishedAt`, else its `startsAt`, else the file's
+// `publishedAt`. An entry whose own `publishedAt`, `startsAt` or `endsAt` is
+// not a valid time is dropped.
 //
 // A whole file is refused when it is not a JSON object, is over 64 KB, fails
 // the signature or carries another schema (so a signed update manifest can
@@ -138,7 +144,7 @@ function readEntry(raw, fileTime) {
     warnings.push(`${id}: minVersion is above maxVersion, so it never shows`);
   }
 
-  for (const key of ["startsAt", "endsAt"]) {
+  for (const key of ["publishedAt", "startsAt", "endsAt"]) {
     if (raw[key] === undefined || raw[key] === null) continue;
     if (parseTime(raw[key]) === null) return { reason: "bad-time", id };
     entry[key] = raw[key];
@@ -158,8 +164,9 @@ function readEntry(raw, fileTime) {
     }
   }
 
-  // Ordering time: the entry's own start, else the file's publication time.
-  entry.publishedAt = entry.startsAt || fileTime || null;
+  // Ordering time: the entry's own publication time, else its start, else the
+  // file's publication time.
+  entry.publishedAt = entry.publishedAt || entry.startsAt || fileTime || null;
   return { entry, warnings };
 }
 

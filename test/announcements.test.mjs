@@ -142,6 +142,10 @@ test("entries are dropped one by one for every invalid field, the rest stand", (
   assert.equal(dropReason(sampleEntry({ startsAt: "tomorrow" })), "bad-time");
   assert.equal(dropReason(sampleEntry({ endsAt: "2027-01-20" })), "bad-time");
   assert.equal(dropReason(sampleEntry({ startsAt: 1766253600000 })), "bad-time");
+  assert.equal(dropReason(sampleEntry({ publishedAt: "yesterday" })), "bad-time");
+  assert.equal(dropReason(sampleEntry({ publishedAt: "2026-12-20" })), "bad-time");
+  assert.equal(dropReason(sampleEntry({ publishedAt: 1766253600000 })), "bad-time");
+  assert.equal(dropReason(sampleEntry({ publishedAt: "" })), "bad-time");
   assert.equal(dropReason(sampleEntry({ minVersion: "0.3" })), "bad-version");
   assert.equal(dropReason(sampleEntry({ maxVersion: "latest" })), "bad-version");
   assert.equal(dropReason(sampleEntry({ minVersion: 3 })), "bad-version");
@@ -280,6 +284,41 @@ test("alerts come first, then newest first, then file order", () => {
   ];
   // The undated entries take the file time (2026-12-20T18:00), between the two dated notices.
   assert.deepEqual(pendingIds(entries), ["new-alert", "old-alert", "new-notice", "undated-1", "undated-2", "old-notice"]);
+});
+
+test("the ordering time is the entry's publishedAt, else its startsAt, else the file's publishedAt", () => {
+  const fileTime = "2026-12-20T18:00:00.000Z";
+  const parsed = parseEntries([
+    sampleEntry({ id: "own", publishedAt: "2026-12-05T08:00:00Z", startsAt: "2026-12-10T00:00:00Z" }),
+    sampleEntry({ id: "start-only", startsAt: "2026-12-10T00:00:00Z" }),
+    sampleEntry({ id: "own-only", publishedAt: "2026-12-07T09:30:00+08:00" }),
+    sampleEntry({ id: "neither" }),
+  ]);
+  assert.deepEqual(parsed.dropped, []);
+  assert.deepEqual(
+    Object.fromEntries(parsed.announcements.map((entry) => [entry.id, entry.publishedAt])),
+    { own: "2026-12-05T08:00:00Z", "start-only": "2026-12-10T00:00:00Z", "own-only": "2026-12-07T09:30:00+08:00", neither: fileTime },
+  );
+  // The window gets exactly that key.
+  assert.deepEqual(parsed.announcements.map((entry) => announcementForRenderer(entry).publishedAt), [
+    "2026-12-05T08:00:00Z", "2026-12-10T00:00:00Z", "2026-12-07T09:30:00+08:00", fileTime,
+  ]);
+  // A file without a valid publishedAt leaves an entry with neither field unplaced, and it sorts last.
+  const noFileTime = parseAnnouncementsDocument({ ...announcementsDocument([sampleEntry({ id: "unplaced" }), sampleEntry({ id: "own", publishedAt: "2026-12-05T08:00:00Z" })]), publishedAt: "soon" });
+  assert.equal(noFileTime.announcements[0].publishedAt, null);
+  assert.deepEqual(selectPendingAnnouncements(noFileTime.announcements, context).map((entry) => entry.id), ["own", "unplaced"]);
+});
+
+test("each entry's own publishedAt orders the list, whatever the other times say", () => {
+  // The same file time and start for everyone: only the entries' own times differ.
+  const entries = [
+    sampleEntry({ id: "morning", publishedAt: "2026-12-11T08:00:00Z", startsAt: "2026-12-01T00:00:00Z" }),
+    sampleEntry({ id: "afternoon", publishedAt: "2026-12-11T13:00:00Z", startsAt: "2026-12-01T00:00:00Z" }),
+    sampleEntry({ id: "alert-old", level: "alert", publishedAt: "2026-12-10T08:00:00Z" }),
+    sampleEntry({ id: "alert-new", level: "alert", publishedAt: "2026-12-11T01:00:00Z" }),
+    sampleEntry({ id: "only-start", startsAt: "2026-12-11T10:00:00Z" }),
+  ];
+  assert.deepEqual(pendingIds(entries), ["alert-new", "alert-old", "afternoon", "only-start", "morning"]);
 });
 
 test("the window sees no link address, only that a link exists and what its button says", () => {
