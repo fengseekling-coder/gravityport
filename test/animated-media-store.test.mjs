@@ -276,6 +276,56 @@ test(".png rows are never picked even when unflagged, and a flagged APNG is not 
   assertLibraryIntegrity(libraryDir);
 });
 
+// The slow scheduler runs this query every tick while the backfill is live, so
+// its cost counts on the main process. The media-kind function is a JS callback
+// that parses two JSON columns per row; it has to see only rows that already
+// look like candidates (extension matches, flag missing), not every live asset.
+test("enqueueAnimationBackfill evaluates the media-kind function only for rows that look like candidates", async (t) => {
+  const calls = { mediaKind: 0 };
+  const originalFunction = Database.prototype.function;
+  Database.prototype.function = function countedFunction(name, ...rest) {
+    if (name !== "mosa_media_kind") return originalFunction.call(this, name, ...rest);
+    const implementation = rest.pop();
+    // varargs: the counting wrapper has no declared arity of its own.
+    return originalFunction.call(this, name, { ...(rest[0] || {}), varargs: true }, (...args) => {
+      calls.mediaKind += 1;
+      return implementation(...args);
+    });
+  };
+  let library;
+  try {
+    library = await createLibrary(t, [
+      ["gif-new", "2026-08-20T00:00:00.000Z", GIF],
+      ["webp-new", "2026-08-19T00:00:00.000Z", WEBP],
+      ["apng-flagged", "2026-08-18T00:00:00.000Z", APNG],
+      ["png-1", "2026-08-17T00:00:00.000Z", PNG],
+      ["png-2", "2026-08-16T00:00:00.000Z", PNG],
+      ["png-3", "2026-08-15T00:00:00.000Z", PNG],
+      ["png-4", "2026-08-14T00:00:00.000Z", PNG],
+      ["jpg-1", "2026-08-13T00:00:00.000Z", JPG],
+      ["jpg-2", "2026-08-12T00:00:00.000Z", JPG],
+      ["jpg-3", "2026-08-11T00:00:00.000Z", JPG],
+      ["clip", "2026-08-10T00:00:00.000Z", VIDEO],
+    ]);
+  } finally {
+    Database.prototype.function = originalFunction;
+  }
+  const { store, libraryDir } = library;
+  await drainDerivativeJobs(store);
+  editLibraryRows(libraryDir, (database) => {
+    database.prepare("UPDATE assets SET business_fields_json = json_set(business_fields_json, '$.animated', json('true')) WHERE id = 'apng-flagged'").run();
+  });
+
+  // enqueueAnimationBackfill reads synchronously before its first await, so the
+  // counter taken right after the call is exactly this query's evaluations.
+  calls.mediaKind = 0;
+  const queued = store.enqueueAnimationBackfill({ limit: 8 });
+  const evaluated = calls.mediaKind;
+  assert.equal(await queued, 2, "the new GIF and WebP qualify");
+  assert.equal(evaluated, 2, `the media-kind function ran ${evaluated} times for 11 live assets; only the 2 unflagged animated-format rows should reach it`);
+  assertLibraryIntegrity(libraryDir);
+});
+
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function waitFor(check, label, timeoutMs = 5000) {
