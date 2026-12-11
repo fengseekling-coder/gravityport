@@ -476,13 +476,11 @@ test("direct writes that move, delete or reuse an asset key never leave a stale 
   }
 });
 
-test("the background walks seek each page on the assets primary key", async (t) => {
+test("the background walks seek each page after the first on the assets primary key", async (t) => {
   const { database } = await kindFixture(t, 2, 41);
-  for (const [name, sql] of Object.entries(PROMPT_SEARCH_KIND_WALK_SQL)) {
-    const plan = database.prepare(`EXPLAIN QUERY PLAN ${sql}`).all("p", "x", 200).map((row) => row.detail);
-    const assetsStep = plan.find((detail) => /\bassets\b|\ba\b USING/.test(detail) && !/asset_prompt_search_kinds/.test(detail));
-    assert.match(assetsStep ?? "", /^SEARCH .*\(\(project_id,id\)>\(\?,\?\)\)/, `${name} walk: ${plan.join(" | ")}`);
-  }
+  const plan = database.prepare(`EXPLAIN QUERY PLAN ${PROMPT_SEARCH_KIND_WALK_SQL.next}`).all("p", "x", 200).map((row) => row.detail);
+  const assetsStep = plan.find((detail) => /\ba\b USING/.test(detail));
+  assert.match(assetsStep ?? "", /^SEARCH .*\(\(project_id,id\)>\(\?,\?\)\)/, plan.join(" | "));
 });
 
 test("an open that loses the upgrade race to an older build still creates the stored kinds", async (t) => {
@@ -518,4 +516,137 @@ test("an open that loses the upgrade race to an older build still creates the st
   await reopened.updateMetadata("default", ids[0], { prompt: `poster wall: ${SUFFIX_WORDS.join(" ")}` });
   assert.equal(storedKinds(database).get(ids[0]), "poster", "and writes go on storing kinds");
   await assertKindResults(reopened, ids, "after the lost race");
+});
+
+// ---- background walk cost --------------------------------------------------
+
+// A library whose assets table is a view over the real rows. The view's
+// condition reads key columns only, so SQLite evaluates it on every row a
+// statement visits, before any subquery; it records the keys visited while a
+// transaction is open. Each write transaction is then measured by the distinct
+// asset keys it visited.
+function keyVisitDatabase(t, rows) {
+  const database = openDatabase(":memory:");
+  t.after(() => database.close());
+  let visited = null;
+  database.function("visit_asset_row", { deterministic: false }, (projectId, id) => {
+    if (database.inTransaction && visited) visited.add(`${projectId}\u0000${id}`);
+    return 1;
+  });
+  database.exec(`
+    CREATE TABLE library_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL);
+    CREATE TABLE asset_rows (project_id TEXT NOT NULL, id TEXT NOT NULL, prompt TEXT NOT NULL, PRIMARY KEY (project_id, id));
+    CREATE VIEW assets AS SELECT project_id, id, prompt FROM asset_rows WHERE visit_asset_row(project_id, id);
+    CREATE TABLE asset_prompt_search_kinds (
+      project_id TEXT NOT NULL, asset_id TEXT NOT NULL, kind TEXT NOT NULL, PRIMARY KEY (project_id, asset_id)
+    ) WITHOUT ROWID;
+  `);
+  database.prepare("INSERT INTO library_meta (key, value, updated_at) VALUES (?, ?, '')").run(DERIVED_PROMPT_SEARCH_KIND_MARKER, DERIVED_PROMPT_SEARCH_KIND_VERSION);
+  const insert = database.prepare("INSERT INTO asset_rows (project_id, id, prompt) VALUES (?, ?, ?)");
+  database.transaction(() => rows.forEach((row) => insert.run(row.project_id, row.id, row.prompt)))();
+  const original = database.transaction.bind(database);
+  const writes = [];
+  database.transaction = (fn) => original((...args) => {
+    visited = new Set();
+    try {
+      return fn(...args);
+    } finally {
+      writes.push(visited.size);
+      visited = null;
+    }
+  });
+  return { database, writes };
+}
+
+function walkRows(count, seed) {
+  const random = seeded(seed);
+  return Array.from({ length: count }, (_, index) => ({
+    project_id: index % 3 === 0 ? "alpha" : "beta",
+    id: `asset-${String(index).padStart(5, "0")}`,
+    prompt: randomPrompt(random),
+  }));
+}
+
+function storeAllKinds(database, keep = () => true) {
+  const rows = database.prepare("SELECT project_id, id, prompt FROM asset_rows").all();
+  const insert = database.prepare("INSERT INTO asset_prompt_search_kinds (project_id, asset_id, kind) VALUES (?, ?, ?)");
+  rows.forEach((row, index) => {
+    if (keep(index)) insert.run(row.project_id, row.id, dominantPromptSearchKind(row.prompt));
+  });
+}
+
+function assertEveryKindStored(database, label) {
+  const rows = database.prepare("SELECT project_id, id, prompt FROM asset_rows").all();
+  const stored = new Map(database.prepare("SELECT project_id, asset_id, kind FROM asset_prompt_search_kinds").all()
+    .map((row) => [`${row.project_id}\u0000${row.asset_id}`, row.kind]));
+  for (const row of rows) {
+    assert.equal(stored.get(`${row.project_id}\u0000${row.id}`), dominantPromptSearchKind(row.prompt), `${label}: ${row.project_id}/${row.id}`);
+  }
+  assert.equal(stored.size, rows.length, `${label}: no stored kind without an asset`);
+}
+
+test("no write transaction of the background fill covers more than one page of keys, however few kinds are missing", async (t) => {
+  const batchSize = 50;
+  for (const [label, keep] of [
+    ["every kind stored", () => true],
+    ["one kind in 97 missing", (index) => index % 97 !== 5],
+    ["every kind missing", () => false],
+  ]) {
+    const { database, writes } = keyVisitDatabase(t, walkRows(1200, 43));
+    storeAllKinds(database, keep);
+    await derivePromptSearchKindsBatched(database, { batchSize });
+    assert.ok(Math.max(0, ...writes) <= batchSize, `${label}: keys per write transaction ${JSON.stringify(writes)}`);
+    assertEveryKindStored(database, label);
+  }
+});
+
+test("the background walks reach an asset whose project and asset ids are both empty", async (t) => {
+  for (const batchSize of [2, 200]) {
+    const rows = [{ project_id: "", id: "", prompt: "a poster for the night market" }, ...walkRows(5, 47)];
+    const { database } = keyVisitDatabase(t, rows);
+    await derivePromptSearchKindsBatched(database, { batchSize });
+    assertEveryKindStored(database, `filled at page size ${batchSize}`);
+    // A rule change re-derives every asset, the empty key included.
+    database.prepare("UPDATE asset_prompt_search_kinds SET kind = 'icon'").run();
+    database.prepare("UPDATE library_meta SET value = 'stale-rule' WHERE key = ?").run(DERIVED_PROMPT_SEARCH_KIND_MARKER);
+    await derivePromptSearchKindsBatched(database, { batchSize });
+    assert.equal(marker(database), DERIVED_PROMPT_SEARCH_KIND_VERSION);
+    assertEveryKindStored(database, `re-derived at page size ${batchSize}`);
+  }
+});
+
+test("a prompt another connection changes while a page is worked out is stored from the prompt as it is now", async (t) => {
+  const { store, database, ids } = await kindFixture(t, 12, 53);
+  database.exec("DELETE FROM asset_prompt_search_kinds");
+  const other = openDatabase(database.name);
+  t.after(() => other.close());
+  const first = database.prepare("SELECT project_id, id, prompt FROM assets ORDER BY project_id, id LIMIT 1").get();
+  const replacement = dominantPromptSearchKind(first.prompt) === "icon"
+    ? `logo ${SUFFIX_WORDS.join(" ")}`
+    : `icon ${SUFFIX_WORDS.join(" ")}`;
+  assert.notEqual(dominantPromptSearchKind(replacement), dominantPromptSearchKind(first.prompt));
+  // The other connection commits right before the first page's write
+  // transaction begins: after this walk worked that page's kinds out.
+  const original = database.transaction.bind(database);
+  let writes = 0;
+  database.transaction = (fn) => {
+    const transaction = original(fn);
+    return {
+      immediate: (...args) => {
+        writes += 1;
+        if (writes === 1) {
+          other.prepare("UPDATE assets SET prompt = ? WHERE project_id = ? AND id = ?").run(replacement, first.project_id, first.id);
+        }
+        return transaction.immediate(...args);
+      },
+    };
+  };
+  try {
+    await derivePromptSearchKindsBatched(database, { batchSize: 4 });
+  } finally {
+    delete database.transaction;
+  }
+  assert.equal(storedKinds(database).get(first.id), dominantPromptSearchKind(replacement), "the kind follows the new prompt");
+  assert.deepEqual(assertStoredKindsCorrect(database, "after a concurrent prompt change"), { assets: ids.length, stored: ids.length });
+  await assertKindResults(store, ids, "after a concurrent prompt change");
 });
