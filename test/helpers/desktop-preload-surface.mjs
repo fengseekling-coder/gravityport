@@ -18,14 +18,17 @@ export const EXPECTED_PRELOAD_API_KEYS = Object.freeze([
   "changeLibraryLocation",
   "checkForUpdates",
   "clipboardImportable", // 任务 239：只回答剪贴板里有没有可导入内容，不传路径和字节
+  "dismissAnnouncement", // 12-11：远程公告「知道了」或点链接；链接地址由主进程按编号查找并代开
   "downloadAndInstallUpdate",
   "getBackgroundCaptureState", // 任务 329：只读，后台收录开关状态
   "getClientToken", // 任务 311：客户端凭据不进网址片段，主进程只对已核实服务 origin 上的主框架回答
   "getInstallationId", // 11-16：左下角显示安装编号（只读通道 installation-id）
   "getMcpClientConfig", // 任务 208：只读，本机 App 路径拼成的 MCP 配置文本
+  "getPendingAnnouncements", // 12-11：只读，主进程已筛过的待显示公告（不含链接地址）
   "getRenameNoticeState",
   "getUpdateReady", // 任务 231：只读，主进程已下好并校验的更新包状态
   "libraryFileFlags", // drop-back guard: which dropped files already live in the library (booleans only)
+  "onAnnouncementsChanged", // 12-11：主进程广播待显示公告变化，与 getPendingAnnouncements 成对，返回取消订阅函数
   "onMenuSearch",
   "onMenuSelectAll", // 任务 384：全选不走 role，经 menu-select-all 转给网页
   "onUpdateDownloadProgress",
@@ -50,5 +53,6 @@ export const EXPECTED_PRELOAD_API_KEYS = Object.freeze([
 
 // desktop/preload.cjs 里 ipcRenderer.invoke 的个数，以代码为准（新增批准通道时
 // 这里同步 +1，三份引用方共用）。任务 458：AI 设置页五个通道，27 → 32。
-// 任务 463：学习后台六个通道，32 → 38。
-export const EXPECTED_PRELOAD_INVOKE_COUNT = 39;
+// 任务 463：学习后台六个通道，32 → 38。12-11：远程公告两个通道（取待显示、
+// 关闭/点链接；onAnnouncementsChanged 是单向广播，不计），39 → 41。
+export const EXPECTED_PRELOAD_INVOKE_COUNT = 41;

@@ -14,7 +14,8 @@
         "降低浏览和搜索后的内存占用，提示词较长的素材库下降更明显；关闭窗口在后台运行时同样占用更少。",
         "导入或生成缩略图结束约一分钟后，释放图片处理占用的内存。",
         "降低后台收录服务长时间运行后的内存占用。",
-        "降低首次打开较旧的大型素材库时的内存峰值。"
+        "降低首次打开较旧的大型素材库时的内存峰值。",
+        "加快新版本的更新提醒，发布后约 15 分钟内即可收到；电脑唤醒、解锁屏幕或恢复联网后也会及时检查。"
       ],
       "fixed": [
         "通过 MCP 连接的 AI 工具退出时，图库不再整页重新加载。"
@@ -33,7 +34,8 @@
         "Reduced memory use after browsing and searching, most noticeably in libraries with long prompts, including while running in the background with the window closed.",
         "Released the memory used for image processing about a minute after imports or thumbnail generation finish.",
         "Reduced the memory the background capture service uses after running for a long time.",
-        "Lowered the memory peak the first time an older, large library is opened."
+        "Lowered the memory peak the first time an older, large library is opened.",
+        "Sped up update reminders so a new version is offered within about 15 minutes of its release, with a check after the computer wakes, the screen unlocks or the connection returns."
       ],
       "fixed": [
         "Fixed the gallery reloading in full whenever an AI tool connected over MCP closed."

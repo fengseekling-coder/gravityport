@@ -11,6 +11,8 @@ import { Readable } from "node:stream";
 import test from "node:test";
 
 import {
+  MOSA_ANNOUNCEMENTS_URL,
+  MOSA_DEVELOPMENT_ANNOUNCEMENTS_URL,
   MOSA_DEVELOPMENT_DOWNLOAD_BASE_URL,
   MOSA_DEVELOPMENT_UPDATE_FEED_URL,
   MOSA_RELEASE_DOWNLOAD_BASE_URL,
@@ -102,17 +104,21 @@ test("the build's distribution picks the feed: development reads its own, releas
   assert.deepEqual(updateChannelForDistribution("development"), {
     channel: "development",
     feedUrl: MOSA_DEVELOPMENT_UPDATE_FEED_URL,
+    announcementsUrl: MOSA_DEVELOPMENT_ANNOUNCEMENTS_URL,
     downloadBaseUrl: MOSA_DEVELOPMENT_DOWNLOAD_BASE_URL,
   });
   for (const distribution of ["preview", "production", null, undefined, ""]) {
     assert.deepEqual(updateChannelForDistribution(distribution), {
       channel: "release",
       feedUrl: MOSA_UPDATE_FEED_URL,
+      announcementsUrl: MOSA_ANNOUNCEMENTS_URL,
       downloadBaseUrl: MOSA_RELEASE_DOWNLOAD_BASE_URL,
     }, String(distribution));
   }
   assert.equal(MOSA_DEVELOPMENT_UPDATE_FEED_URL, "https://gravityport.azhuilab.com/releases/gravityport-dev/latest.json");
   assert.equal(MOSA_DEVELOPMENT_DOWNLOAD_BASE_URL, "https://gravityport.azhuilab.com/releases/gravityport-dev/");
+  assert.equal(MOSA_ANNOUNCEMENTS_URL, "https://gravityport.azhuilab.com/releases/gravityport/announcements.json");
+  assert.equal(MOSA_DEVELOPMENT_ANNOUNCEMENTS_URL, "https://gravityport.azhuilab.com/releases/gravityport-dev/announcements.json");
   // The development packages never land in the website's downloads/.
   assert.notEqual(MOSA_DEVELOPMENT_DOWNLOAD_BASE_URL, MOSA_RELEASE_DOWNLOAD_BASE_URL);
   assert.throws(() => updateChannelForDistribution("nightly"), /Invalid GravityPort desktop distribution/);

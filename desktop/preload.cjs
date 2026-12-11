@@ -34,6 +34,15 @@ contextBridge.exposeInMainWorld("electronAPI", {
   getUpdateReady: () => ipcRenderer.invoke("get-update-ready"),
   onUpdateReady: (callback) =>
     ipcRenderer.on("update-ready", (_event, payload) => callback(payload)),
+  // 远程公告：主进程已按版本、系统、时间窗、已读筛过；链接地址只留在主进程，
+  // 界面只拿到按钮文字，点链接走 dismissAnnouncement(id, "link") 由主进程代开。
+  getPendingAnnouncements: () => ipcRenderer.invoke("announcements:get-pending"),
+  onAnnouncementsChanged: (callback) => {
+    const listener = (_event, list) => callback(list);
+    ipcRenderer.on("announcements:changed", listener);
+    return () => ipcRenderer.removeListener("announcements:changed", listener);
+  },
+  dismissAnnouncement: (id, action) => ipcRenderer.invoke("announcements:dismiss", id, action),
   reportRendererReady: () => ipcRenderer.invoke("renderer-ready"),
   onUpdateDownloadProgress: (callback) =>
     ipcRenderer.on("update-download-progress", (_event, progress) => callback(progress)),
