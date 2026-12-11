@@ -18,9 +18,15 @@
 //   - HTTP 429 / 5xx doubles the next interval (cap 4 h, Retry-After honoured),
 //     one clean round restores it; 404 and network failures never double it;
 //   - the announcements file may lengthen the interval (15-360 minutes);
+//   - a staged package that was verified once is not read and hashed again
+//     every round: while the same version and digest are named and the file's
+//     size and modification time are unchanged, the round skips the download;
+//   - a failed background download of a version is retried after one interval,
+//     then two, four... up to 4 h; the manifest and announcements checks keep
+//     their own cadence, and a new version or a good download starts over;
 //   - one round at a time; nothing runs while an install is in progress.
 
-import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { clampCheckIntervalMinutes } from "./announcements.mjs";
 import { getUpdateReadyNotificationText } from "./notification-i18n.mjs";
@@ -92,6 +98,9 @@ export function createUpdateScheduler({
   showReadyNotification,
   stagingRoot,
   notifiedVersionsPath,
+  // (path) => Promise<{ size, mtimeMs }>; the check that a verified staged
+  // package is still the file that was verified.
+  statStaged = stat,
   firstCheckDelayMs = UPDATE_FIRST_CHECK_DELAY_MS,
   checkIntervalMs = UPDATE_CHECK_INTERVAL_MS,
   jitterRatio = UPDATE_CHECK_JITTER_RATIO,
@@ -116,6 +125,11 @@ export function createUpdateScheduler({
   // doubled interval after the server asked us to slow down; null when unset.
   let remoteIntervalMs = null;
   let backoffMs = null;
+  // The staged package the last good download left, as it was verified: which
+  // release it is (version and manifest digest) and what the file looked like.
+  let verifiedStaged = null;
+  // Failed background downloads of the release named by `key`.
+  let downloadFailures = null;
 
   function readyPayload() {
     if (!readyUpdate || isVersionBlocked(readyUpdate.version)) return null;
@@ -257,6 +271,61 @@ export function createUpdateScheduler({
     }
   }
 
+  // What identifies a download target: the version and the digest the manifest
+  // names for this platform. A digest without a value never identifies one, so
+  // such a release is always downloaded and checked in full, as before.
+  function downloadKey(release, artifact) {
+    const digest = typeof artifact?.sha256 === "string" ? artifact.sha256.trim().toLowerCase() : "";
+    if (!digest) return null;
+    return `${release.latestVersion}\u0000${digest}\u0000${artifact.size ?? ""}`;
+  }
+
+  async function fingerprintStaged(result, key) {
+    if (key === null || typeof result?.zipPath !== "string" || !result.zipPath) return null;
+    try {
+      const info = await statStaged(result.zipPath);
+      if (typeof info?.isFile === "function" && !info.isFile()) return null;
+      if (!Number.isFinite(info?.size) || !Number.isFinite(info?.mtimeMs)) return null;
+      return { key, zipPath: result.zipPath, size: info.size, mtimeMs: info.mtimeMs };
+    } catch {
+      return null;
+    }
+  }
+
+  // True only for the very package verified earlier in this run: same release
+  // (it was announced when it was verified), the file still there with the size
+  // and modification time it had when it was hashed. Anything else goes through downloadUpdate,
+  // which compares size and SHA-256 in full.
+  async function stagedPackageStillVerified(release, key) {
+    if (!verifiedStaged || key === null || verifiedStaged.key !== key) return false;
+    try {
+      const info = await statStaged(verifiedStaged.zipPath);
+      if (typeof info?.isFile === "function" && !info.isFile()) return false;
+      return info?.size === verifiedStaged.size && info?.mtimeMs === verifiedStaged.mtimeMs;
+    } catch {
+      return false;
+    }
+  }
+
+  // After a failed download the same release is not fetched again until the
+  // wait has passed: one interval, then doubled each failure, capped at 4 h
+  // (or at the plain interval when that is longer). The wait is measured one
+  // jitter's width short, so the next regular round, whose own wait varies by
+  // that much, still counts as the interval that was asked for.
+  function downloadHeldBack(key) {
+    if (!downloadFailures || downloadFailures.key !== key) return false;
+    const base = baseIntervalMs();
+    const wait = Math.max(base, Math.min(UPDATE_BACKOFF_CAP_MS, base * 2 ** (downloadFailures.count - 1)));
+    const elapsed = now() - downloadFailures.at;
+    return elapsed >= 0 && elapsed < wait - base * jitterRatio;
+  }
+
+  function noteDownloadFailure(key) {
+    if (key === null) return;
+    const count = downloadFailures?.key === key ? downloadFailures.count + 1 : 1;
+    downloadFailures = { key, count, at: now() };
+  }
+
   async function announceReady(release) {
     const payload = { version: release.latestVersion, notes: release.notes };
     readyUpdate = payload;
@@ -294,7 +363,8 @@ export function createUpdateScheduler({
     }
     cycleInFlight = true;
     lastRoundStartedAt = now();
-    downloadAbort = new AbortController();
+    const roundAbort = new AbortController();
+    downloadAbort = roundAbort;
     const failures = { throttled: false, retryAfterMs: 0, network: false };
     const noteFailure = (error) => {
       const kind = classifyUpdateFeedError(error);
@@ -331,14 +401,35 @@ export function createUpdateScheduler({
           noteFailure(error);
         }
       }
-      if (updateGate && !stopped && release?.updateAvailable
-        && !isVersionBlocked(release.latestVersion) && artifactForPlatform(release)) {
+      const artifact = updateGate && release?.updateAvailable ? artifactForPlatform(release) : null;
+      if (updateGate && !stopped && artifact && !isVersionBlocked(release.latestVersion)) {
+        const key = downloadKey(release, artifact);
+        let skipDownload = false;
         try {
-          await downloadUpdate(release, { signal: downloadAbort.signal });
-          if (!stopped) await announceReady(release);
+          skipDownload = await stagedPackageStillVerified(release, key) || downloadHeldBack(key);
         } catch {
-          // A failed background download stays silent: the next scheduled
-          // cycle retries, and the renderer is never told about the attempt.
+          // Treated as "not verified": the download below decides in full.
+        }
+        if (!skipDownload) {
+          let downloaded = null;
+          try {
+            downloaded = await downloadUpdate(release, { signal: roundAbort.signal }) ?? {};
+          } catch {
+            // A failed background download stays silent: a later round retries
+            // after a growing wait, and the renderer is never told about it. A
+            // download cut short on purpose (stop, a manual install) is no failure.
+            verifiedStaged = null;
+            if (!stopped && !roundAbort.signal.aborted) noteDownloadFailure(key);
+          }
+          if (downloaded && !stopped) {
+            downloadFailures = null;
+            verifiedStaged = await fingerprintStaged(downloaded, key);
+            try {
+              await announceReady(release);
+            } catch {
+              // The notice waits for a round that can persist its marker.
+            }
+          }
         }
       }
       settleBackoff(failures);

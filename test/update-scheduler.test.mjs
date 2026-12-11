@@ -918,3 +918,227 @@ test("a clock set back never leaves the catch-up throttle stuck", async (t) => {
   offset = -3 * 60 * MINUTE;
   assert.equal(harness.scheduler.requestCatchUp(), true, "the round's recorded start now lies in the future");
 });
+
+// --- staged package re-verification and download retry waits --------------------
+
+const releaseWith = (version = "0.3.5", sha256 = "a".repeat(64)) => ({
+  updateAvailable: true,
+  latestVersion: version,
+  notes: { zh: `版本 ${version}`, en: `Version ${version}` },
+  macArtifact: { file: `GravityPort-darwin-arm64-${version}.zip`, size: 1000, sha256 },
+});
+
+// A scheduler that always finds `state.release`, downloads into an in-memory
+// "disk" and records every download, ready signal and system notification.
+// With settle: false the first check is left for the test to drive.
+async function stagedHarness(t, { download, settle = true, ...overrides } = {}) {
+  const state = {
+    release: releaseWith(),
+    files: new Map(),
+    downloads: [],
+    ready: [],
+    notifications: [],
+    stats: 0,
+    manifestChecks: 0,
+  };
+  const clock = virtualTime();
+  const harness = await cadenceHarness(t, {
+    now: clock.now,
+    timer: clock.timer,
+    checkForUpdate: async () => { state.manifestChecks += 1; return state.release; },
+    downloadUpdate: async (release, { signal }) => {
+      state.downloads.push({ version: release.latestVersion, at: clock.now() });
+      if (download) await download({ release, signal, state, clock });
+      const zipPath = `/staging/${release.latestVersion}/package.zip`;
+      state.files.set(zipPath, { size: release.macArtifact.size, mtimeMs: clock.now() });
+      return { zipPath };
+    },
+    statStaged: async (path) => {
+      state.stats += 1;
+      const file = state.files.get(path);
+      if (!file) throw Object.assign(new Error("gone"), { code: "ENOENT" });
+      return { ...file, isFile: () => true };
+    },
+    onUpdateReady: (payload) => state.ready.push(payload),
+    showReadyNotification: (payload) => state.notifications.push(payload.version),
+    ...overrides,
+  });
+  if (settle) await clock.advance(UPDATE_FIRST_CHECK_DELAY_MS);
+  return { ...harness, clock, state };
+}
+
+const rounds = async (clock, count) => {
+  for (let index = 0; index < count; index += 1) await clock.advance(15 * MINUTE);
+};
+
+test("a staged package verified once is not downloaded or announced again while it stays the same", async (t) => {
+  const { clock, state, scheduler } = await stagedHarness(t);
+  assert.equal(state.downloads.length, 1);
+  assert.deepEqual(state.ready, [{ version: "0.3.5", notes: state.release.notes }]);
+  assert.deepEqual(state.notifications, ["0.3.5"]);
+
+  await rounds(clock, 8);
+  assert.equal(state.manifestChecks, 9, "the manifest is still read every round");
+  assert.equal(state.downloads.length, 1, "no second read of the package");
+  assert.equal(state.ready.length, 1, "readyUpdate is not announced again");
+  assert.deepEqual(state.notifications, ["0.3.5"]);
+  assert.deepEqual(scheduler.readyPayload(), { version: "0.3.5", notes: state.release.notes });
+  assert.ok(state.stats >= 8, "each round only looks at the file's size and modification time");
+});
+
+test("a staged package that changed, vanished or is named differently goes through the full download check again", async (t) => {
+  const zip = "/staging/0.3.5/package.zip";
+  const cases = {
+    "modification time moved": (state, clock) => state.files.set(zip, { size: 1000, mtimeMs: clock.now() + 1 }),
+    "size changed": (state) => state.files.set(zip, { size: 999, mtimeMs: state.files.get(zip).mtimeMs }),
+    "file removed": (state) => state.files.delete(zip),
+    "manifest digest changed": (state) => { state.release = releaseWith("0.3.5", "b".repeat(64)); },
+    "manifest size changed": (state) => { state.release = { ...state.release, macArtifact: { ...state.release.macArtifact, size: 1001 } }; },
+  };
+  for (const [name, change] of Object.entries(cases)) {
+    const { clock, state } = await stagedHarness(t);
+    await rounds(clock, 2);
+    assert.equal(state.downloads.length, 1, `${name}: still verified before the change`);
+    change(state, clock);
+    await rounds(clock, 1);
+    assert.equal(state.downloads.length, 2, `${name}: checked in full again`);
+    await rounds(clock, 3);
+    assert.equal(state.downloads.length, 2, `${name}: and trusted again afterwards`);
+    assert.deepEqual(state.notifications, ["0.3.5"], `${name}: the system notification is still sent once`);
+  }
+});
+
+test("a newer version is downloaded and announced once, and then left alone like the one before", async (t) => {
+  const { clock, state } = await stagedHarness(t);
+  await rounds(clock, 2);
+  state.release = releaseWith("0.3.6", "c".repeat(64));
+  await rounds(clock, 1);
+  assert.deepEqual(state.downloads.map((entry) => entry.version), ["0.3.5", "0.3.6"]);
+  await rounds(clock, 4);
+  assert.equal(state.downloads.length, 2);
+  assert.deepEqual(state.notifications, ["0.3.5", "0.3.6"]);
+  assert.equal(state.ready.at(-1).version, "0.3.6");
+});
+
+test("a download that leaves no checkable file keeps being checked in full, as before", async (t) => {
+  let calls = 0;
+  const { clock } = await stagedHarness(t, {
+    downloadUpdate: async () => { calls += 1; return {}; },
+  });
+  await rounds(clock, 3);
+  assert.equal(calls, 4, "no path to look at: every round verifies");
+
+  const unreadable = await stagedHarness(t, { statStaged: async () => { throw new Error("denied"); } });
+  await rounds(unreadable.clock, 3);
+  assert.equal(unreadable.state.downloads.length, 4);
+
+  const undigested = await stagedHarness(t, { settle: false });
+  undigested.state.release = { ...undigested.state.release, macArtifact: { file: "x.zip", size: 1000 } };
+  await undigested.clock.advance(UPDATE_FIRST_CHECK_DELAY_MS);
+  await rounds(undigested.clock, 3);
+  assert.equal(undigested.state.downloads.length, 4, "a release without a digest is never trusted from memory");
+});
+
+test("a package staged by an earlier launch is verified once at startup and not again at the first timed check", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "mosa-update-startup-"));
+  t.after(() => removeTestPath(root, { recursive: true, force: true }));
+  const stagingRoot = join(root, "staging");
+  await mkdir(join(stagingRoot, "0.3.5"), { recursive: true });
+  await writeFile(join(stagingRoot, "0.3.5", "GravityPort-darwin-arm64-0.3.5.zip"), Buffer.from("staged"));
+  const { clock, state } = await stagedHarness(t, { stagingRoot });
+  assert.equal(state.downloads.length, 1, "startup and the first check share one verification");
+  await rounds(clock, 3);
+  assert.equal(state.downloads.length, 1);
+  assert.equal(state.ready.length, 1);
+});
+
+const minutesBetween = (entries) => entries.slice(1).map((entry, index) => (entry.at - entries[index].at) / MINUTE);
+
+test("a failed background download is retried after 15 minutes, then 30, 60, 120 and 240; the checks keep their pace", async (t) => {
+  const { clock, state } = await stagedHarness(t, { download: () => { throw new Error("connection reset"); } });
+  await clock.advance(16 * 60 * MINUTE);
+  assert.deepEqual(minutesBetween(state.downloads), [15, 30, 60, 120, 240, 240, 240]);
+  assert.equal(state.manifestChecks, 1 + Math.floor(16 * 60 / 15), "the manifest is read every 15 minutes regardless");
+  assert.deepEqual(state.ready, []);
+  assert.equal(UPDATE_BACKOFF_CAP_MS, 240 * MINUTE);
+});
+
+test("a new version or a new digest starts the retry waits over", async (t) => {
+  const { clock, state } = await stagedHarness(t, { download: () => { throw new Error("connection reset"); } });
+  await clock.advance(105 * MINUTE);
+  assert.deepEqual(minutesBetween(state.downloads), [15, 30, 60], "three failures, the next wait is 120");
+
+  // A new version is tried at the very next round, not after the old wait.
+  state.release = releaseWith("0.3.6", "c".repeat(64));
+  const before = state.downloads.length;
+  await clock.advance(15 * MINUTE);
+  assert.equal(state.downloads.length, before + 1);
+  assert.equal(state.downloads.at(-1).version, "0.3.6");
+  await clock.advance(15 * MINUTE);
+  assert.equal(state.downloads.length, before + 2, "its own first wait is 15 minutes");
+  await clock.advance(15 * MINUTE);
+  assert.equal(state.downloads.length, before + 2, "then 30");
+  await clock.advance(15 * MINUTE);
+  assert.equal(state.downloads.length, before + 3);
+
+  // The same version under a new digest is a new package as well.
+  state.release = releaseWith("0.3.6", "d".repeat(64));
+  await clock.advance(15 * MINUTE);
+  assert.equal(state.downloads.length, before + 4);
+  await clock.advance(15 * MINUTE);
+  assert.equal(state.downloads.length, before + 5, "and starts at 15 minutes again");
+});
+
+test("a good download clears the failure count", async (t) => {
+  let failing = true;
+  const { clock, state } = await stagedHarness(t, { download: () => { if (failing) throw new Error("connection reset"); } });
+  await clock.advance(45 * MINUTE);
+  assert.equal(state.downloads.length, 3, "three failures: the next wait is 60 minutes");
+  await clock.advance(15 * MINUTE);
+  assert.equal(state.downloads.length, 3, "held back");
+  await clock.advance(15 * MINUTE);
+  failing = false;
+  await clock.advance(30 * MINUTE);
+  assert.equal(state.downloads.length, 4, "downloaded once the wait is over");
+  assert.equal(state.ready.length, 1);
+
+  // The staged file disappears and the next download fails: the wait is 15 minutes again, not 120.
+  failing = true;
+  state.files.clear();
+  await clock.advance(15 * MINUTE);
+  assert.equal(state.downloads.length, 5);
+  await clock.advance(15 * MINUTE);
+  assert.equal(state.downloads.length, 6, "retried at the next round");
+});
+
+test("a download cut short by a manual install is not counted as a failure", async (t) => {
+  // The first attempt fails for real, the second is taken over by an install.
+  // Counted, the take-over would double the wait; it must not.
+  let calls = 0;
+  const { clock, state, scheduler } = await stagedHarness(t, {
+    download: ({ signal }) => {
+      calls += 1;
+      if (calls === 1) throw new Error("connection reset");
+      if (calls === 2) return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
+      return undefined;
+    },
+  });
+  assert.equal(state.downloads.length, 1);
+  const secondRound = clock.advance(15 * MINUTE);
+  while (state.downloads.length < 2) await new Promise((resolve) => setImmediate(resolve));
+  scheduler.cancelDownload();
+  await secondRound;
+  await clock.advance(15 * MINUTE);
+  assert.equal(state.downloads.length, 3, "tried again at the very next round, with no longer wait");
+  assert.equal(state.ready.length, 1);
+});
+
+test("the retry wait counts from the plain interval the announcements file asked for", async (t) => {
+  const { clock, state } = await stagedHarness(t, {
+    download: () => { throw new Error("connection reset"); },
+    announcementGatesPass: () => true,
+    checkAnnouncements: async () => ({ checkIntervalMinutes: 60 }),
+  });
+  await clock.advance(10 * 60 * MINUTE);
+  assert.deepEqual(minutesBetween(state.downloads), [60, 120, 240], "the first retry is the next round, then doubled");
+});
