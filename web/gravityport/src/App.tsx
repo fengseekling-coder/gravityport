@@ -1411,7 +1411,11 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     // is the one to confirm with Enter); without one, the first control does.
     const initial = dialog?.querySelector<HTMLElement>("[data-initial-focus]") || controls()[0]
     if (formDialogOpen || confirmDialogOpen) {
-      initial?.focus()
+      // The focus a dialog sets itself shows no focus ring, as in a native Mac
+      // dialog (the filled main button already says what Enter does); the ring
+      // comes with the first Tab or Shift+Tab (:focus-visible as usual). The
+      // typings of this TypeScript do not know the focusVisible option yet.
+      initial?.focus({ focusVisible: false } as FocusOptions)
       // 带输入框的小框（重命名分组、新建分组并移入）落在输入框上并全选
       // 现有文字；只有按钮的确认框和合并分组的下拉框落在第一个控件（取消/下拉）。
       if (initial instanceof HTMLInputElement && initial.type === "text") initial.select()
