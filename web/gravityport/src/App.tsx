@@ -3601,28 +3601,20 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       onError: () => notify("无法将素材拖到其他应用"),
     })
     let pathsOverLimit = false
-    let membersAbort: AbortController | null = null
-    let membersPromise: Promise<{ paths: string[]; overLimit: boolean }> | null = null
-    if (nativeController.supported()) {
+    // A plain card's file is already known: hand it to the controller now. A
+    // stack card stands for its members, whose paths cost a read of the whole
+    // stack; that read starts only once the press turns into a drag
+    // (startMemberPrefetch), so a click, a double-click into the stack or a
+    // press that never moves asks for nothing.
+    if (nativeController.supported() && !stackIds.length) {
       // Paths in selection order; cards a cross-page select-all fetched but
       // the grid has not loaded come from its snapshot.
       const loaded = new Map(assetsRef.current.map(item => [item.id, item]))
       const pathOf = pagesSnapshot()?.pathOf
       const pathOfCard = (id: string) => loaded.get(id)?.image_path || pathOf?.get(id) || ""
-      if (stackIds.length) {
-        // Start fetching the stacks' member paths on press (all pages, stack
-        // order, deduplicated) so leaving the window never waits on the
-        // network longer than it must; the gesture is abandoned silently if
-        // the button is released while the fetch is still running.
-        const abort = new AbortController()
-        membersAbort = abort
-        membersPromise = batchFilePaths(dragIds, { limit: NATIVE_DRAG_MAX_FILES, signal: abort.signal })
-        membersPromise.catch(() => {})
-      } else {
-        const paths = nativeDragPaths(dragIds.map(id => ({ id, image_path: pathOfCard(id) })), dragIds)
-        if (paths.length > NATIVE_DRAG_MAX_FILES) { paths.length = NATIVE_DRAG_MAX_FILES; pathsOverLimit = true }
-        nativeController.begin(dragIds, paths)
-      }
+      const paths = nativeDragPaths(dragIds.map(id => ({ id, image_path: pathOfCard(id) })), dragIds)
+      if (paths.length > NATIVE_DRAG_MAX_FILES) { paths.length = NATIVE_DRAG_MAX_FILES; pathsOverLimit = true }
+      nativeController.begin(dragIds, paths)
     }
     cardDragRef.current = {
       pointerId: event.pointerId,
@@ -3630,11 +3622,26 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       lastX: event.clientX, lastY: event.clientY,
       pressedId, dragIds, stackIds, insideStack,
       dragging: false, awaitingPaths: false, frame: null, pathsOverLimit,
-      nativeController, membersAbort, membersPromise,
+      nativeController, membersAbort: null, membersPromise: null,
     }
     // Keep the gesture alive while the pointer leaves the window — that is the
     // moment the system drag takes over, and it needs the moves to detect it.
     try { event.currentTarget.setPointerCapture(event.pointerId) } catch { /* window listeners keep the gesture alive */ }
+  }
+  // The member paths of the dragged stacks (all pages, stack order,
+  // deduplicated), read once the press has become a drag so that leaving the
+  // window waits on the network no longer than it must. The gesture is
+  // abandoned silently if the button is released while the read is running.
+  // Started from the first move past the drag threshold, not from the press:
+  // a click or a double-click on a stack card is a press too, and the read
+  // holds the local service (and so the first screen of the stack the click
+  // opens) for as long as it runs.
+  const startMemberPrefetch = (drag: CardDragGesture) => {
+    if (drag.membersPromise || !drag.stackIds.length || !drag.nativeController.supported()) return
+    const abort = new AbortController()
+    drag.membersAbort = abort
+    drag.membersPromise = batchFilePaths(drag.dragIds, { limit: NATIVE_DRAG_MAX_FILES, signal: abort.signal })
+    drag.membersPromise.catch(() => {})
   }
   const handOffToNativeDrag = (drag: CardDragGesture, event: PointerEvent): boolean => {
     const controller = drag.nativeController
@@ -3652,6 +3659,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     // quietly.
     drag.awaitingPaths = true
     clearCardDragVisuals()
+    startMemberPrefetch(drag)
     drag.membersPromise?.then(({ paths, overLimit }) => {
       if (cardDragRef.current !== drag) return
       if (!paths.length || !controller.begin(drag.dragIds, paths) || !controller.startIfOutside(event, window)) {
@@ -3719,6 +3727,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     if (!drag.dragging) {
       if (Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) < CARD_DRAG_THRESHOLD_PX) return
       drag.dragging = true
+      startMemberPrefetch(drag)
       document.body.classList.add("gp-card-dragging")
       const pressed = assetsRef.current.find(item => item.id === drag.pressedId)
       setCardDragGhost({

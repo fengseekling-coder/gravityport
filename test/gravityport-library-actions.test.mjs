@@ -499,6 +499,28 @@ describe("listStackMemberPaths — mock fetch", () => {
     }
   });
 
+  it("asks for the slim selection rows and no count (the drag-out reads ids and paths only)", async () => {
+    const seenUrls = [];
+    globalThis.fetch = function (url) {
+      seenUrls.push(new URL(String(url), "http://127.0.0.1"));
+      return Promise.resolve(
+        new Response(JSON.stringify({ assets: [{ id: "m1", image_path: "/lib/a.jpg" }], page: { nextCursor: null } }), { status: 200 }),
+      );
+    };
+    try {
+      await la.listStackMemberPaths("my-proj", "stack-id");
+      assert.equal(seenUrls.length, 1);
+      const params = seenUrls[0].searchParams;
+      assert.equal(seenUrls[0].pathname, "/api/asset-stacks/stack-id/assets");
+      assert.equal(params.get("project"), "my-proj");
+      assert.equal(params.get("fields"), "selection");
+      assert.equal(params.get("includeTotal"), "0");
+      assert.equal(params.get("limit"), "5000");
+    } finally {
+      globalThis.fetch = ORIGINAL_FETCH;
+    }
+  });
+
   it("throws on repeated cursor (loop guard)", async () => {
     globalThis.fetch = function () {
       return Promise.resolve(
@@ -852,5 +874,49 @@ describe("library-actions — real server end-to-end", () => {
     const emptyResult = await resp.json();
     assert.ok(typeof emptyResult.removed === "number");
     assert.equal(emptyResult.removed, 1, "emptyTrash should remove 1 asset");
+  });
+});
+
+describe("stack member paths — slim read against a real server", () => {
+  let runtime, create;
+
+  beforeEach(async () => {
+    const r = await startLibraryActionsRuntime();
+    runtime = r.runtime;
+    create = r.create;
+  });
+
+  afterEach(async () => {
+    if (runtime) await runtime.stop();
+  });
+
+  it("fields=selection&includeTotal=0 gives id and file path in stack order, page by page, with no count and no card fields", async () => {
+    const made = {};
+    for (const id of ["a", "b", "c"]) made[id] = await create(id);
+    const resp = await fetch(`${runtime.url}/api/asset-stacks`, {
+      method: "POST",
+      headers: mutationHeaders(runtime),
+      body: JSON.stringify({ projectId: "default", assetIds: ["c", "a", "b"], coverAssetId: "c" }),
+    });
+    assert.equal(resp.status, 201);
+    const stackId = (await resp.json()).stack.id;
+    const read = async (cursor) => {
+      const params = new URLSearchParams({ project: "default", limit: "2", fields: "selection", includeTotal: "0" });
+      if (cursor) params.set("cursor", cursor);
+      const response = await fetch(`${runtime.url}/api/asset-stacks/${encodeURIComponent(stackId)}/assets?${params}`, { headers: mutationHeaders(runtime) });
+      assert.equal(response.status, 200);
+      return response.json();
+    };
+    const first = await read("");
+    assert.deepEqual(first.assets.map((asset) => asset.id), ["c", "a"], "stack order, not creation order");
+    assert.equal(first.page.total, null, "no count query for the drag-out");
+    assert.ok(first.page.nextCursor, "a second page follows");
+    const second = await read(first.page.nextCursor);
+    assert.deepEqual(second.assets.map((asset) => asset.id), ["b"]);
+    assert.equal(second.page.nextCursor, null);
+    for (const asset of [...first.assets, ...second.assets]) {
+      assert.equal(asset.image_path, made[asset.id].image_path, "the same file path a full row carries");
+      assert.deepEqual(Object.keys(asset).sort(), ["id", "image_path"], "nothing a card shows rides along");
+    }
   });
 });

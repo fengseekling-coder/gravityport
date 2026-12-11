@@ -306,9 +306,9 @@ export type StackMemberPathEntry = { id: string; imagePath: string };
 /**
  * Retrieve every member of a stack together with its image file path, in stack
  * order — the input for dragging a whole stack out to another app. Same
- * pagination guardrails as listStackMemberIds: limit=250 pages, a repeated
- * cursor throws instead of looping, and an already-aborted signal never sends
- * a request.
+ * pagination guardrails as listStackMemberIds: a repeated cursor throws
+ * instead of looping, and an already-aborted signal never sends a request.
+ * Reads the slim selection rows (id and file path), in pages of up to 5000.
  */
 export async function listStackMemberPaths(
   project: string,
@@ -328,7 +328,10 @@ export async function listStackMemberPaths(
       seenCursors.add(cursor);
     }
 
-    const params = new URLSearchParams({ project, limit: "250" });
+    // Only ids and file paths are needed (fields=selection): a stack of
+    // hundreds of cards then comes as one small page, not as megabytes of
+    // card rows the local service has to build, and no count is taken.
+    const params = new URLSearchParams({ project, limit: "5000", fields: "selection", includeTotal: "0" });
     if (cursor) params.set("cursor", cursor);
 
     const data = await requestJson<{
