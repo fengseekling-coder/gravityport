@@ -162,6 +162,34 @@ test("cutCardText cuts by characters, never inside a surrogate pair, and copies 
   assert.equal(cutCardText(atLimit), atLimit);
 });
 
+test("the renderer cuts texts exactly as the card query does, so it can tell a card row from the texts it holds", async (t) => {
+  assert.equal(adapter.CARD_TEXT_LIMIT, CARD_TEXT_LIMIT, "the renderer's limit is the server's");
+  for (const text of [LONG_PROMPT, LONG_CAPTION, SHORT_PROMPT, "😀".repeat(CARD_TEXT_LIMIT + 5), "😀".repeat(CARD_TEXT_LIMIT), `${"a".repeat(CARD_TEXT_LIMIT - 1)}😀tail`, ""]) {
+    assert.equal(adapter.cutCardText(text), cutCardText(text), `cut of ${text.slice(0, 12)}…`);
+  }
+  // A card row of a newer version of an asset (a finished thumbnail moves
+  // updated_at) agrees with the texts of the complete row the window holds,
+  // as the server cuts them: the inspector keeps showing those texts.
+  const { store } = await seededStore(t);
+  const fullRow = (await store.listAssetPage({ projectId: PROJECT, limit: 100 })).assets.find((asset) => asset.id === "long-1");
+  const cardRow = (await store.listAssetPage({ projectId: PROJECT, limit: 100, cardRows: true })).assets.find((asset) => asset.id === "long-1");
+  const held = adapter.normalizeAsset(fullRow, PROJECT);
+  const later = new Date(Date.parse(cardRow.updated_at) + 1000).toISOString();
+  const card = adapter.normalizeAsset({ ...cardRow, updated_at: later }, PROJECT, { cardList: true });
+  assert.equal(card.complete, false);
+  const bridged = adapter.mergeGalleryRow(held, card);
+  assert.equal(bridged.prompt, held.prompt, "the held prompt stays");
+  assert.equal(bridged.prompt2, held.prompt2);
+  assert.equal(bridged.user_instruction, held.user_instruction);
+  assert.equal(bridged.introduction, held.introduction);
+  assert.equal(bridged.source, held.source);
+  assert.deepEqual(bridged.references, held.references);
+  assert.equal(bridged.updated_at, later);
+  assert.equal(bridged.complete, false);
+  const rewritten = adapter.normalizeAsset({ ...cardRow, updated_at: later, prompt: `Another beginning ${cardRow.prompt}`.slice(0, 300) }, PROJECT, { cardList: true });
+  assert.equal(adapter.mergeGalleryRow(held, rewritten), rewritten, "a card row whose opening differs shows as it is");
+});
+
 test("a card row keeps what a card shows and cuts every long text", async (t) => {
   const { store } = await seededStore(t);
   const full = (await store.listAssetPage({ projectId: PROJECT, limit: 100 })).assets.find((asset) => asset.id === "long-1");

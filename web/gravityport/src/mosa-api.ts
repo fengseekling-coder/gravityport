@@ -460,10 +460,80 @@ export function mergeGalleryRow(previous: MosaAsset | undefined, row: MosaAsset)
 /** A card row (texts cut, see MosaAsset.complete) landing on a card whose
  * complete row is already loaded keeps that row's texts while the asset is
  * unchanged (same updated_at): the inspector must not fall back to a prefix,
- * and a copy must not read one. A changed asset takes the card row; whoever
- * shows it loads the complete row again. */
+ * and a copy must not read one. A changed asset takes the card row, still
+ * showing the texts it already holds while they agree with it
+ * (bridgeLoadedText); whoever shows it loads the complete row again. */
 export function keepLoadedText(previous: MosaAsset | undefined, row: MosaAsset): MosaAsset {
-  return previous ? withCompleteText(row, previous) : row
+  if (!previous) return row
+  const completed = withCompleteText(row, previous)
+  return completed !== row ? completed : bridgeLoadedText(row, previous)
+}
+
+/** The longest text a card row carries: the first characters of each long
+ * text. The same number as CARD_TEXT_LIMIT in lib/sqlite-store/asset-records.mjs
+ * (renderer code must not import lib/); test/gravityport-ui.test.mjs keeps the
+ * two equal. */
+export const CARD_TEXT_LIMIT = 300
+
+/** The first CARD_TEXT_LIMIT characters (code points, as the card query's
+ * substr counts them) of a text: what a card row holds of it. */
+export function cutCardText(text: string): string {
+  if (text.length <= CARD_TEXT_LIMIT) return text
+  let end = 0
+  for (let count = 0; count < CARD_TEXT_LIMIT && end < text.length; count += 1) {
+    const code = text.charCodeAt(end)
+    end += code >= 0xd800 && code <= 0xdbff && end + 1 < text.length ? 2 : 1
+  }
+  return text.slice(0, end)
+}
+
+/** Whether `cut` is what a card row holds of `whole`. */
+function agreesWithCut(whole: unknown, cut: unknown): boolean {
+  return typeof whole === "string" && typeof cut === "string"
+    ? cutCardText(whole) === cut
+    : JSON.stringify(whole) === JSON.stringify(cut)
+}
+
+/** A card row of another version of an asset the window holds long texts of
+ * (a complete row, or one already bridged), shown with those texts while they
+ * are read again.
+ *
+ * The complete row pairs with a card row by updated_at (withCompleteText), and
+ * updated_at moves for reasons that leave every word alone: a finished
+ * thumbnail, a tag, a note. Such a card row used to take the inspector back to
+ * the opening of its texts until the read of the complete row of the new
+ * version answered. The card row holds the first characters of each long text
+ * (CARD_TEXT_LIMIT): when each of them is exactly the opening of the text held
+ * (prompt, prompt 2, instruction, introduction and the cut texts of the
+ * source), the held texts, the source and the references are laid under the
+ * card row's own fields. The row stays a card (complete false): copying,
+ * editing and the version canvas still wait for the read of its own version,
+ * which also corrects a change past the opening that the card row cannot
+ * show. Anything the opening does contradict (a rewritten prompt, another
+ * model caption) shows the card row as it is. */
+export function bridgeLoadedText(row: MosaAsset, previous: MosaAsset): MosaAsset {
+  if (row.complete || previous.id !== row.id || previous.project_id !== row.project_id) return row
+  // Rows built by hand (older fixtures, partial rows) may lack the long keys.
+  if (row.references?.length) return row
+  const texts = ["prompt", "prompt2", "user_instruction", "introduction"] as const
+  const cardSource = row.source ?? {}
+  const heldSource = previous.source ?? {}
+  // A previous card row holds nothing a card row does not.
+  const holdsMore = texts.some(key => previous[key] !== row[key])
+    || (previous.references?.length ?? 0) > 0
+    || Object.keys(heldSource).length > Object.keys(cardSource).length
+  if (!holdsMore) return row
+  if (!texts.every(key => agreesWithCut(previous[key], row[key]))) return row
+  if (!Object.keys(cardSource).every(key => agreesWithCut(heldSource[key], cardSource[key]))) return row
+  return {
+    ...row,
+    prompt: previous.prompt,
+    prompt2: previous.prompt2,
+    user_instruction: previous.user_instruction,
+    introduction: previous.introduction,
+    source: previous.source,
+    references: previous.references,
+  }
 }
 
 /** One asset version (`project\0id\0updated_at`): what a complete row's
@@ -476,22 +546,26 @@ export function loadedTextKey(asset: Pick<MosaAsset, "project_id" | "id" | "upda
  * a same-view refresh): every card row of an unchanged asset whose complete
  * row the window had keeps that row's texts — except the versions named
  * `stale` (loadedTextKey): texts read before the library changed in a way
- * update times do not show (a server repair keeps updated_at). Returns
- * `next` itself when nothing was kept. */
+ * update times do not show (a server repair keeps updated_at). A card row of
+ * a changed asset shows the texts the window holds of it while they agree
+ * with it (bridgeLoadedText): those of a complete row not named stale, and
+ * those of a bridged row only in a reload that names none (when it does, how
+ * old a bridged row's texts are is exactly what is not known). Returns `next`
+ * itself when nothing was kept. */
 export function keepLoadedTexts(
   previous: readonly MosaAsset[],
   next: MosaAsset[],
   stale?: ReadonlySet<string> | null,
 ): MosaAsset[] {
-  const loaded = new Map<string, MosaAsset>()
+  const holding = new Map<string, MosaAsset>()
   for (const item of previous) {
-    if (item.complete && !stale?.has(loadedTextKey(item))) loaded.set(`${item.project_id}\u0000${item.id}`, item)
+    if (item.complete ? !stale?.has(loadedTextKey(item)) : !stale) holding.set(`${item.project_id}\u0000${item.id}`, item)
   }
-  if (!loaded.size) return next
+  if (!holding.size) return next
   let kept = false
   const merged = next.map(row => {
-    const full = row.complete ? undefined : loaded.get(`${row.project_id}\u0000${row.id}`)
-    const result = full ? withCompleteText(row, full) : row
+    const held = row.complete ? undefined : holding.get(`${row.project_id}\u0000${row.id}`)
+    const result = held && held !== row ? keepLoadedText(held, row) : row
     if (result !== row) kept = true
     return result
   })

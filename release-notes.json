@@ -19,7 +19,8 @@
       "fixed": [
         "通过 MCP 连接的 AI 工具退出时，图库不再整页重新加载。",
         "参考图按添加顺序编号，详情栏加载过程中编号不再变化。",
-        "用键盘删除素材时，确认框的焦点落在「移到回收站」上，回车即可确认。"
+        "用键盘删除素材时，确认框的焦点落在「移到回收站」上，回车即可确认。",
+        "缩略图生成完成时，详情栏里的长提示词和用户指令不再短暂退回开头部分。"
       ]
     },
     "en": {
@@ -40,7 +41,8 @@
       "fixed": [
         "Fixed the gallery reloading in full whenever an AI tool connected over MCP closed.",
         "Fixed reference image numbers shifting while the inspector loads; they now follow the order the references were added in.",
-        "Fixed the move-to-Trash confirmation opening with focus on “Don’t ask again”; it now opens on Move to Trash, so Enter confirms."
+        "Fixed the move-to-Trash confirmation opening with focus on “Don’t ask again”; it now opens on Move to Trash, so Enter confirms.",
+        "Fixed the inspector briefly dropping long prompts and instructions back to their opening when a thumbnail finishes."
       ]
     }
   },
