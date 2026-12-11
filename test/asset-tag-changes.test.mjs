@@ -481,6 +481,19 @@ async function startHttpAndMcp(t, assetCount) {
 
   const headers = { "content-type": "application/json", "x-mosa-client-token": runtime.clientToken };
   const url = (id) => `${runtime.url}/api/assets/${PROJECT}/${encodeURIComponent(id)}`;
+  // A finished derivative job moves the asset's updated_at. The seeded assets
+  // get theirs after the runtime starts, so the "changes nothing, touches
+  // nothing" checks could see one land between two reads (PR #377 CI). Every
+  // subtest starts once all of them are done.
+  const deadline = Date.now() + 60000;
+  for (const id of assetIds) {
+    for (;;) {
+      const response = await fetch(url(id), { headers });
+      if ((await response.json())?.asset?.thumbnail_ready === true) break;
+      if (Date.now() > deadline) throw new Error(`seeded asset ${id} never got a thumbnail`);
+      await new Promise((resolveWait) => setTimeout(resolveWait, 100));
+    }
+  }
   const http = {
     async patch(id, body) {
       const response = await fetch(url(id), { method: "PATCH", headers, body: JSON.stringify(body) });
