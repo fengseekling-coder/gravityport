@@ -364,7 +364,12 @@ export function normalizeAsset(input: JsonValue, project = "default", options: {
   // says something different from 提示词1 (post-353 captures already show it
   // as 提示词1, so the identical text would only duplicate the tab).
   const modelCaption = String(source.model_caption || "")
-  const requestPrompt = String(source.generation_request_prompt || fields.generation_request_prompt || "")
+  // Only a non-empty text is a request prompt (a stray true or 5 from an
+  // older API writer is not one): the same reading as the card query's
+  // verdict below (gallery-page.mjs REQUEST_PROMPT_SQL), so a card and its
+  // full row show the same 提示词2.
+  const requestPrompt = [source.generation_request_prompt, fields.generation_request_prompt]
+    .find((value): value is string => typeof value === "string" && value !== "") ?? ""
   // A card row's two texts are cut (MosaAsset.complete), so it carries the
   // server's verdict on the whole ones instead.
   const requestDiffers = cardRow
@@ -461,12 +466,32 @@ export function keepLoadedText(previous: MosaAsset | undefined, row: MosaAsset):
   return previous ? withCompleteText(row, previous) : row
 }
 
+/** keepLoadedText for a reload that replaces the whole list (a view switch,
+ * a same-view refresh): every card row of an unchanged asset whose complete
+ * row the window had keeps that row's texts. Returns `next` itself when
+ * nothing was kept. */
+export function keepLoadedTexts(previous: readonly MosaAsset[], next: MosaAsset[]): MosaAsset[] {
+  const loaded = new Map<string, MosaAsset>()
+  for (const item of previous) if (item.complete) loaded.set(`${item.project_id}\u0000${item.id}`, item)
+  if (!loaded.size) return next
+  let kept = false
+  const merged = next.map(row => {
+    const full = row.complete ? undefined : loaded.get(`${row.project_id}\u0000${row.id}`)
+    const result = full ? withCompleteText(row, full) : row
+    if (result !== row) kept = true
+    return result
+  })
+  return kept ? merged : next
+}
+
 /** The card row with the texts of `full`, a complete row of the same asset
  * version (same updated_at) — the card's sort keys, stack annotations and
  * everything else stay its own. Any other pairing (an answer older or newer
- * than the card, a card already complete) leaves the card as it is. */
+ * than the card, a card already complete, another project) leaves the card
+ * as it is. */
 export function withCompleteText(row: MosaAsset, full: MosaAsset): MosaAsset {
-  if (row.complete || !full.complete || full.id !== row.id || full.updated_at !== row.updated_at) return row
+  if (row.complete || !full.complete || full.id !== row.id || full.project_id !== row.project_id
+    || full.updated_at !== row.updated_at) return row
   return {
     ...row,
     prompt: full.prompt,
@@ -477,6 +502,53 @@ export function withCompleteText(row: MosaAsset, full: MosaAsset): MosaAsset {
     references: full.references,
     complete: true,
   }
+}
+
+/** The single-asset answer a card asked for (loading its complete texts)
+ * landing on its row. The same version gives a card its texts
+ * (withCompleteText). A newer one means the asset changed after the row was
+ * read and the live sync has not brought that yet: the row — a card, or one
+ * already completed by an older answer — takes the newer texts and their
+ * update time, so it is complete for that version; waiting for a card of
+ * that version instead could wait forever (a dropped sync batch), leaving
+ * the inspector on a prefix and an edit or the version canvas waiting on it.
+ * Everything else (favorite, name, group, tags, note, stack members) stays
+ * the row's: those decide where the card sits in this view and how many the
+ * view holds, which only the gallery's own rows may change. An older answer,
+ * or the same version over a complete row, leaves the row as it is. */
+export function takeCompleteAnswer(row: MosaAsset, full: MosaAsset): MosaAsset {
+  if (!full.complete || full.id !== row.id || full.project_id !== row.project_id) return row
+  if (!row.complete && full.updated_at === row.updated_at) return withCompleteText(row, full)
+  if (!revisionIsNewer(full.updated_at, row.updated_at)) return row
+  return withCompleteText({ ...row, updated_at: full.updated_at, complete: false }, full)
+}
+
+/** A detail read (the selection's, the live sync's refresh of the inspected
+ * card) landing on its row. The answer replaces the row as mergeAssetDetail
+ * does, unless the row is newer: a late answer never puts an older version
+ * back, complete or not. The row keeps what only a gallery page knows — its
+ * sort keys and its place in a stack (mergeAssetDetail keeps the stack
+ * annotation). Another project's asset of the same id is left alone. */
+export function mergeDetailAnswer(row: MosaAsset, full: MosaAsset): MosaAsset {
+  if (full.id !== row.id || full.project_id !== row.project_id) return row
+  if (revisionIsNewer(row.updated_at, full.updated_at)) return row
+  const merged = mergeAssetDetail(row, full)
+  const keepSort = Boolean(row.node_sort) && !merged.node_sort
+  const keepPosition = row.stack_position !== undefined && merged.stack_position === undefined
+  if (!keepSort && !keepPosition) return merged
+  return {
+    ...merged,
+    ...(keepSort ? { node_sort: row.node_sort } : {}),
+    ...(keepPosition ? { stack_position: row.stack_position } : {}),
+  }
+}
+
+/** Whether update time `candidate` is later than `base`. Unreadable times are
+ * never later. */
+export function revisionIsNewer(candidate: string, base: string): boolean {
+  const later = Date.parse(candidate)
+  const earlier = Date.parse(base)
+  return Number.isFinite(later) && Number.isFinite(earlier) && later > earlier
 }
 
 /** Derivative widths depend on source aspect ratio: 400/960/1600 are LONGEST

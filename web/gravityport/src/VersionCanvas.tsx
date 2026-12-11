@@ -33,6 +33,7 @@ import {
   type MosaVersionRow,
 } from "./mosa-api"
 import { assetNoteDrafts } from "./asset-note-drafts"
+import { isClipboardTurn, takeClipboardTurn, writeTextToClipboard } from "./desktop"
 import { CURATION_NOTE_MAX_LENGTH } from "./note-limits"
 import Button from "./ui/Button"
 import Dialog from "./ui/Dialog"
@@ -69,6 +70,9 @@ type Props = {
   generationHistory: MosaGenerationHistory | null
   versions: MosaVersionRow[] | null
   inspectorFetchError: { versions: boolean; history: boolean; recipes: boolean }
+  /** `asset` is a gallery card row whose complete row could not be read
+   * (MosaAsset.complete): its prompt says so instead of "loading". */
+  completeTextFailed?: boolean
   project: string
   language: Language
   tr: (text: string) => string
@@ -130,6 +134,7 @@ export default function VersionCanvas({
   generationHistory,
   versions,
   inspectorFetchError,
+  completeTextFailed = false,
   project,
   language,
   tr,
@@ -228,6 +233,10 @@ export default function VersionCanvas({
     notes: true,
   })
   const [exportPreview, setExportPreview] = useState("")
+  // What the preview (and exportCanvas) was drawn for: options, language and
+  // whether a prompt was still loading (exportFor).
+  const [exportPreviewFor, setExportPreviewFor] = useState("")
+  const exportCanvasFor = useRef("")
   const [exportBusy, setExportBusy] = useState(false)
   const [copyBusy, setCopyBusy] = useState(false)
   const [annotationResult, setAnnotationResult] = useState("")
@@ -352,6 +361,18 @@ export default function VersionCanvas({
   const worldHeight = Math.max(...nodes.map((item) => item.y + NODE_HEIGHT + 70))
 
   const notify = (text: string) => setMessage(tr(text))
+  const promptsPending = visibleNodes.some((item) => item.promptPending)
+  const exportFor = [
+    exportOptions.prompts,
+    exportOptions.sources,
+    exportOptions.notes,
+    language,
+    promptsPending,
+  ].join("|")
+  // A node whose prompt is still the gallery card's prefix shows no prompt
+  // until the complete row is in (CanvasNode.promptPending).
+  const promptLine = (item: CanvasNode) =>
+    item.promptPending ? tr(completeTextFailed ? "无法加载" : "正在加载…") : item.prompt || tr("无提示词记录")
   // 组里最早一张的生成时间，「11月15日 10:32」/「Nov 15, 10:32」。
   const roundTime = (members: CanvasNode[]) => {
     const times = members
@@ -642,6 +663,7 @@ export default function VersionCanvas({
     setExportError("")
     setExportPreview("")
     exportCanvas.current = null
+    const drawnFor = exportFor
     renderCanvasExport(
       doc.title,
       visibleNodes,
@@ -652,12 +674,14 @@ export default function VersionCanvas({
       .then((canvas) => {
         if (cancelled) return
         exportCanvas.current = canvas
+        exportCanvasFor.current = drawnFor
         return new Promise<void>((resolve, reject) =>
           canvas.toBlob((blob) => {
             if (!blob) return reject(new Error("无法生成导出预览"))
             if (cancelled) return resolve()
             previewUrl = URL.createObjectURL(blob)
             setExportPreview(previewUrl)
+            setExportPreviewFor(drawnFor)
             resolve()
           }, "image/png"),
         )
@@ -672,9 +696,11 @@ export default function VersionCanvas({
       cancelled = true
       if (previewUrl) URL.revokeObjectURL(previewUrl)
     }
-    // Snapshot only changes when export options, language, or dialog opens.
+    // Snapshot only changes when export options, language, or dialog opens —
+    // and once a prompt still loading (CanvasNode.promptPending) arrives, so
+    // an export with prompts never keeps the snapshot that lacked it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [exportOpen, exportOptions, language])
+  }, [exportOpen, exportOptions, language, promptsPending])
 
   const zoom = (factor: number) => {
     userInteractedRef.current = true
@@ -936,9 +962,14 @@ export default function VersionCanvas({
       confirm ? "已确认关系" : "已忽略候选关系",
     )
   }
+  // An export with prompts waits for the asset's complete prompt
+  // (CanvasNode.promptPending): it never writes out an empty one. Only a
+  // picture drawn for the current options, language and prompts goes out —
+  // not one still left from before a prompt arrived or an option changed.
+  const promptBlocked = exportOptions.prompts && promptsPending
   const exportFile = async () => {
     const canvas = exportCanvas.current
-    if (!canvas) return
+    if (!canvas || promptBlocked || exportCanvasFor.current !== exportFor) return
     try {
       if (format === "pdf")
         downloadBlob(canvasPdf(canvas), `${doc.title}.pdf`)
@@ -964,10 +995,14 @@ export default function VersionCanvas({
   }
   const copyAnnotation = async () => {
     if (!annotating) return
+    // The turn is taken when the copy starts: a copy made while the sheet
+    // renders wins (desktop.ts takeClipboardTurn).
+    const turn = takeClipboardTurn()
     setCopyBusy(true)
     setAnnotationResult("")
     try {
       const blob = await renderAnnotationSheet(annotating, marks, language)
+      if (!isClipboardTurn(turn)) return
       try {
         await navigator.clipboard.write([
           new ClipboardItem({ "image/png": blob }),
@@ -1514,7 +1549,7 @@ export default function VersionCanvas({
                         <span>
                           <Text variant="label">{item.name}</Text>
                           <Text as="p" tone="secondary">
-                            {item.prompt || tr("无提示词记录")}
+                            {promptLine(item)}
                           </Text>
                           {parents.length > 0 && (
                             <Text as="p" tone="secondary" className="vc-list-relation">
@@ -1665,7 +1700,7 @@ export default function VersionCanvas({
                     disabled={!node.prompt}
                     onClick={async () => {
                       try {
-                        await navigator.clipboard.writeText(node.prompt)
+                        await writeTextToClipboard(node.prompt)
                         notify("已复制提示词")
                       } catch {
                         notify("无法访问剪贴板，请手动复制。")
@@ -1677,7 +1712,7 @@ export default function VersionCanvas({
                 </div>
                 <ReadingText
                   id={`vc-prompt-${node.id}`}
-                  text={node.prompt || tr("无提示词记录")}
+                  text={promptLine(node)}
                   expanded={promptExpanded}
                   onToggle={() => setPromptExpanded((old) => !old)}
                   expandLabel={tr("展开提示词")}
@@ -1693,7 +1728,7 @@ export default function VersionCanvas({
                     disabled={!node.note}
                     onClick={async () => {
                       try {
-                        await navigator.clipboard.writeText(node.note)
+                        await writeTextToClipboard(node.note)
                         notify("已复制备注")
                       } catch {
                         notify("无法复制备注")
@@ -2174,7 +2209,7 @@ export default function VersionCanvas({
                 {roundTitle(item)}
               </Text>
               <Text as="p" tone="secondary">
-                {item.prompt || tr("无提示词记录")}
+                {promptLine(item)}
               </Text>
             </div>
           ))}
@@ -2339,7 +2374,12 @@ export default function VersionCanvas({
             <Button
               variant="primary"
               loading={exportBusy}
-              disabled={!exportPreview || !!exportError}
+              disabled={
+                !exportPreview ||
+                !!exportError ||
+                promptBlocked ||
+                exportPreviewFor !== exportFor
+              }
               onClick={exportFile}
             >
               <Icon name="export" />
@@ -2404,6 +2444,15 @@ export default function VersionCanvas({
                 )}
               </Text>
             </div>
+            {promptBlocked && !exportError && (
+              <Text as="p" role="status" tone="secondary">
+                {tr(
+                  completeTextFailed
+                    ? "无法加载完整提示词。关闭「提示词与用户指令」后可导出。"
+                    : "提示词正在加载，完成后即可导出。",
+                )}
+              </Text>
+            )}
             {exportError && (
               <Text as="p" role="alert">
                 {exportError}

@@ -23,7 +23,7 @@ import { runImport, collectDroppedFiles, excludeLibraryFiles } from "./import-pi
 import { groupNameForActive } from "./import-target"
 import { importVisibleInActiveView, pasteImportDecision, renameSynthesizedPasteFiles } from "./paste-import"
 import { trashRemainingDays } from "./trash-ui"
-import { desktopAPI, type UpdateReadyState } from "./desktop"
+import { desktopAPI, isClipboardTurn, takeClipboardTurn, type UpdateReadyState } from "./desktop"
 import { focusSelection, logicalSelection, pruneSelection, replaceSelection, toggleModifierSelection } from "./selection"
 import { captureMenuTarget, deleteSubject, expandDeleteTargets, galleryViewKey, galleryViewState, menuTargetStillValid, type DeleteSubject, type MenuTarget } from "./operation-target"
 import { boxFromPoints, boxesIntersect, marqueeAutoScrollDelta, marqueeAutoScrollStep, marqueeSelection, masonryCardBoxes, MARQUEE_AUTO_SCROLL_TICK_MS, MARQUEE_DRAG_THRESHOLD_PX, type Box } from "./marquee"
@@ -71,7 +71,7 @@ import {
   moveAssetsToStack, openLibraryFolder,
   fetchSchemaUpgradeNotice, acknowledgeSchemaUpgradeNotice,
   fetchLibraryRevision, fetchLibraryChanges, fetchGalleryRows, readMutationState,
-  mosaMutationHeaders, mergeAssetDetail, withCompleteText, galleryImageSrcSet, type MosaAsset, type MosaNavigation, type MosaLibraryLocation,
+  mosaMutationHeaders, mergeAssetDetail, mergeDetailAnswer, keepLoadedTexts, takeCompleteAnswer, revisionIsNewer, galleryImageSrcSet, type MosaAsset, type MosaNavigation, type MosaLibraryLocation,
   type AssetQuery, type AssetPage, type MosaVersionRow, type MosaGenerationHistory, type MosaRecipeHistory,
   fetchAssetRecipes,
   fetchImportSimilarCheck, resolveImportDuplicates, type ImportSimilarState,
@@ -197,6 +197,19 @@ const GALLERY_MAX_HYDRATED_CARDS = 320
 // A prompt edit or version canvas started on a card row, waiting for the
 // complete row (see awaitingComplete in App).
 type AwaitingComplete = { action: "edit-prompt" | "open-canvas"; project: string; assetId: string }
+// Waits before reading an inspected card's complete row again after a failed
+// read; one more try after each.
+const COMPLETE_LOAD_RETRY_MS = [500, 1500]
+// How long a card's complete-row read waits for a detail request already on
+// its way (the selection's, a live sync's) before asking itself.
+const COMPLETE_DETAIL_WAIT_MS = 2000
+// A read of a complete row that has not answered by then counts as failed,
+// so a request that hangs still reaches the retries and the failure notice.
+const COMPLETE_LOAD_TIMEOUT_MS = 15000
+// A prompt edit or version canvas waiting on a card row gives up after this
+// long, whatever its reads are doing (a hung sign-in, a card that keeps
+// changing).
+const COMPLETE_WAIT_MS = 20000
 
 type ViewReturnSnapshot = {
   assets: MosaAsset[]
@@ -627,16 +640,19 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   // (`project\0id\0updated_at`), so one asset version is asked for once.
   const detailInFlightRef = useRef(new Map<string, Promise<MosaAsset | null>>())
   const completeLoadsRef = useRef(new Map<string, Promise<MosaAsset>>())
-  // The latest clipboard write: a text copy still waiting for the complete row
-  // gives way to any write made meanwhile (copyCompleteText).
-  const clipboardTurnRef = useRef(0)
   // A prompt edit or version canvas started on a card row (MosaAsset.complete
-  // false) waits here until the inspected asset IS a complete row, then
-  // starts from that row; a selection or project change drops it. The latest
-  // start wins.
+  // false) waits here until the inspected row is complete, then starts from
+  // that very row; a selection or project change drops it. Each start is its
+  // own object: the latest one wins, and a failure or deadline only ends the
+  // start it was recorded for.
   const [awaitingComplete, setAwaitingComplete] = useState<AwaitingComplete | null>(null)
-  const awaitingCompleteRef = useRef<AwaitingComplete | null>(null)
-  awaitingCompleteRef.current = awaitingComplete
+  // The start that went on or gave up last: it does so once only.
+  const settledAwaitingRef = useRef<AwaitingComplete | null>(null)
+  // The inspected card whose complete row could not be read after the
+  // retries (`key` as inspectorCardKey), with the start the reads ran for.
+  const [completeLoadFailed, setCompleteLoadFailed] = useState<{ key: string; waiting: AwaitingComplete | null } | null>(null)
+  // A start past COMPLETE_WAIT_MS.
+  const [awaitingExpired, setAwaitingExpired] = useState<AwaitingComplete | null>(null)
   const [savingPromptId, setSavingPromptId] = useState<string | null>(null)
   // Masonry placements retain each original image's intrinsic aspect ratio.
   // Only items intersecting the viewport's warm/hydrate bands are mounted.
@@ -1008,7 +1024,10 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         // under the outgoing view.
         committedViewKeyRef.current = viewKey
         setCardsViewKey(viewKey)
-        setAssets(collected)
+        // Card rows of unchanged assets keep the complete texts the window
+        // already read (keepLoadedTexts): the inspector must not drop to a
+        // prefix that a selection could copy by hand.
+        setAssets(old => keepLoadedTexts(old, collected))
         setNextCursor(page.nextCursor)
         setPageTotal(page.total)
         loadGenerationRef.current += 1
@@ -1387,7 +1406,8 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     const controller = new AbortController()
     trackDetailRequest(project, selected, fetchAsset(project, selected, controller.signal).then(full => {
       if (controller.signal.aborted) return null
-      setAssets(old => old.map(item => item.id === full.id ? mergeAssetDetail(item, full) : item))
+      // Never an older version over a newer row (mergeDetailAnswer).
+      setAssets(old => old.map(item => item.id === full.id ? mergeDetailAnswer(item, full) : item))
       return full
     }))
     setVersions(null)
@@ -1513,16 +1533,22 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   // to a prefix). Text that is copied, edited or exported comes from a
   // complete row — the card itself when it already is one, else the single
   // asset, whose texts then go onto the card so the inspector shows it whole.
-  // They go only onto a card of that very version (withCompleteText):
-  // a late answer never overwrites a newer card, and the card keeps its own
-  // sort keys and stack annotations.
+  // They go onto the card when they are at least as new as it
+  // (takeCompleteAnswer): a late answer never overwrites a newer card, and
+  // the card keeps its own sort keys and stack annotations.
   const loadCompleteAsset = (target: MosaAsset): Promise<MosaAsset> => {
     if (target.complete) return Promise.resolve(target)
     const key = `${target.project_id}\u0000${target.id}\u0000${target.updated_at}`
     const pending = completeLoadsRef.current.get(key)
     if (pending) return pending
-    const load = fetchAsset(target.project_id, target.id).then(full => {
-      setAssets(old => old.map(item => item.id === full.id && item.project_id === full.project_id ? withCompleteText(item, full) : item))
+    // The whole read is bounded (a re-sign-in inside it included), so a
+    // hung request still ends in the retries and the failure notice.
+    const read = fetchAsset(target.project_id, target.id, AbortSignal.timeout(COMPLETE_LOAD_TIMEOUT_MS))
+    const load = Promise.race([
+      read,
+      new Promise<never>((_, reject) => window.setTimeout(() => reject(new Error("complete row read timed out")), COMPLETE_LOAD_TIMEOUT_MS)),
+    ]).then(full => {
+      setAssets(old => old.map(item => item.id === full.id && item.project_id === full.project_id ? takeCompleteAnswer(item, full) : item))
       return full
     }).finally(() => completeLoadsRef.current.delete(key))
     completeLoadsRef.current.set(key, load)
@@ -1533,9 +1559,13 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   // open it on the complete row.
   const openCanvasNow = () => { setCanvasSession(old => old + 1); setCanvasOpen(true) }
   const beginPromptEdit = (full: MosaAsset) => setPromptEdit({ project: full.project_id, assetId: full.id, draft: full.prompt || "", base: full.prompt || "" })
+  // A menu's card is only where to look: the row as it is now decides.
   const openVersionCanvas = (target: MosaAsset | null | undefined) => {
-    if (!target || target.complete) { setAwaitingComplete(null); openCanvasNow(); return }
-    setAwaitingComplete({ action: "open-canvas", project: target.project_id, assetId: target.id })
+    const current = target
+      ? assetsRef.current.find(item => item.id === target.id && item.project_id === target.project_id) ?? target
+      : target
+    if (!current || current.complete) { setAwaitingComplete(null); openCanvasNow(); return }
+    setAwaitingComplete({ action: "open-canvas", project: current.project_id, assetId: current.id })
   }
   // The inspector's asset (also the version canvas's) stays a complete row
   // while either is open. The selection effect loads it when the selection
@@ -1546,47 +1576,82 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   const inspectorCardKey = (detail || canvasOpen || awaitingComplete) && asset && !asset.complete
     ? `${asset.project_id}\u0000${asset.id}\u0000${asset.updated_at}`
     : ""
-  // Runs again for every new card row of the asset (a reload after a failed
-  // load retries) and every new start waiting on it; requests for one
-  // version are shared (completeLoadsRef).
+  // Runs again for every new card version of the asset and every new start
+  // waiting on it (not for a mere new copy of the same card); requests for
+  // one version are shared (completeLoadsRef). A failed read is tried again
+  // (COMPLETE_LOAD_RETRY_MS); after the last try the inspector says it shows
+  // only the openings and the start these reads ran for gives up
+  // (completeLoadFailed).
   useEffect(() => {
     const target = asset
-    if (!inspectorCardKey || !target || target.complete) return
+    const key = inspectorCardKey
+    const waiting = awaitingComplete
+    if (!key || !target || target.complete) return
+    // A new start on this card begins a new round: the inspector waits again
+    // instead of saying the last round failed.
+    if (waiting) setCompleteLoadFailed(old => old?.key === key && old.waiting !== waiting ? null : old)
     let left = false
-    // A detail request for this asset already on its way goes first; when it
-    // brought this very version it completed the card, otherwise (failed, or
-    // another version) the card is still to be completed.
-    const pending = detailInFlightRef.current.get(`${target.project_id}\u0000${target.id}`)
-    void (pending ?? Promise.resolve(null)).then(full => {
-      if (left || full?.updated_at === target.updated_at) return
-      loadCompleteAsset(target).catch(() => {
-        // A start waiting on this asset cannot go on.
-        const waiting = awaitingCompleteRef.current
-        if (left || !waiting || waiting.assetId !== target.id || waiting.project !== target.project_id) return
-        setAwaitingComplete(null)
-        notify("无法加载")
-      })
-    })
+    void (async () => {
+      // A detail request for this asset already on its way goes first, for a
+      // short while; an answer at least as new as this card completed it (the
+      // selection effect lays it over the card). A slow one keeps going and
+      // still lands, but no longer holds this read back.
+      const pending = detailInFlightRef.current.get(`${target.project_id}\u0000${target.id}`)
+      const detail = pending
+        ? await Promise.race([pending, new Promise<null>(resolve => window.setTimeout(() => resolve(null), COMPLETE_DETAIL_WAIT_MS))])
+        : null
+      if (detail && !revisionIsNewer(target.updated_at, detail.updated_at)) return
+      for (let attempt = 0; ; attempt += 1) {
+        if (left) return
+        const full = await loadCompleteAsset(target).catch(() => null)
+        // An answer older than the card cannot complete it
+        // (takeCompleteAnswer): that try failed too.
+        if (full && !revisionIsNewer(target.updated_at, full.updated_at)) return
+        if (left) return
+        if (attempt >= COMPLETE_LOAD_RETRY_MS.length) break
+        await new Promise(resolve => window.setTimeout(resolve, COMPLETE_LOAD_RETRY_MS[attempt]))
+      }
+      setCompleteLoadFailed({ key, waiting })
+    })()
     return () => { left = true }
-    // A start waiting again (edit or canvas clicked once more) retries too.
+    // `asset` is read for this key only: a new copy of the same card version
+    // (a favorite, a live sync) must not restart the tries.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [inspectorCardKey, asset, awaitingComplete])
-  // The waiting start goes on once the inspected asset is a complete row.
+  }, [inspectorCardKey, awaitingComplete])
+  useEffect(() => {
+    const waiting = awaitingComplete
+    if (!waiting) return
+    const timer = window.setTimeout(() => setAwaitingExpired(waiting), COMPLETE_WAIT_MS)
+    return () => window.clearTimeout(timer)
+  }, [awaitingComplete])
+  // A waiting start is decided here, after the render that commits whatever
+  // the reads (the inspector's, the selection's, a live sync's, a copy's)
+  // and a reload did to the list: every complete answer at least as new as
+  // the card lands on the inspected row (takeCompleteAnswer,
+  // mergeDetailAnswer), so the start goes on with that row — the one the
+  // editor and the version canvas then show — and an older answer never
+  // starts it. It gives up when the reads it ran for failed, or at its
+  // deadline. A selection or project change drops it.
   useEffect(() => {
     const waiting = awaitingComplete
     if (!waiting) return
     if (!asset || asset.id !== waiting.assetId || asset.project_id !== waiting.project) { setAwaitingComplete(null); return }
-    if (!asset.complete) return
+    if (waiting === settledAwaitingRef.current) return
+    const failed = (completeLoadFailed?.waiting === waiting && completeLoadFailed.key === inspectorCardKey)
+      || awaitingExpired === waiting
+    if (!asset.complete && !failed) return
+    settledAwaitingRef.current = waiting
     setAwaitingComplete(null)
-    if (waiting.action === "edit-prompt") beginPromptEdit(asset)
+    if (!asset.complete) notify("无法加载")
+    else if (waiting.action === "edit-prompt") beginPromptEdit(asset)
     else openCanvasNow()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [awaitingComplete, asset])
+  }, [awaitingComplete, asset, completeLoadFailed, awaitingExpired])
   // A project switch and any copy the system makes (⌘C/⌘X in a field, the
   // menu's 拷贝) outdate a text copy still loading (copyCompleteText).
-  useEffect(() => { clipboardTurnRef.current += 1 }, [project])
+  useEffect(() => { takeClipboardTurn() }, [project])
   useEffect(() => {
-    const outdate = () => { clipboardTurnRef.current += 1 }
+    const outdate = () => { takeClipboardTurn() }
     document.addEventListener("copy", outdate, true)
     document.addEventListener("cut", outdate, true)
     return () => {
@@ -1921,7 +1986,8 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       const merged = mergeNextPage(assetsRef.current, page.assets, removedLocallyRef.current)
       assetsRef.current = merged
       nextCursorRef.current = page.nextCursor
-      setAssets(merged)
+      // A complete row read meanwhile, not yet in assetsRef, keeps its texts.
+      setAssets(old => keepLoadedTexts(old, merged))
       setNextCursor(page.nextCursor)
       // The page counted the view as well: take its count when it is at least
       // as fresh as the list, so "101 / N" does not wait for the live sync.
@@ -2830,7 +2896,8 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     const previousIds = assetsRef.current.map(item => item.id)
     const previousIdSet = new Set(previousIds)
     const followed = (id: string) => commit.replacedStackCards[id] ?? id
-    setAssets(commit.cards)
+    // A complete row read meanwhile, not yet in assetsRef, keeps its texts.
+    setAssets(old => keepLoadedTexts(old, commit.cards))
     if (commit.pageTotal != null) setPageTotal(commit.pageTotal)
     // Selection prunes like a full reload (loaded-and-gone drops, off-page
     // stays), with stack-cover swaps followed to the new card.
@@ -2866,7 +2933,9 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       const targetId = followed(selectionRef.current.selected)
       if (targetId && validIds.has(targetId)) {
         trackDetailRequest(project, targetId, fetchAsset(project, targetId).then(full => {
-          setAssets(old => old.map(item => item.id === full.id ? mergeAssetDetail(item, full) : item))
+          // A late answer lands only on its own project's row, and never
+          // puts an older version over a newer one (mergeDetailAnswer).
+          setAssets(old => old.map(item => item.id === full.id ? mergeDetailAnswer(item, full) : item))
           return full
         }))
       }
@@ -4595,7 +4664,8 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     if (!target || !cardsLiveNow()) return
     try {
       const updated = await toggleAssetFavorite(target.project_id, target.id)
-      setAssets(old => old.map(a => a.id === updated.id ? mergeAssetDetail(a, updated) : a))
+      // Never an older version over a newer row (mergeDetailAnswer).
+      setAssets(old => old.map(a => a.id === updated.id ? mergeDetailAnswer(a, updated) : a))
       scheduleSync()
     } catch (error) { notify(errorMessage(error, language)) }
   }
@@ -4940,7 +5010,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       .catch(error => notify(errorMessage(error, language)))
   }
   const writeText = async (text: string) => {
-    clipboardTurnRef.current += 1
+    takeClipboardTurn()
     const api = desktopAPI()
     if (api?.writeClipboardText) {
       // The bridge refuses oversized text (a huge path list) with ok: false.
@@ -4959,13 +5029,14 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     notices: { done: string; empty: string; failed: string },
     write: (text: string) => Promise<void> = writeText,
   ) => {
-    // Project switches and every other copy (writeText, images, files, the
-    // web copy event) move the turn on.
-    const turn = ++clipboardTurnRef.current
+    // Project switches and every other write in the window (writeText,
+    // images, files, the web copy event, the version canvas, settings cards:
+    // desktop.ts takeClipboardTurn) move the turn on.
+    const turn = takeClipboardTurn()
     let full: MosaAsset
     try { full = await loadCompleteAsset(target) }
-    catch { if (turn === clipboardTurnRef.current) notify(notices.failed); return }
-    if (turn !== clipboardTurnRef.current) return
+    catch { if (isClipboardTurn(turn)) notify(notices.failed); return }
+    if (!isClipboardTurn(turn)) return
     const text = pick(full)
     if (!text) { notify(notices.empty); return }
     try { await write(text) } catch { notify(notices.failed); return }
@@ -4980,7 +5051,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   // `target` is the card a menu was opened on; without one it is the inspected card.
   const copyImage = async (target: MosaAsset | undefined = asset) => {
     if (!target) return
-    clipboardTurnRef.current += 1
+    const turn = takeClipboardTurn()
     try {
       const api = desktopAPI()
       if (api?.writeClipboardImage && target.image_path) {
@@ -4988,6 +5059,8 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       } else {
         const response = await fetch(target.preview_url || target.image_url, { credentials: "same-origin" })
         const blob = await response.blob()
+        // A copy made while the picture downloaded wins.
+        if (!isClipboardTurn(turn)) return
         await navigator.clipboard.write([new ClipboardItem({ [blob.type]: blob })])
       }
       notify("已复制图片")
@@ -5019,9 +5092,11 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   const copyFiles = async (collect: (limit: number) => Promise<{ paths: string[]; overLimit: boolean }>) => {
     const api = desktopAPI()
     if (!api?.writeClipboardFiles) return
-    clipboardTurnRef.current += 1
+    const turn = takeClipboardTurn()
     try {
       const { paths, overLimit } = await collect(NATIVE_DRAG_MAX_FILES)
+      // A copy made while the paths were collected wins.
+      if (!isClipboardTurn(turn)) return
       const result = paths.length ? await api.writeClipboardFiles(paths) : null
       const count = Number(result?.count) || 0
       if (!result?.ok || !count) { notify("无法复制文件"); return }
@@ -5037,8 +5112,11 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   }
   // Paths as text, one per line, same order and expansion as the files.
   const copyPaths = async (collect: () => Promise<{ paths: string[] }>) => {
+    const turn = takeClipboardTurn()
     try {
       const { paths } = await collect()
+      // A copy made while the paths were collected wins.
+      if (!isClipboardTurn(turn)) return
       if (!paths.length) { notify("无法复制路径"); return }
       await writeText(paths.join("\n"))
       notify(paths.length === 1 ? tr("已复制 1 条路径") : fillNamed("已复制 {count} 条路径", { count: paths.length }))
@@ -5285,6 +5363,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       const url = pin.image?.url || pin.thumbnail?.url
       const copy = desktopAPI()?.writeClipboardRemoteImage
       if (!url || !copy) return
+      takeClipboardTurn()
       copy(url).then(result => notify(result?.ok ? "已复制图片" : "无法复制图片")).catch(() => notify("无法复制图片"))
     }
     else if (id === "pinterest-copy-pin-link") {
@@ -5915,7 +5994,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     if (target.draft === target.base || (current.complete && next === current.prompt)) { setPromptEdit(null); return }
     setSavingPromptId(target.assetId)
     updateAssetMetadata(target.project, target.assetId, { prompt: next }).then(updated => {
-      setAssets(old => old.map(a => a.id === updated.id ? mergeAssetDetail(a, updated) : a))
+      setAssets(old => old.map(a => a.id === updated.id ? mergeDetailAnswer(a, updated) : a))
       setPromptEdit(old => old && old.assetId === target.assetId && old.project === target.project ? null : old)
       notify("已保存")
     }).catch(() => notify("无法保存提示词")).finally(() => {
@@ -6200,6 +6279,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
           generationHistory={generationHistory}
           versions={versions}
           inspectorFetchError={inspectorFetchError}
+          completeTextFailed={Boolean(inspectorCardKey) && completeLoadFailed?.key === inspectorCardKey}
           project={project}
           language={language}
           tr={tr}
@@ -6643,6 +6723,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
           ) : asset ? (
           <InspectorDetails
             asset={asset}
+            completeTextFailed={Boolean(inspectorCardKey) && completeLoadFailed?.key === inspectorCardKey}
             copyCompleteText={(pick, notices, write) => copyCompleteText(asset, pick, notices, write)}
             language={language}
             tr={tr}

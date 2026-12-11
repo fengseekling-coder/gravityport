@@ -9,7 +9,7 @@
  */
 
 import { Fragment, useEffect, useId, useRef, useState } from "react"
-import { desktopAPI, type McpClientConfig } from "./desktop.js"
+import { desktopAPI, writeTextToClipboard, type McpClientConfig } from "./desktop.js"
 import { handleExternalLinkClick } from "./external-link.js"
 import { translate, type Language } from "./i18n.js"
 import Icon from "./Icon.js"
@@ -189,16 +189,6 @@ function breakable(text: string) {
   ))
 }
 
-async function writeClipboardText(text: string) {
-  const api = desktopAPI()
-  if (api?.writeClipboardText) {
-    const result = await api.writeClipboardText(text) as { ok?: boolean } | undefined
-    if (result?.ok === false) throw new Error("clipboard write refused")
-    return
-  }
-  await navigator.clipboard?.writeText(text)
-}
-
 export function McpClientConfigCard({ language }: { language: Language }) {
   const [config, setConfig] = useState<McpClientConfig | null | undefined>(() => (desktopAPI()?.getMcpClientConfig ? undefined : null))
   const [client, setClient] = useState<McpClientId>("claudeDesktop")
@@ -226,7 +216,7 @@ export function McpClientConfigCard({ language }: { language: Language }) {
   const copy = () => {
     const text = mcpClientCopyText(client, mcpClientConfigText(config, client), language)
     if (!text) return
-    void writeClipboardText(text).then(() => {
+    void writeTextToClipboard(text).then(() => {
       setCopied(true)
       if (resetTimer.current) clearTimeout(resetTimer.current)
       resetTimer.current = setTimeout(() => setCopied(false), COPIED_RESET_MS)

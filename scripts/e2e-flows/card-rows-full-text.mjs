@@ -8,7 +8,7 @@
 import { PAGE_WAIT_SOURCE } from "./_shared.mjs";
 
 export const name = "card-rows-full-text";
-export const description = "long prompt + instruction seeded via API -> gallery asks for fields=card and gets a 300-char prefix -> card-menu copy, inspector text, inspector copies and the prompt editor all use the full text -> saving keeps the full prompt -> a search word past the prefix still finds the card and copies the full prompt -> with the detail request held, an edit or copy started on a card row waits and then uses the full text";
+export const description = "long prompt + instruction seeded via API -> gallery asks for fields=card and gets a 300-char prefix -> card-menu copy, inspector text, inspector copies and the prompt editor all use the full text -> saving keeps the full prompt -> a search word past the prefix still finds the card, the list swap keeps the inspector's full text without a read, and the menu copies the full prompt -> with the detail request held, an edit or copy started on a card row waits and then uses the full text -> a read answering a newer version (another prompt) than the card still lets a waiting edit go on, with that version's prompt -> failed reads are retried twice, and a read that keeps failing is said in the inspector -> a copy still loading its text gives way to a later copy";
 
 const CARD_TEXT_LIMIT = 300;
 const TAIL_WORD = "zebratailword";
@@ -41,6 +41,16 @@ export async function run(ctx) {
     // launch).
     const heldPrompt = `Held detail prompt. ${filler}. Held prompt end.`;
     const heldImagePath = await ctx.makePng("card-rows-held.png", [140, 188, 92]);
+    // Created from the page in step 8, whose reads of them fail.
+    const flakyPrompt = `Flaky read prompt. ${filler}. Flaky prompt end.`;
+    const flakyImagePath = await ctx.makePng("card-rows-flaky.png", [188, 92, 140]);
+    const brokenPrompt = `Broken read prompt. ${filler}. Broken prompt end.`;
+    const brokenImagePath = await ctx.makePng("card-rows-broken.png", [92, 188, 140]);
+    // Step 7 rewrites the held asset's prompt; step 9 copies from a card
+    // created then, whose read is held.
+    const heldPromptV2 = `Second version of the held prompt. ${filler}. Second version end.`;
+    const latePrompt = `Late copy prompt. ${filler}. Late prompt end.`;
+    const lateImagePath = await ctx.makePng("card-rows-late.png", [140, 92, 188]);
     const stored = (await ctx.api(server.origin, "GET", `/api/assets/default/${encodeURIComponent(longAsset.asset.id)}`))?.asset;
     if (stored?.prompt !== fullPrompt) throw new Error(`card-rows-full-text seed: stored prompt differs (${String(stored?.prompt || "").length} chars)`);
     if (stored?.source?.user_message !== fullInstruction) throw new Error(`card-rows-full-text seed: stored instruction ${JSON.stringify(String(stored?.source?.user_message || "").slice(0, 80))}`);
@@ -50,6 +60,13 @@ export async function run(ctx) {
       shortId: shortAsset.asset.id,
       heldImagePath,
       heldPrompt,
+      flakyPrompt,
+      flakyImagePath,
+      brokenPrompt,
+      brokenImagePath,
+      heldPromptV2,
+      latePrompt,
+      lateImagePath,
       fullPrompt,
       fullInstruction,
       editedPrompt: `${fullPrompt} editedmarker`,
@@ -78,6 +95,12 @@ ${PAGE_WAIT_SOURCE}
     const instructionText = () => document.getElementById('asset-instruction')?.textContent || '';
     const toastText = () => document.querySelector('.toast')?.textContent || '';
     const describe = (text) => JSON.stringify({ length: text.length, tail: text.slice(-40) });
+    const statusText = () => document.querySelector('.details .prompt-provenance[role="status"]')?.textContent || '';
+    const readsOf = (path, input, init) => {
+      const url = typeof input === 'string' ? input : input.url;
+      return new URL(url, location.href).pathname === path && (!init?.method || init.method === 'GET');
+    };
+    const failedRead = () => new Response('{"error":"e2e failed read"}', { status: 503, headers: { 'content-type': 'application/json' } });
     async function api(path, method, body) {
       const token = sessionStorage.getItem('mosa-client-token') || '';
       const response = await fetch(path, {
@@ -164,9 +187,27 @@ ${PAGE_WAIT_SOURCE}
       await waitFor(async () => (await api('/api/assets/default/' + encodeURIComponent(config.longId)))?.asset?.prompt === config.editedPrompt, 'server keeps the full edited prompt');
       await waitFor(() => promptText() === config.editedPrompt, 'inspector shows the full edited prompt');
 
-      // 4) A word past the card prefix still finds the card; its menu copies the whole prompt.
-      setSearch(config.tailWord);
-      await waitFor(() => cards().length === 1 && cardFor(config.longId), 'search by a word past the prefix');
+      // 4) A word past the card prefix still finds the card; its menu copies
+      // the whole prompt. The search swaps the whole list for card rows; the
+      // inspected asset is unchanged, so the inspector keeps its whole prompt
+      // without reading it again (reads of it are held here: a drop to the
+      // prefix would stay on screen).
+      const longPath = '/api/assets/default/' + encodeURIComponent(config.longId);
+      let releaseLong;
+      const longGate = new Promise((resolve) => { releaseLong = resolve; });
+      const fetchBeforeSearch = window.fetch;
+      window.fetch = async (input, init) => {
+        if (readsOf(longPath, input, init)) await longGate;
+        return fetchBeforeSearch(input, init);
+      };
+      try {
+        setSearch(config.tailWord);
+        await waitFor(() => cards().length === 1 && cardFor(config.longId), 'search by a word past the prefix');
+        if (promptText() !== config.editedPrompt) throw new Error('the search list swap dropped the inspector to ' + describe(promptText()));
+      } finally {
+        releaseLong();
+        window.fetch = fetchBeforeSearch;
+      }
       await copyFromCardMenu(config.longId);
       await waitFor(() => sent.length === 4, 'search-result copy reaches the bridge');
       if (sent[3] !== config.editedPrompt) throw new Error('search-result copy got ' + describe(sent[3]));
@@ -212,6 +253,137 @@ ${PAGE_WAIT_SOURCE}
       } finally {
         release();
         window.fetch = originalFetch;
+      }
+
+      // 7) The asset's prompt changes elsewhere and the read of its complete
+      // row answers with a version newer than the card the live sync brought
+      // (the reads here report one second later). The answer still completes
+      // the card, and an edit started on the card goes on with that answer's
+      // prompt — not the one loaded before the change. The first read after
+      // the change (the live sync's refresh of the inspected card) answers
+      // late with the row as it was before the change: that stale answer
+      // completes nothing and starts nothing, so the inspector's own read of
+      // the complete row is what has to complete the card.
+      const staleBody = await api(heldPath);
+      if (staleBody?.asset?.prompt !== config.heldPrompt) throw new Error('stale body ' + describe(String(staleBody?.asset?.prompt)));
+      let releaseNewer;
+      const newerGate = new Promise((resolve) => { releaseNewer = resolve; });
+      let newerReads = 0;
+      const fetchBeforeNewer = window.fetch;
+      window.fetch = async (input, init) => {
+        if (!readsOf(heldPath, input, init)) return fetchBeforeNewer(input, init);
+        newerReads += 1;
+        const stale = newerReads === 1;
+        await newerGate;
+        if (stale) return new Response(JSON.stringify(staleBody), { status: 200, headers: { 'content-type': 'application/json' } });
+        const response = await fetchBeforeNewer(input, init);
+        const body = await response.json();
+        if (body?.asset?.updated_at) body.asset.updated_at = new Date(Date.parse(body.asset.updated_at) + 1000).toISOString();
+        return new Response(JSON.stringify(body), { status: response.status, headers: { 'content-type': 'application/json' } });
+      };
+      try {
+        await api(heldPath, 'PATCH', { prompt: config.heldPromptV2 });
+        await waitFor(() => promptText() === config.heldPromptV2.slice(0, config.limit), 'the changed card arrives by live sync (its prefix shows while the read is held)');
+        clickVisible(document.getElementById('asset-prompt'), 'changed card prompt text (edit entry)');
+        if (document.querySelector('.details textarea[aria-label="编辑提示词"]')) throw new Error('the editor opened on the changed card prefix');
+        releaseNewer();
+        const newerEditor = await waitFor(() => document.querySelector('.details textarea[aria-label="编辑提示词"]'), 'the edit goes on with the newer answer');
+        if (newerEditor.value !== config.heldPromptV2) throw new Error('newer-answer editor draft ' + describe(newerEditor.value));
+        newerEditor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        await waitFor(() => promptText() === config.heldPromptV2, 'the inspector shows the whole prompt of the newer answer');
+      } finally {
+        releaseNewer();
+        window.fetch = fetchBeforeNewer;
+      }
+
+      // 8) Reads of the complete row that fail are tried again (twice) without
+      // the user doing anything; when every try fails the inspector says it
+      // shows only the opening. Each card is also read once by the selection
+      // itself, which fails here too.
+      const flaky = (await api('/api/assets/create', 'POST', { projectId: 'default', imagePath: config.flakyImagePath, prompt: config.flakyPrompt })).asset;
+      const broken = (await api('/api/assets/create', 'POST', { projectId: 'default', imagePath: config.brokenImagePath, prompt: config.brokenPrompt })).asset;
+      const flakyPath = '/api/assets/default/' + encodeURIComponent(flaky.id);
+      const brokenPath = '/api/assets/default/' + encodeURIComponent(broken.id);
+      let flakyFailuresLeft = 3;
+      let brokenReads = 0;
+      const fetchBeforeFailures = window.fetch;
+      window.fetch = async (input, init) => {
+        if (readsOf(flakyPath, input, init) && flakyFailuresLeft > 0) { flakyFailuresLeft -= 1; return failedRead(); }
+        if (readsOf(brokenPath, input, init)) { brokenReads += 1; return failedRead(); }
+        return fetchBeforeFailures(input, init);
+      };
+      try {
+        await waitFor(() => cardFor(flaky.id) && cardFor(broken.id), 'the two new cards arrive by live sync');
+        await openInspector(flaky.id);
+        await waitFor(() => promptText() === config.flakyPrompt, 'the selection read, the first read and the first retry fail; the second retry shows the whole prompt');
+        if (flakyFailuresLeft !== 0) throw new Error('the failing reads were not all made: ' + flakyFailuresLeft + ' left');
+        if (statusText()) throw new Error('a read that succeeded on retry still shows ' + JSON.stringify(statusText()));
+        await openInspector(broken.id);
+        await waitFor(() => statusText().includes('未能加载完整内容'), 'a read that keeps failing is said in the inspector');
+        if (promptText() !== config.brokenPrompt.slice(0, config.limit)) throw new Error('broken asset prompt ' + describe(promptText()));
+        if (brokenReads < 4) throw new Error('the failing read was given up after ' + brokenReads + ' reads (selection + 3 tries expected)');
+        // A prompt edit started on that card tries the reads again and, when
+        // they fail too, gives up with a notice instead of opening on the
+        // opening.
+        const readsBeforeEdit = brokenReads;
+        clickVisible(document.getElementById('asset-prompt'), 'broken prompt text (edit entry)');
+        await waitFor(() => toastText().includes('无法加载'), 'an edit whose reads keep failing gives up with a notice');
+        if (document.querySelector('.details textarea[aria-label="编辑提示词"]')) throw new Error('the editor opened on the broken card prefix');
+        if (brokenReads < readsBeforeEdit + 3) throw new Error('the edit gave up after ' + (brokenReads - readsBeforeEdit) + ' reads (3 tries expected)');
+        // Started again, it goes on as soon as the inspected row is complete,
+        // whichever request brought it: here the favorite toggle's answer,
+        // while every read keeps failing.
+        clickVisible(document.getElementById('asset-prompt'), 'broken prompt text (second edit entry)');
+        clickVisible(document.querySelector('.details button[aria-label="收藏素材"]'), 'broken asset favorite');
+        const brokenEditor = await waitFor(() => document.querySelector('.details textarea[aria-label="编辑提示词"]'), 'the edit goes on with the complete row the favorite toggle brought');
+        if (brokenEditor.value !== config.brokenPrompt) throw new Error('broken editor draft ' + describe(brokenEditor.value));
+        brokenEditor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        await waitFor(() => !document.querySelector('.details textarea[aria-label="编辑提示词"]'), 'broken editor closes on Escape');
+        if (statusText()) throw new Error('a complete row still shows ' + JSON.stringify(statusText()));
+      } finally {
+        window.fetch = fetchBeforeFailures;
+      }
+
+      // 9) A copy still loading its card's text gives way to a copy made
+      // after it: the later text is what stays on the clipboard.
+      const late = (await api('/api/assets/create', 'POST', { projectId: 'default', imagePath: config.lateImagePath, prompt: config.latePrompt })).asset;
+      const latePath = '/api/assets/default/' + encodeURIComponent(late.id);
+      let releaseLate;
+      const lateGate = new Promise((resolve) => { releaseLate = resolve; });
+      const lateAnswers = [];
+      let lateHeld = 0;
+      let lateSettled = 0;
+      const fetchBeforeLate = window.fetch;
+      window.fetch = async (input, init) => {
+        if (!readsOf(latePath, input, init)) return fetchBeforeLate(input, init);
+        lateHeld += 1;
+        await lateGate;
+        let response;
+        // The selection's read is called off once the selection moves on.
+        try { response = await fetchBeforeLate(input, init); } catch (error) { lateSettled += 1; throw error; }
+        // Counted when the app has read the body, not when headers arrive.
+        const answer = new Response(await response.text(), { status: response.status, headers: { 'content-type': 'application/json' } });
+        const readText = answer.text.bind(answer);
+        answer.text = async () => { const value = await readText(); lateAnswers.push(response.status); lateSettled += 1; return value; };
+        return answer;
+      };
+      try {
+        await waitFor(() => cardFor(late.id), 'the late card arrives by live sync');
+        const before = sent.length;
+        await copyFromCardMenu(late.id);
+        await copyFromCardMenu(config.shortId);
+        await waitFor(() => sent.length === before + 1, 'the later copy reaches the bridge');
+        if (sent[before] !== 'card rows short prompt bravo') throw new Error('later copy got ' + describe(sent[before]));
+        releaseLate();
+        // Every held read (the selection's, called off, and the copy's own)
+        // is over, and the copy's answer was read by the app.
+        if (lateHeld < 2) throw new Error('the earlier copy did not read the late card (held reads ' + lateHeld + ')');
+        await waitFor(() => lateSettled === lateHeld && lateAnswers.length >= 1, 'the app has read the held answer of the earlier copy');
+        await sleep(400); /* e2e-sleep: 确认被取代的复制在读到全文后也不再写入剪贴板 */
+        if (sent.length !== before + 1) throw new Error('the earlier copy overwrote the later one: ' + describe(String(sent.at(-1) || '')));
+      } finally {
+        releaseLate();
+        window.fetch = fetchBeforeLate;
       }
     } finally {
       delete window.electronAPI;

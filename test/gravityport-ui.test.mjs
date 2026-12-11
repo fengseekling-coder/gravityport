@@ -246,6 +246,81 @@ describe("gallery card rows (MosaAsset.complete)", () => {
     const newer = { ...fullRow("a", { updated_at: "2026-12-10T11:00:00.000Z" }), complete: true }
     assert.equal(adapterModule.withCompleteText(card, newer), card, "a newer answer waits for its own card")
     assert.equal(adapterModule.withCompleteText(card, cardRow("a")), card, "a card never completes a card")
+    const otherProject = { ...fullRow("a"), project_id: "client", complete: true }
+    assert.equal(adapterModule.withCompleteText(card, otherProject), card, "the same id in another project is another asset")
+  })
+
+  it("keeps the loaded complete texts when a reload swaps the whole list for card rows", () => {
+    const loaded = { ...fullRow("a"), complete: true }
+    const other = cardRow("b")
+    const next = [cardRow("a", { favorite: true }), cardRow("b", { favorite: true }), cardRow("c")]
+    const merged = adapterModule.keepLoadedTexts([other, loaded], next)
+    assert.equal(merged[0].complete, true, "the unchanged asset keeps its complete texts")
+    assert.equal(merged[0].prompt, "cut prompt and the rest of it")
+    assert.equal(merged[0].favorite, true, "the reload's own fields still win")
+    assert.equal(merged[1], next[1], "a card that was a card stays the reload's row")
+    assert.equal(merged[2], next[2], "a card the window never had stays the reload's row")
+    const changed = [cardRow("a", { updated_at: "2026-12-10T11:00:00.000Z" })]
+    assert.equal(adapterModule.keepLoadedTexts([loaded], changed), changed, "a changed asset takes the card row; nothing else changes")
+    const elsewhere = [{ ...cardRow("a"), project_id: "client" }]
+    assert.equal(adapterModule.keepLoadedTexts([loaded], elsewhere), elsewhere, "another project's asset of the same id is left alone")
+  })
+
+  it("takes a complete answer at least as new as the card, and never an older one", () => {
+    const card = cardRow("a", { stack_position: 2, node_sort: { createdAt: "x", sortName: "n", searchScore: null }, stack: { id: "s1", name: "栈", count: 3, cover_asset_id: "a" } })
+    const same = adapterModule.takeCompleteAnswer(card, { ...fullRow("a"), complete: true })
+    assert.equal(same.complete, true)
+    assert.equal(same.prompt, "cut prompt and the rest of it")
+    assert.equal(same.stack_position, 2)
+    const newer = { ...fullRow("a", { updated_at: "2026-12-10T11:00:00.000Z", favorite: true, name: "renamed", tags: ["new"], prompt: "edited elsewhere, whole" }), complete: true }
+    const taken = adapterModule.takeCompleteAnswer(card, newer)
+    assert.equal(taken.complete, true, "a newer answer completes the card instead of waiting for a card that may never come")
+    assert.equal(taken.prompt, "edited elsewhere, whole")
+    assert.equal(taken.prompt2, "cut caption and more")
+    assert.equal(taken.introduction, "whole introduction")
+    assert.equal(taken.updated_at, "2026-12-10T11:00:00.000Z", "the texts are complete for the newer version")
+    assert.equal(taken.favorite, card.favorite, "what places the card in this view waits for the gallery's own rows")
+    assert.equal(taken.name, card.name)
+    assert.deepEqual(taken.tags, card.tags)
+    assert.equal(taken.stack_position, 2, "the card's place in the gallery stays")
+    assert.equal(taken.node_sort.sortName, "n", "the card's sort keys stay")
+    assert.deepEqual(taken.stack, card.stack, "the card's stack annotation stays")
+    const sameAgain = adapterModule.keepLoadedText(taken, cardRow("a", { updated_at: "2026-12-10T11:00:00.000Z", favorite: true }))
+    assert.equal(sameAgain.prompt, "edited elsewhere, whole", "the newer version's card row, when the sync brings it, keeps the texts")
+    assert.equal(sameAgain.favorite, true, "and brings its own fields")
+    const older = { ...fullRow("a", { updated_at: "2026-12-10T09:00:00.000Z" }), complete: true }
+    assert.equal(adapterModule.takeCompleteAnswer(card, older), card, "an older answer never lands on a newer card")
+    assert.equal(adapterModule.takeCompleteAnswer(card, cardRow("a")), card, "a card never completes a card")
+    const otherProject = { ...newer, project_id: "client" }
+    assert.equal(adapterModule.takeCompleteAnswer(card, otherProject), card, "another project's asset of the same id")
+    const loaded = { ...fullRow("a", { favorite: false }), complete: true }
+    assert.equal(adapterModule.takeCompleteAnswer(loaded, { ...fullRow("a", { prompt: "same version again" }), complete: true }), loaded, "the same version over a complete row changes nothing")
+    assert.equal(adapterModule.takeCompleteAnswer(loaded, older), loaded, "nor does an older one")
+    const overtaken = adapterModule.takeCompleteAnswer(loaded, newer)
+    assert.equal(overtaken.prompt, "edited elsewhere, whole", "a newer answer brings its texts over a row an older answer completed")
+    assert.equal(overtaken.updated_at, "2026-12-10T11:00:00.000Z")
+    assert.equal(overtaken.complete, true)
+    assert.equal(overtaken.favorite, false, "the row keeps its own fields")
+  })
+
+  it("lays a detail answer over its row unless the row is newer, keeping the row's gallery keys", () => {
+    const card = cardRow("a", { stack_position: 2, node_sort: { createdAt: "x", sortName: "n", searchScore: null }, stack: { id: "s1", name: "栈", count: 3, cover_asset_id: "a" } })
+    const same = { ...fullRow("a", { favorite: true }), complete: true }
+    const merged = adapterModule.mergeDetailAnswer(card, same)
+    assert.equal(merged.complete, true)
+    assert.equal(merged.prompt, "cut prompt and the rest of it")
+    assert.equal(merged.favorite, true, "the answer's own fields, as before")
+    assert.equal(merged.stack_position, 2, "the row's place in a stack stays")
+    assert.equal(merged.node_sort.sortName, "n", "the row's sort keys stay")
+    assert.deepEqual(merged.stack, card.stack, "the stack annotation stays")
+    const newerRow = cardRow("a", { updated_at: "2026-12-10T11:00:00.000Z", prompt: "cut newer prompt" })
+    assert.equal(adapterModule.mergeDetailAnswer(newerRow, same), newerRow, "a late answer never puts an older version over a newer card")
+    const newerComplete = { ...fullRow("a", { updated_at: "2026-12-10T11:00:00.000Z", prompt: "newer whole prompt" }), complete: true }
+    assert.equal(adapterModule.mergeDetailAnswer(newerComplete, same), newerComplete, "nor over a newer complete row")
+    const newerAnswer = { ...fullRow("a", { updated_at: "2026-12-10T11:00:00.000Z", prompt: "newer whole prompt" }), complete: true }
+    assert.equal(adapterModule.mergeDetailAnswer(card, newerAnswer).prompt, "newer whole prompt", "a newer answer replaces an older row")
+    const elsewhere = { ...same, project_id: "client" }
+    assert.equal(adapterModule.mergeDetailAnswer(card, elsewhere), card, "another project's asset of the same id")
   })
 
   it("shows 提示词2 on a card row from the server's verdict on the whole texts", () => {
@@ -259,6 +334,18 @@ describe("gallery card rows (MosaAsset.complete)", () => {
       id: "old", prompt: "same first part", source: { generation_request_prompt: "same first part and a different end" },
     })
     assert.equal(full.prompt2, "same first part and a different end", "full rows still compare the texts themselves")
+  })
+
+  it("reads only a non-empty text as the request prompt, as the card query does", () => {
+    const full = (source, business_fields = {}) => adapterModule.normalizeAsset({ id: "old", prompt: "the prompt", source, business_fields })
+    assert.equal(full({ generation_request_prompt: true }).prompt2, "", "a stray true is not a prompt")
+    assert.equal(full({ generation_request_prompt: 5 }).prompt2, "", "nor a number")
+    assert.equal(full({ generation_request_prompt: { text: "x" } }).prompt2, "", "nor an object")
+    assert.equal(full({ generation_request_prompt: ["x"] }).prompt2, "", "nor a list")
+    assert.equal(full({ generation_request_prompt: true }, { generation_request_prompt: "the business text" }).prompt2, "the business text",
+      "a non-text source value falls through to the business field")
+    assert.equal(full({ generation_request_prompt: "" }, { generation_request_prompt: 7 }).prompt2, "")
+    assert.equal(full({ generation_request_prompt: "the request" }).prompt2, "the request")
   })
 
   it("reads the single asset as complete whatever its own metadata says", async () => {

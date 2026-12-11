@@ -443,6 +443,7 @@ const english: Record<string, string> = {
   "无法发送反馈。内容不符合要求，请检查后重试。": "Couldn’t send feedback. Check the content and try again.",
   "无法发送反馈。请稍后重试。": "Couldn’t send feedback. Try again later.",
   "无法加载": "Couldn’t load",
+  "未能加载完整内容，这里只显示开头部分。": "Couldn’t load the full text. Only the beginning is shown.",
 
   // ── AI 助手（MCP）（区域五 SET-09）──
   "AI 助手（MCP）": "AI assistants (MCP)",
@@ -898,6 +899,8 @@ const english: Record<string, string> = {
   "包含的内容": "Include in export",
   "备注与标注": "Notes and annotations",
   "提示词与用户指令": "Prompts and instructions",
+  "无法加载完整提示词。关闭「提示词与用户指令」后可导出。": "Couldn’t load the full prompt. Turn off Prompts and instructions to export.",
+  "提示词正在加载，完成后即可导出。": "Loading the prompt. You can export once it’s ready.",
   "提示词与来源默认不导出。本地文件路径永远不会包含在导出中。": "Prompts and sources are excluded by default. Local file paths are never exported.",
   "还没有定稿": "No final versions yet",
   "选中一张素材，设为定稿后即可查看路径。": "Select an asset and mark it as final to see its path.",

@@ -73,6 +73,9 @@ export type InspectorDetailsProps = {
   recipeHistory: MosaRecipeHistory | null | undefined
   assets: MosaAsset[]
   inspectorFetchError: { versions: boolean; history: boolean; recipes: boolean }
+  /** `asset` is a gallery card row (MosaAsset.complete) whose complete row
+   * could not be read after the retries: its texts are openings only. */
+  completeTextFailed?: boolean
   /** Further sections of the same asset; they scroll with the rest of the details. */
   children?: React.ReactNode
 }
@@ -87,7 +90,7 @@ export function InspectorDetails(props: InspectorDetailsProps) {
     promptVariant, setPromptVariant, promptEdit, setPromptEdit,
     expandedPrompt, setExpandedPrompt, shownPrompt, startPromptEdit, savePrompt, promptNoticeInfo,
     expandedInstruction, setExpandedInstruction, expandedIntro, setExpandedIntro,
-    recipeHistory, assets, inspectorFetchError,
+    recipeHistory, assets, inspectorFetchError, completeTextFailed = false,
   } = props
   // 备注 editor. The draft is bound to the asset it was opened for and lives
   // in assetNoteDrafts, not only here: the editor saves when it loses focus,
@@ -328,6 +331,9 @@ export function InspectorDetails(props: InspectorDetailsProps) {
                 />
                 {promptVariant === 1 && promptNoticeInfo && promptNoticeInfo.key !== "webPromptUnavailable" && (
                   <p className="prompt-provenance">{tr(promptNoticeInfo.text)}</p>
+                )}
+                {completeTextFailed && !asset.complete && (
+                  <p className="prompt-provenance" role="status">{tr("未能加载完整内容，这里只显示开头部分。")}</p>
                 )}
               </>
             )}

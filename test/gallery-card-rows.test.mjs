@@ -5,10 +5,11 @@
 // cards never changes which rows a page holds, in what order, with which
 // cursors and totals — on every page path the gallery uses.
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import test from "node:test";
+import { join, resolve } from "node:path";
+import test, { before } from "node:test";
 import { createSqliteAssetStore } from "../lib/sqlite-asset-store.mjs";
 import { CARD_TEXT_LIMIT, cutCardText } from "../lib/sqlite-store/asset-records.mjs";
 import { deferTestPathRemoval } from "./test-cleanup.mjs";
@@ -22,6 +23,21 @@ const LONG_CAPTION = "A harbor at dusk, 雾气 😀 ".repeat(80);
 const SHORT_PROMPT = "paper lantern harbor";
 
 const codePoints = (text) => [...text].length;
+
+// The renderer's own reading of a row (web/gravityport/src/mosa-api.ts), so
+// what a card shows is checked against what its full row shows, not against
+// a copy of the rule.
+let adapter;
+before(async () => {
+  const repositoryRoot = resolve(import.meta.dirname, "..");
+  const out = await mkdtemp(join(tmpdir(), "mosa-gallery-card-rows-adapter-"));
+  deferTestPathRemoval(out, { recursive: true, force: true });
+  execFileSync(join(repositoryRoot, "node_modules", ".bin", "tsc"), [
+    join(repositoryRoot, "web", "gravityport", "src", "mosa-api.ts"), "--outDir", out, "--module", "esnext", "--target", "es2022",
+    "--moduleResolution", "bundler", "--skipLibCheck",
+  ], { stdio: "pipe" });
+  adapter = await import(join(out, "mosa-api.js"));
+});
 
 async function seededStore(t) {
   const root = await mkdtemp(join(tmpdir(), "mosa-gallery-card-rows-"));
@@ -117,11 +133,16 @@ function assertCardOf(card, full, label) {
   }
   assert.equal(card.request_prompt_differs === true, requestPromptDiffers(full), `${label}: 提示词2 verdict on the whole texts`);
   if (!requestPromptDiffers(full)) assert.equal("request_prompt_differs" in card, false, `${label}: no verdict key when they do not differ`);
+  const shownFull = adapter.normalizeAsset(full, full.project_id);
+  const shownCard = adapter.normalizeAsset(card, card.project_id, { cardList: true });
+  assert.equal(shownCard.prompt2, cutCardText(shownFull.prompt2), `${label}: the card shows the full row's 提示词2, cut`);
 }
 
-/** normalizeAsset's 提示词2 rule (web/gravityport/src/mosa-api.ts) on a full row. */
+/** Whether the full row's 提示词2 is its request prompt: the first non-empty
+ * text of source, then business fields, while it differs from the prompt. */
 function requestPromptDiffers(full) {
-  const request = String(full.source?.generation_request_prompt || full.business_fields?.generation_request_prompt || "");
+  const request = [full.source?.generation_request_prompt, full.business_fields?.generation_request_prompt]
+    .find((value) => typeof value === "string" && value !== "") ?? "";
   return Boolean(request) && request.trim() !== String(full.prompt || "").trim();
 }
 
@@ -220,6 +241,15 @@ test("a card says whether the request prompt differs, judged on the whole texts"
     "req-none": { source: { type: "web-chatgpt" } },
     "req-false-source": { source: { type: "web-chatgpt", generation_request_prompt: false }, business_fields: { generation_request_prompt: prompt } },
     "req-zero-source": { source: { type: "web-chatgpt", generation_request_prompt: 0 }, business_fields: { generation_request_prompt: "B" } },
+    // Stray non-text values (older API writers): only a text is a prompt, on
+    // the card and on the full row alike.
+    "req-true-source": { source: { type: "web-chatgpt", generation_request_prompt: true }, business_fields: { generation_request_prompt: prompt } },
+    "req-true-only": { source: { type: "web-chatgpt", generation_request_prompt: true } },
+    "req-number-source": { source: { type: "web-chatgpt", generation_request_prompt: 5 }, business_fields: { generation_request_prompt: `${prompt} 数字之后不同` } },
+    "req-real-only": { source: { type: "web-chatgpt", generation_request_prompt: 1.5 } },
+    "req-object-source": { source: { type: "web-chatgpt", generation_request_prompt: { text: "x" } }, business_fields: { generation_request_prompt: prompt } },
+    "req-array-business": { source: { type: "web-chatgpt" }, business_fields: { generation_request_prompt: ["x"] } },
+    "req-blank-source": { source: { type: "web-chatgpt", generation_request_prompt: " \u3000 " }, business_fields: { generation_request_prompt: prompt } },
   };
   for (const [assetId, extra] of Object.entries(cases)) {
     await store.createAsset({ assetId, imagePath, prompt, ...extra });
@@ -232,6 +262,8 @@ test("a card says whether the request prompt differs, judged on the whole texts"
   assert.deepEqual(verdicts, {
     "req-late": true, "req-padded": false, "req-early": true, "req-business": true, "req-empty-source": false, "req-none": false,
     "req-false-source": false, "req-zero-source": true,
+    "req-true-source": false, "req-true-only": false, "req-number-source": true, "req-real-only": false,
+    "req-object-source": false, "req-array-business": false, "req-blank-source": true,
   });
   const zero = cardRows.find((card) => card.id === "req-zero-source");
   assert.equal(zero.source.generation_request_prompt, 0, "a stray non-text value stays as the full row has it");

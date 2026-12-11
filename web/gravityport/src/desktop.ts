@@ -161,12 +161,34 @@ export function desktopAPI(): ElectronAPI | null {
 }
 
 /**
+ * One sequence for every clipboard write in the window. A copy that must
+ * read something first (a gallery card's complete text, see
+ * copyCompleteText in App) takes a turn when it starts and writes only if
+ * its turn is still the latest when the text arrives: any copy started
+ * after it — in the gallery, the inspector, the version canvas, a settings
+ * card, or the system's ⌘C — wins, whichever finishes first. Every write
+ * takes a turn, so no writer can be overwritten by an older one.
+ */
+let clipboardTurn = 0
+
+export function takeClipboardTurn(): number {
+  clipboardTurn += 1
+  return clipboardTurn
+}
+
+export function isClipboardTurn(turn: number): boolean {
+  return turn === clipboardTurn
+}
+
+/**
  * Plain-text copy that works in the packaged app: the desktop bridge writes
  * the system clipboard directly, while navigator.clipboard can be refused
  * there (the extension-folder 复制位置 button silently did nothing). The
- * browser API stays the fallback for source/browser mode.
+ * browser API stays the fallback for source/browser mode. Takes a clipboard
+ * turn (takeClipboardTurn).
  */
 export async function writeTextToClipboard(text: string): Promise<void> {
+  takeClipboardTurn()
   const api = desktopAPI()
   if (api?.writeClipboardText) {
     const result = await api.writeClipboardText(text) as { ok?: boolean } | undefined
