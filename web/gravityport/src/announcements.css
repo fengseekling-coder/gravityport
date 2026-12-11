@@ -7,6 +7,14 @@
 .app .announcement-modal .announcement-body {
   overflow-wrap: anywhere;
 }
+/* Announcement text is written once and shown as is: keep the last line of a
+   paragraph from ending on one or two characters. */
+.app .announcement-modal h3,
+.app .announcement-modal .announcement-body,
+.app .announcement-notice-title,
+.app .announcement-notice-body {
+  text-wrap: pretty;
+}
 /* Plain text with the sender's line breaks; a long body scrolls inside the
    dialog instead of pushing the buttons off a short window. */
 .app .announcement-modal .announcement-body {
