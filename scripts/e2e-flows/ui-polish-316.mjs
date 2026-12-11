@@ -155,7 +155,12 @@ export async function run(ctx) {
     expect(en.sidebarJimeng === true, "English sidebar has no Jimeng group row");
     expect(en.sidebarChineseGone === true, "English sidebar still shows 即梦");
     expect(en.vendorChip === "Jimeng", `English vendor chip is ${JSON.stringify(en.vendorChip)}`);
-    expect(en.rolelessTitle === "Reference image 1", `English role-less reference title is ${JSON.stringify(en.rolelessTitle)}`);
+    // The number follows whichever list the inspector has: the asset's own
+    // references, or the recipe snapshot's, which keeps them in canonical
+    // (digest) order. Gallery card rows carry no references, so on a slow
+    // runner the snapshot can come first. Only the translation is checked.
+    expect(/^Reference image [12]$/.test(en.rolelessTitle || ""), `English role-less reference title is ${JSON.stringify(en.rolelessTitle)} (all: ${JSON.stringify(en.referenceTitles)})`);
+    expect(en.untranslatedReferenceTitle === false, `an English reference title is still Chinese: ${JSON.stringify(en.referenceTitles)}`);
     expect(en.roleTitle === "草图", `English role reference title must stay raw, got ${JSON.stringify(en.roleTitle)}`);
     if (problems.length) throw new Error(`ui-polish-316: ${problems.join("; ")} — ${JSON.stringify({ zh, en })}`);
     return {
@@ -378,6 +383,8 @@ function enScenes(config) {
         const buttons = Array.from(document.querySelectorAll(".details .reference-thumbnail"));
         return buttons.length >= 2 ? buttons.map((button) => button.getAttribute("title")) : null;
       }, "reference titles");
+      scenes.referenceTitles = titles;
+      scenes.untranslatedReferenceTitle = titles.some((title) => /^参考图/.test(title || ""));
       scenes.rolelessTitle = titles.find((title) => /^Reference image \d+$/.test(title || "")) || null;
       scenes.roleTitle = titles.includes("草图") ? "草图" : null;
 
