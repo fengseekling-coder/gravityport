@@ -211,6 +211,9 @@ const english: Record<string, string> = {
   "MOSA 已更名为 GravityPort": "MOSA is now GravityPort",
   "素材、设置和浏览器扩展均保持不变，无需任何操作。": "Assets, settings, and the browser extension are unchanged. No action is needed.",
   "好": "OK",
+  // 远程公告（弹窗与轻提示）：公告自己的标题、正文、链接文字由公告文件按中英文提供，这里只有界面固定文字。
+  "公告": "Announcement",
+  "了解详情": "Learn more",
   "素材库升级检查未通过": "Library upgrade check failed",
   "GravityPort 可以继续使用。升级前的备份已保留，请勿删除，并在「设置 > 反馈」中报告此问题。": "GravityPort can still be used. A backup from before the upgrade has been kept. Don’t delete it, and report this issue in Settings > Feedback.",
   "在访达中显示备份": "Show backup in Finder",
