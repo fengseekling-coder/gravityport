@@ -349,6 +349,36 @@ test("the orphan sweep stops quietly when the store is closed at a yield", async
   assert.equal(outcome.skipped, true);
 });
 
+// PR #377 CI: runtime stop waits on these two before it closes the store, so
+// they must stop at a yield on its signal, not only once the store is closed
+// (runtime stop went from ~40 ms to ~0.5 s locally and past 3 s on CI).
+test("the startup derivative scan stops at a yield once its signal is aborted and queues nothing", async (t) => {
+  const { store, raw } = await openStore(t, { count: 300 });
+  const jobs = () => raw.prepare("SELECT asset_id, status, updated_at FROM derivative_jobs ORDER BY asset_id").all();
+  const before = jobs();
+  const abort = new AbortController();
+  abort.abort();
+  assert.equal(await store.enqueueMissingDerivatives({ mode: "startup", signal: abort.signal }), 0);
+  assert.deepEqual(jobs(), before);
+});
+
+test("the derivative orphan sweep stops at a yield once its signal is aborted and removes nothing", async (t) => {
+  const { store } = await openStore(t, { count: 450 });
+  const strayDir = store.thumbnailsDir("default");
+  await mkdir(strayDir, { recursive: true });
+  const stray = join(strayDir, "stray-orphan.webp");
+  await writeFile(stray, "orphan");
+  const abort = new AbortController();
+  abort.abort();
+  const outcome = await store.cleanupOrphanedDerivativeFiles({ olderThanMs: 0, signal: abort.signal });
+  assert.equal(outcome.skipped, true);
+  assert.equal(outcome.reason, "stopped");
+  assert.equal(await readFile(stray, "utf8"), "orphan");
+  // Without a signal the same sweep does remove it.
+  const full = await store.cleanupOrphanedDerivativeFiles({ olderThanMs: 0 });
+  assert.equal(full.removed, 1);
+});
+
 test("the tag search probe stops when told the database is closed", async (t) => {
   const { raw } = await openStore(t, { count: 300 });
   const original = globalThis.setImmediate;

@@ -249,7 +249,7 @@ export interface SqliteAssetStore {
   emptyTrash(projectId?: string): Promise<{ removed: number; failed: Array<Record<string, unknown>>; partial: boolean }>;
   cleanupPermanentDeletionStaging(): Promise<{ removed: number; failed: number }>;
   cleanupOrphanedManagedFiles(options?: { olderThanMs?: number; includeDerivatives?: boolean }): Promise<{ removed: number; failed: number }>;
-  cleanupOrphanedDerivativeFiles(options?: { olderThanMs?: number }): Promise<{ removed: number; failed: number }>;
+  cleanupOrphanedDerivativeFiles(options?: { olderThanMs?: number; signal?: AbortSignal | null }): Promise<{ removed: number; failed: number; skipped?: boolean; reason?: string }>;
   isAssetActive(projectId: string, assetId: string): Promise<boolean>;
   withAssetLifecycleLock<T>(projectId: string, assetId: string, task: () => Promise<T>): Promise<T>;
   duplicateAsset(projectId: string, assetId: string): Promise<StoredAsset>;
