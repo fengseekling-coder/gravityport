@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { mkdtemp, mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,9 +12,10 @@ import {
   DERIVED_PROMPT_SEARCH_KIND_VERSION,
   derivePromptSearchKindsBatched,
   ensurePromptSearchKindTable,
+  PROMPT_SEARCH_KIND_WALK_SQL,
   searchKindConditionSql,
 } from "../lib/sqlite-store/prompt-search-kind.mjs";
-import { openDatabase } from "../lib/sqlite-store/schema.mjs";
+import { CURRENT_SCHEMA_VERSION, openDatabase } from "../lib/sqlite-store/schema.mjs";
 import { uniquePngBytes } from "./helpers/unique-image.mjs";
 import { deferTestPathRemoval } from "./test-cleanup.mjs";
 
@@ -78,12 +80,13 @@ function fieldsDatabase(t) {
       category TEXT NOT NULL, tags_text TEXT NOT NULL, PRIMARY KEY (project_id, id)
     );
   `);
+  ensurePromptSearchKindTable(database);
   return database;
 }
 
-// No marker in this table set, so the condition is (structured fields OR the
-// prompt's kind); every prompt is empty, which names no kind — what is left is
-// the structured half alone, in SQL.
+// No stored kinds in this table set, so the condition is (structured fields,
+// then the prompt's kind); every prompt is empty, which names no kind — what
+// is left is the structured half alone, in SQL.
 function assertFieldsAgree(database, rows) {
   const insert = database.prepare(`
     INSERT INTO assets (project_id, id, asset, prompt, skill, style, theme, group_name, category, tags_text)
@@ -282,7 +285,7 @@ test("kind searches return the same assets whether kinds are stored, missing, ha
   database.prepare("UPDATE library_meta SET value = 'stale-rule' WHERE key = ?").run(DERIVED_PROMPT_SEARCH_KIND_MARKER);
   await assertKindResults(store, ids, "stale rule");
   await deriveUntil(database, 2);
-  assert.equal(marker(database), `pending:${DERIVED_PROMPT_SEARCH_KIND_VERSION}`, "an interrupted re-derivation stays pending");
+  assert.ok(marker(database).startsWith(`pending:${DERIVED_PROMPT_SEARCH_KIND_VERSION}:`), "an interrupted re-derivation stays pending");
   await assertKindResults(store, ids, "re-derivation interrupted");
   const rederived = await derivePromptSearchKindsBatched(database, { batchSize: 4 });
   assert.ok(rederived.recomputed > 0, "the re-derivation rewrote stale kinds");
@@ -357,7 +360,7 @@ test("another rule taking a re-derivation over stops this one, and searches stay
 test("a library from before stored kinds upgrades in place, fills in the background, and stays put after", async (t) => {
   const { store, database, ids } = await kindFixture(t, 14, 19);
   store.close();
-  database.exec("DROP TRIGGER assets_prompt_search_kind_clear; DROP TABLE asset_prompt_search_kinds;");
+  dropStoredKinds(database);
   database.prepare("DELETE FROM library_meta WHERE key = ?").run(DERIVED_PROMPT_SEARCH_KIND_MARKER);
   const libraryDir = join(database.name, "..");
   const reopened = createSqliteAssetStore({ projectRoot: join(libraryDir, ".."), managerDir: join(libraryDir, "..", "mosa"), libraryDir });
@@ -376,6 +379,143 @@ test("a library from before stored kinds upgrades in place, fills in the backgro
   const objects = database.prepare("SELECT type, name FROM sqlite_master WHERE name LIKE '%prompt_search_kind%' ORDER BY name").all();
   assert.deepEqual(objects, [
     { type: "table", name: "asset_prompt_search_kinds" },
-    { type: "trigger", name: "assets_prompt_search_kind_clear" },
+    { type: "trigger", name: "assets_prompt_search_kind_delete" },
+    { type: "trigger", name: "assets_prompt_search_kind_insert" },
+    { type: "trigger", name: "assets_prompt_search_kind_update" },
   ]);
+});
+
+// What a library looks like to a build from before stored kinds.
+function dropStoredKinds(database) {
+  database.exec(`
+    DROP TRIGGER assets_prompt_search_kind_update;
+    DROP TRIGGER assets_prompt_search_kind_insert;
+    DROP TRIGGER assets_prompt_search_kind_delete;
+    DROP TABLE asset_prompt_search_kinds;
+  `);
+  database.prepare("DELETE FROM library_meta WHERE key = ?").run(DERIVED_PROMPT_SEARCH_KIND_MARKER);
+}
+
+async function expectedKindHits(store, ids, query) {
+  const kind = assetSearchKind(query);
+  const assets = await Promise.all(ids.map((id) => store.getAsset("default", id)));
+  return new Set(assets.filter((asset) => assetMatchesSearchKind(asset, kind)).map((asset) => asset.id));
+}
+
+test("a re-derivation restores the marker only if no other walk took it over, even one with the same rule", async (t) => {
+  const { store, database, ids } = await kindFixture(t, 12, 23);
+  database.prepare("UPDATE library_meta SET value = 'stale-rule' WHERE key = ?").run(DERIVED_PROMPT_SEARCH_KIND_MARKER);
+  let batches = 0;
+  await derivePromptSearchKindsBatched(database, {
+    batchSize: 4,
+    onBatchCommitted: () => {
+      batches += 1;
+      if (batches !== 1) return;
+      // Meanwhile another rule re-derives the whole library (every kind now
+      // follows that rule), and then an opener with this walk's own rule marks
+      // a re-derivation of its own as pending and stops part way.
+      database.prepare("UPDATE asset_prompt_search_kinds SET kind = 'poster'").run();
+      database.prepare("UPDATE library_meta SET value = ? WHERE key = ?").run(`pending:${DERIVED_PROMPT_SEARCH_KIND_VERSION}`, DERIVED_PROMPT_SEARCH_KIND_MARKER);
+    },
+  });
+  assert.equal(batches, 1, "the walk stops at its next page instead of finishing someone else's walk");
+  assert.notEqual(marker(database), DERIVED_PROMPT_SEARCH_KIND_VERSION, "and never restores the marker over kinds it did not compute");
+  await assertKindResults(store, ids, "taken over by the same rule");
+  await derivePromptSearchKindsBatched(database, { batchSize: 4 });
+  assert.equal(marker(database), DERIVED_PROMPT_SEARCH_KIND_VERSION);
+  assert.deepEqual(assertStoredKindsCorrect(database, "re-derived after the takeover"), { assets: ids.length, stored: ids.length });
+  await assertKindResults(store, ids, "re-derived after the takeover");
+});
+
+test("a kind search reads the marker in the same snapshot as the stored kinds", async (t) => {
+  const { store, database, ids } = await kindFixture(t, 12, 29);
+  for (const query of ["icon", "poster", "海报"]) {
+    const params = {};
+    const condition = searchKindConditionSql(database, { alias: "a", kind: assetSearchKind(query), kindParam: "kind", params });
+    const select = database.prepare(`SELECT a.id FROM assets a WHERE a.project_id = 'default' AND ${condition}`).pluck();
+    // Built while the marker was this rule's; another rule then marks its
+    // re-derivation as pending and rewrites the stored kinds before the
+    // statement runs.
+    database.prepare("UPDATE library_meta SET value = 'pending:another-rule' WHERE key = ?").run(DERIVED_PROMPT_SEARCH_KIND_MARKER);
+    database.prepare("UPDATE asset_prompt_search_kinds SET kind = CASE kind WHEN 'icon' THEN 'logo' ELSE 'icon' END").run();
+    assert.deepEqual(new Set(select.all(params)), await expectedKindHits(store, ids, query), `results for ${query}`);
+    database.prepare("UPDATE library_meta SET value = ? WHERE key = ?").run(DERIVED_PROMPT_SEARCH_KIND_VERSION, DERIVED_PROMPT_SEARCH_KIND_MARKER);
+    database.prepare("DELETE FROM asset_prompt_search_kinds").run();
+    await derivePromptSearchKindsBatched(database, { batchSize: 4 });
+  }
+});
+
+test("direct writes that move, delete or reuse an asset key never leave a stale kind", async (t) => {
+  const { store, database, ids } = await kindFixture(t, 6, 31);
+  const [moved, deleted, replaced] = ids;
+  const prompt = (id) => database.prepare("SELECT prompt FROM assets WHERE project_id = 'default' AND id = ?").pluck().get(id);
+  // Only possible with foreign keys off: other tables refer to the key.
+  database.pragma("foreign_keys = OFF");
+  try {
+    database.prepare("UPDATE assets SET id = ? WHERE project_id = 'default' AND id = ?").run(`${moved}-moved`, moved);
+    assert.equal(storedKinds(database).has(moved), false, "a moved key drops the kind under the old key");
+    assert.equal(storedKinds(database).has(`${moved}-moved`), false, "and stores none under the new key");
+    database.prepare("DELETE FROM assets WHERE project_id = 'default' AND id = ?").run(deleted);
+    assert.equal(storedKinds(database).has(deleted), false, "a delete without the cascade still drops the kind");
+    const before = prompt(replaced);
+    database.prepare("INSERT OR REPLACE INTO assets SELECT * FROM assets WHERE project_id = 'default' AND id = ?").run(replaced);
+    assert.equal(prompt(replaced), before);
+    assert.equal(storedKinds(database).has(replaced), false, "a row inserted under a reused key starts without a kind");
+  } finally {
+    database.pragma("foreign_keys = ON");
+  }
+  assertStoredKindsCorrect(database, "after direct writes");
+  // A raw key change also strands the text index, so the kind filter is
+  // checked on its own here, over every asset row.
+  const live = ids.filter((id) => id !== moved && id !== deleted).concat(`${moved}-moved`);
+  for (const query of QUERIES) {
+    const params = {};
+    const condition = searchKindConditionSql(database, { alias: "a", kind: assetSearchKind(query), kindParam: "kind", params });
+    const actual = new Set(database.prepare(`SELECT a.id FROM assets a WHERE a.project_id = 'default' AND ${condition}`).pluck().all(params));
+    assert.deepEqual(actual, await expectedKindHits(store, live, query), `after direct writes: kind filter for ${query}`);
+  }
+});
+
+test("the background walks seek each page on the assets primary key", async (t) => {
+  const { database } = await kindFixture(t, 2, 41);
+  for (const [name, sql] of Object.entries(PROMPT_SEARCH_KIND_WALK_SQL)) {
+    const plan = database.prepare(`EXPLAIN QUERY PLAN ${sql}`).all("p", "x", 200).map((row) => row.detail);
+    const assetsStep = plan.find((detail) => /\bassets\b|\ba\b USING/.test(detail) && !/asset_prompt_search_kinds/.test(detail));
+    assert.match(assetsStep ?? "", /^SEARCH .*\(\(project_id,id\)>\(\?,\?\)\)/, `${name} walk: ${plan.join(" | ")}`);
+  }
+});
+
+test("an open that loses the upgrade race to an older build still creates the stored kinds", async (t) => {
+  const { store, database, ids } = await kindFixture(t, 4, 37);
+  store.close();
+  // The library as the older build last left it, one schema version back.
+  dropStoredKinds(database);
+  database.prepare("UPDATE library_meta SET value = ? WHERE key = 'schema_version'").run(String(CURRENT_SCHEMA_VERSION - 1));
+  const databasePath = database.name;
+  // The older build takes the upgrade lock first and commits the bump while
+  // this build waits for the lock (it read the old version before).
+  const holder = spawn(process.execPath, ["-e", `
+    const Database = require("better-sqlite3");
+    const db = new Database(process.argv[1]);
+    db.exec("BEGIN IMMEDIATE");
+    db.prepare("UPDATE library_meta SET value = ? WHERE key = 'schema_version'").run(process.argv[2]);
+    process.stdout.write("locked\\n");
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2500);
+    db.exec("COMMIT");
+    db.close();
+  `, databasePath, String(CURRENT_SCHEMA_VERSION)], { cwd: process.cwd(), stdio: ["ignore", "pipe", "inherit"] });
+  const exited = new Promise((resolve) => holder.on("exit", resolve));
+  await new Promise((resolve, reject) => {
+    holder.stdout.on("data", (chunk) => { if (String(chunk).includes("locked")) resolve(); });
+    holder.on("exit", (code) => reject(new Error(`lock holder exited early (${code})`)));
+  });
+  const libraryDir = join(databasePath, "..");
+  const reopened = createSqliteAssetStore({ projectRoot: join(libraryDir, ".."), managerDir: join(libraryDir, "..", "mosa"), libraryDir });
+  t.after(() => reopened.close());
+  assert.equal(await exited, 0);
+  assert.equal(database.prepare("SELECT value FROM library_meta WHERE key = 'schema_version'").pluck().get(), String(CURRENT_SCHEMA_VERSION));
+  assert.equal(marker(database), DERIVED_PROMPT_SEARCH_KIND_VERSION, "the losing open still creates the table");
+  await reopened.updateMetadata("default", ids[0], { prompt: `poster wall: ${SUFFIX_WORDS.join(" ")}` });
+  assert.equal(storedKinds(database).get(ids[0]), "poster", "and writes go on storing kinds");
+  await assertKindResults(reopened, ids, "after the lost race");
 });
