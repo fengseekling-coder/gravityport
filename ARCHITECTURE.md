@@ -375,6 +375,13 @@ SQLite 数据库路径为 `<库目录>/mosa.db`（默认库目录按上文
   code point 的非 ASCII 子串候选，用于避免中文等短词退化为全库 `LIKE` 扫描；
   最终筛选与排序语义仍由普通资产查询负责。该索引是本地派生数据，不是 embedding
   或语义搜索索引，可由资产元数据重新构建。
+- `asset_prompt_search_kinds`：每个素材 Prompt 的主导类别，供按类别搜索（「海报」「logo」
+  「包装」等）使用，免得每翻一页都把候选的整段 Prompt 交给 JavaScript 判断。写入 Prompt 时
+  计算；没有对应行时，搜索当场读 Prompt 判断，结果不变。Prompt 被不认识这张表的写入方
+  （旧版本、更新前就在运行的 MCP 进程）改动时，触发器删掉对应行；后台维护按主键分页补齐。
+  `library_meta` 的 `derived:prompt_search_kind` 记录这些值依据的规则版本（含别名表和区域
+  大小写规则的指纹），版本对不上时整库改按 Prompt 判断，直到后台重算完成。名称、标签等
+  结构化字段的类别判断在 SQL 里完成，只有大小写折叠可能不一致的少数字符仍交给 JavaScript。
 
 升级拷贝与升级后检查（`lib/schema-upgrade-backup.mjs`、`lib/schema-upgrade-verify.mjs`、
 `lib/schema-backup-cleanup.mjs`）：每次真实的 schema 升级都先 `VACUUM INTO` 拍一份
