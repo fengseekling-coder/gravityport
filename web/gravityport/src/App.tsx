@@ -99,6 +99,7 @@ import { Sidebar } from "./Sidebar"
 import {
   INSPECTOR_SECONDARY_DELAY_MS, createInspectorSecondaryCache, startInspectorSecondaryLoad, type InspectorSecondaryLoad,
 } from "./inspector-secondary"
+import { createViewPending, viewPendingDimmed, type ViewPendingPhase } from "./view-pending"
 
 type Scope = "all" | "favorite" | "unorganized" | "trash"
 
@@ -1653,14 +1654,23 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   const viewState = galleryViewState({ cardsViewKey, requestedViewKey, loadFailed: !loading && loadError !== null })
   const cardsStale = viewState !== "live"
   // A wait that ends within a beat should not flash anything: the dimming and
-  // the loading line show up only after 200 ms. A failed read shows at once.
-  const [pendingShown, setPendingShown] = useState(false)
-  useEffect(() => {
-    if (viewState !== "loading") { setPendingShown(false); return }
-    const timer = window.setTimeout(() => setPendingShown(true), 200)
-    return () => window.clearTimeout(timer)
-  }, [viewState, requestedViewKey])
-  const pendingVisible = viewState === "failed" || (viewState === "loading" && pendingShown)
+  // the loading line show up only after 350 ms, and once up they stay for at
+  // least 300 ms, also when the view arrives sooner (view-pending.ts). A
+  // failed read shows at once. Only a wait over cards that stay on screen
+  // counts: with no cards the loading line sits in the empty grid instead.
+  const [pendingPhase, setPendingPhase] = useState<ViewPendingPhase>("idle")
+  const [viewPending] = useState(() => createViewPending({ onChange: setPendingPhase }))
+  const pendingWanted = viewState === "loading" && assets.length > 0
+  useEffect(() => { viewPending.update(pendingWanted, requestedViewKey) }, [viewPending, pendingWanted, requestedViewKey])
+  useEffect(() => () => viewPending.dispose(), [viewPending])
+  // The view is already in, and the dimming and the line still hold for the
+  // rest of their minimum time (or fade out): the cards are the new view's,
+  // interactive from the start. Read from the phase as it stands in the very
+  // render that lands the view ("visible" still, the controller moves it on
+  // right after), so nothing blinks between the wait and the hold.
+  const pendingTail = viewState === "live" && !loading
+    && (pendingPhase === "visible" || pendingPhase === "held" || pendingPhase === "fading")
+  const pendingVisible = viewState === "failed" || (viewPendingDimmed(pendingPhase) && (viewState === "loading" || pendingTail))
   // The same question for event handlers, read from the refs the load effect
   // flips the moment a switch starts (state would lag a render behind).
   const cardsLiveNow = () => committedViewKeyRef.current !== "" && committedViewKeyRef.current === viewKeyRef.current
@@ -6712,7 +6722,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
           <>
           <div
             ref={bindGrid}
-            className={`asset-grid${staleWithCards && pendingVisible ? " view-pending" : ""}`}
+            className={`asset-grid${(staleWithCards || pendingTail) && pendingVisible ? " view-pending" : ""}`}
             style={{
               gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`,
             }}
@@ -6855,7 +6865,10 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
             )}
             <div ref={sentinelRef} aria-hidden="true" />
           </div>
-          {staleWithCards && viewStatus && <div className="gallery-view-status" data-shown={pendingVisible ? "true" : "false"}>{viewStatus}</div>}
+          {((staleWithCards && viewStatus) || (!staleWithCards && pendingTail))
+            && <div className="gallery-view-status" data-shown={pendingVisible ? "true" : "false"} data-settled={staleWithCards ? undefined : "true"}>
+              {staleWithCards ? viewStatus : <div className="empty-state" role="status">{tr("正在加载…")}</div>}
+            </div>}
           {showToTop && (
             <button
               className="gallery-to-top"
