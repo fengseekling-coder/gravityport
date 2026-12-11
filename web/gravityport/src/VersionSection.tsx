@@ -19,6 +19,8 @@ export type VersionSectionProps = {
   fillNamed: (text: string, values: Record<string, string | number>) => string
   versions: MosaVersionRow[] | null
   generationHistory: MosaGenerationHistory | null
+  /** The history request has not answered yet: "none" is not known. */
+  historyPending?: boolean
   versionRounds: ConversationRounds
   inspectorFetchError: { versions: boolean; history: boolean; recipes: boolean }
   relationBusy: boolean
@@ -42,7 +44,7 @@ export type VersionSectionProps = {
 export function VersionSection(props: VersionSectionProps) {
   const {
     asset, selected, project, language, tr, fillNamed,
-    versions, generationHistory, versionRounds, inspectorFetchError,
+    versions, generationHistory, historyPending = false, versionRounds, inspectorFetchError,
     relationBusy, relationDrafts, newRelation, showAllRelationChoices, versionTreeOpen,
     setVersionTreeOpen, setNewRelation, setRelationDrafts, setShowAllRelationChoices,
     timeLabel, relationPairLine, roundText, selectHistoryAsset, mutateRelation, providerDisplayLabel,
@@ -122,7 +124,9 @@ export function VersionSection(props: VersionSectionProps) {
                 })}
               {inspectorFetchError.history
                 ? <span className="muted">{tr("无法加载")}</span>
-                : !generationHistory?.events?.length && <span className="muted">{tr("暂无生成记录")}</span>}
+                // Not read yet is not "none": the line keeps its place and
+                // says nothing until the history answers.
+                : !generationHistory?.events?.length && <span className="muted" data-pending={historyPending ? "true" : undefined} aria-hidden={historyPending ? true : undefined}>{tr("暂无生成记录")}</span>}
             </div>
             {treeOpen && (() => {
               // Every block below renders the same thumbnail rows as the list

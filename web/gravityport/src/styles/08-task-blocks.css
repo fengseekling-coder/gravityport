@@ -389,8 +389,9 @@ body.gp-card-dragging .toast {
 
 /* Operation targets: a view switch that has not returned (or failed) leaves
    the previous view's cards on screen. The grid is inert in the markup, so
-   they take no click, focus or key; after a short wait they dim, and the
-   loading line or the error with 重试 floats over them. */
+   they take no click, focus or key; after a wait of 350 ms they dim, and the
+   loading line or the error with 重试 floats over them (view-pending.ts: up
+   for at least 300 ms once shown, fading in and out at the control duration). */
 .app .asset-grid {
   transition: opacity var(--duration-control) var(--ease-out);
 }.app .asset-grid.view-pending {
@@ -417,6 +418,10 @@ body.gp-card-dragging .toast {
   box-shadow: var(--ui-shadow);
 }.app .gallery-view-status[data-shown="true"] .empty-state {
   pointer-events: auto;
+}/* The view is already in (the line only holds out its minimum time and fades
+   away): the cards under it take the pointer. */
+.app .gallery-view-status[data-settled="true"] .empty-state {
+  pointer-events: none;
 }
 
 /* The move-to-trash confirmation names what it will move: the file for one
