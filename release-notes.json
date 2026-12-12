@@ -1,62 +1,62 @@
 {
   "schema": 2,
   "unreleased": {
-    "zh": {
-      "new": [
-        "新增即梦桌面版收录：在即梦桌面版开启「自动保存到本地」后，新作品会自动进入素材库，并按会话或画布项目归入堆叠；桌面版不提供提示词，在网页版使用扩展时会自动补上。"
-      ],
-      "improved": [
-        "加快返回最近浏览过的视图：立即显示原来的内容和位置，离开期间新增或改动的素材随后自动补入。",
-        "加快按素材类型搜索时的翻页速度，并减少这类搜索占用的内存，例如搜索「海报」「Logo」「照片」。",
-        "加快批量移到回收站、撤销和从回收站恢复。",
-        "缩短启动后图库首屏的显示时间。",
-        "加快 AI 助手通过 MCP 进行的第一次搜索。",
-        "降低浏览和搜索后的内存占用，提示词较长的素材库下降更明显；关闭窗口在后台运行时同样占用更少。",
-        "导入或生成缩略图结束约一分钟后，释放图片处理占用的内存。",
-        "降低后台收录服务长时间运行后的内存占用。",
-        "降低首次打开较旧的大型素材库时的内存峰值。",
-        "加快新版本的更新提醒，发布后约 15 分钟内即可收到；电脑唤醒、解锁屏幕或恢复联网后也会及时检查。",
-        "加快选中素材和打开大堆叠的速度，收录了大量 Flow 作品的素材库不再短暂卡顿。",
-        "加快进入堆叠、点按堆叠和连续切换素材时的响应。",
-        "消除进入分组和大堆叠时的短暂卡顿，包括电脑内存紧张和应用刚启动的情况。",
-        "调整视图切换时的加载提示：短暂等待不再显示提示，出现后也不再一闪而过。"
-      ],
-      "fixed": [
-        "通过 MCP 连接的 AI 工具退出时，图库不再整页重新加载。",
-        "参考图按添加顺序编号，详情栏加载过程中编号不再变化。",
-        "用键盘删除素材时，确认框的焦点落在「移到回收站」上且不显示焦点框，回车即可确认；按 Tab 后才出现焦点框。",
-        "缩略图生成完成时，详情栏里的长提示词和用户指令不再短暂退回开头部分。"
-      ]
-    },
-    "en": {
-      "new": [
-        "Added Jimeng desktop capture: with Auto-save to local turned on in the Jimeng desktop app, new works join the library and are stacked by session or canvas project. The desktop app provides no prompts; the extension fills them in on the web version."
-      ],
-      "improved": [
-        "Sped up returning to a recently viewed gallery: its content and position show at once, and assets added or changed in the meantime are filled in afterwards.",
-        "Sped up paging through searches for an asset type, such as poster, logo or photo, and reduced the memory these searches use.",
-        "Sped up moving many assets to Trash, undoing it and restoring them from Trash.",
-        "Shortened the time before the gallery appears after launch.",
-        "Sped up the first search an AI assistant runs through MCP.",
-        "Reduced memory use after browsing and searching, most noticeably in libraries with long prompts, including while running in the background with the window closed.",
-        "Released the memory used for image processing about a minute after imports or thumbnail generation finish.",
-        "Reduced the memory the background capture service uses after running for a long time.",
-        "Lowered the memory peak the first time an older, large library is opened.",
-        "Sped up update reminders so a new version is offered within about 15 minutes of its release, with a check after the computer wakes, the screen unlocks or the connection returns.",
-        "Sped up selecting an asset and opening a large stack, with no more brief freezes in libraries that hold many Flow captures.",
-        "Sped up entering a stack, clicking a stack and moving quickly between assets.",
-        "Removed the brief freeze when entering a group or a large stack, including on a computer low on memory and shortly after launch.",
-        "Adjusted the loading indicator for view switches: short waits show nothing, and the indicator no longer flashes by."
-      ],
-      "fixed": [
-        "Fixed the gallery reloading in full whenever an AI tool connected over MCP closed.",
-        "Fixed reference image numbers shifting while the inspector loads; they now follow the order the references were added in.",
-        "Fixed the move-to-Trash confirmation opening with focus on “Don’t ask again”; it now opens on Move to Trash without a focus ring, so Enter confirms, and the ring shows after Tab is pressed.",
-        "Fixed the inspector briefly dropping long prompts and instructions back to their opening when a thumbnail finishes."
-      ]
-    }
+    "zh": {},
+    "en": {}
   },
   "releases": [
+    {
+      "version": "0.3.21",
+      "date": "2026-12-12",
+      "zh": {
+        "new": [
+          "新增应用内公告，重要通知以对话框或侧栏底部提示的形式显示。"
+        ],
+        "improved": [
+          "消除进入分组和大堆叠、选中素材时的短暂卡顿，电脑内存紧张或应用刚启动时也不再出现。",
+          "缩短启动后图库首屏的显示时间。",
+          "加快返回最近浏览过的视图，原来的内容和位置立即显示，期间新增或改动的素材随后补入。",
+          "加快批量移到回收站、撤销和从回收站恢复。",
+          "加快按素材类型搜索时的翻页，例如搜索「海报」「Logo」「照片」。",
+          "加快 AI 助手通过 MCP 进行的第一次搜索。",
+          "降低浏览和搜索时的内存占用，提示词较长的素材库下降更明显。",
+          "降低关闭窗口在后台运行、收录服务长时间运行和图片处理结束后的内存占用。",
+          "降低首次打开较旧的大型素材库时的内存峰值。",
+          "加快新版本的更新提醒，发布后约 15 分钟内即可收到；电脑唤醒、解锁屏幕或恢复联网后也会检查。",
+          "调整视图切换时的加载提示：短暂等待不再显示，显示后至少停留片刻，不再一闪而过。"
+        ],
+        "fixed": [
+          "通过 MCP 连接的 AI 工具退出时，图库不再整页重新加载。",
+          "参考图按添加顺序编号，详情栏加载过程中编号不再变化。",
+          "用键盘删除素材时，确认框默认选中「移到回收站」，按回车即可确认；对话框打开时不再显示焦点框。",
+          "缩略图生成完成时，详情栏里的长提示词和用户指令不再短暂退回开头部分。"
+        ]
+      },
+      "en": {
+        "new": [
+          "Added in-app announcements: important notices appear as a dialog or as a notice at the bottom of the sidebar."
+        ],
+        "improved": [
+          "Removed the brief freeze when entering a group or a large stack and when selecting an asset, including on a computer low on memory and shortly after launch.",
+          "Shortened the time before the gallery appears after launch.",
+          "Sped up returning to a recently viewed gallery, which now shows its content and position at once and fills in assets added or changed in the meantime.",
+          "Sped up moving many assets to Trash, undoing it and restoring them from Trash.",
+          "Sped up paging through searches for an asset type, such as poster, logo or photo.",
+          "Sped up the first search an AI assistant runs through MCP.",
+          "Reduced memory use while browsing and searching, most noticeably in libraries with long prompts.",
+          "Reduced memory use while running in the background with the window closed, after the capture service has run for a long time, and after image processing finishes.",
+          "Lowered the memory peak the first time an older, large library is opened.",
+          "Sped up update reminders so a new version is offered within about 15 minutes of its release, with a check after the computer wakes, the screen unlocks or the connection returns.",
+          "Adjusted the loading indicator for view switches: short waits show nothing, and once shown it stays briefly instead of flashing by."
+        ],
+        "fixed": [
+          "Fixed the gallery reloading in full whenever an AI tool connected over MCP closed.",
+          "Fixed reference image numbers shifting while the inspector loads; they now follow the order the references were added in.",
+          "Made the move-to-Trash confirmation open on Move to Trash, so Enter confirms, and removed the focus ring dialogs showed when they opened.",
+          "Fixed the inspector briefly dropping long prompts and instructions back to their opening when a thumbnail finishes."
+        ]
+      }
+    },
     {
       "version": "0.3.20",
       "date": "2026-12-09",
