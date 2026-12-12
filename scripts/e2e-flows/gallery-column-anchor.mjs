@@ -584,7 +584,10 @@ function scenes(config) {
     // ── F: a small group (30 cards, uneven shapes), selected anchor ──
     {
       await setColumns(4);
-      navButton(config.groupName).click();
+      // The group row comes from the sidebar's counts read, which can land
+      // after the cards on a slow runner.
+      const groupRow = await waitFor(() => { try { return navButton(config.groupName); } catch { return null; } }, "the sidebar lists the group");
+      groupRow.click();
       await waitFor(() => loaded() === config.groupTotal, "group view loads");
       await settle("group view");
       log.group = [];

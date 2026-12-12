@@ -117,9 +117,28 @@ function pageSource({ coverId, groupName }) {
       const button = Array.from(document.querySelectorAll('nav button'))
         .find((candidate) => Array.from(candidate.querySelectorAll(':scope > span')).some((span) => span.textContent.trim() === label));
       if (!button) throw new Error('nav button not found: ' + label + ' | nav rows: '
-        + Array.from(document.querySelectorAll('nav button')).map((row) => row.textContent.trim()).join(','));
+        + Array.from(document.querySelectorAll('nav button')).map((row) => row.textContent.trim()).join(',')
+        + ' | navigation reads: ' + navigationReads());
       return button;
     };
+    // Each /api/navigation request as start-end ms since page load and its
+    // status, so a missing sidebar row tells a slow read from a failed one.
+    const navigationReads = () => performance.getEntriesByType('resource')
+      .filter((entry) => entry.name.includes('/api/navigation'))
+      .map((entry) => Math.round(entry.startTime) + '-' + Math.round(entry.responseEnd) + 'ms:' + (entry.responseStatus || '?'))
+      .join(' ') || 'none';
+    // The sidebar's group rows come from the counts read, which the server
+    // answers off its main thread and which can land after the cards on a
+    // slow runner. Wait for the row; on timeout throw what navButton saw.
+    async function waitForNav(label, timeoutMs = 20000) {
+      const deadline = Date.now() + timeoutMs;
+      let lastError = null;
+      while (Date.now() < deadline) {
+        try { return navButton(label); } catch (error) { lastError = error; }
+        await sleep(100);
+      }
+      throw lastError;
+    }
     const key = (init) => document.body.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init }));
 
     // Loading has ended (no 正在加载…) and the loaded count held steady, then two
@@ -246,7 +265,7 @@ function pageSource({ coverId, groupName }) {
     const pickId = pick.getAttribute('data-asset-id');
     pick.click();
     await waitFor(() => selectedId() === pickId, 'root card selected (step 0)');
-    navButton('${groupName}').click();
+    (await waitForNav('${groupName}')).click();
     await waitFor(() => loaded() === ${GROUP_MEMBERS}, 'group view loads (step 0)');
     await settle('group view (step 0)');
     navButton('所有素材').click();
@@ -464,7 +483,7 @@ function pageSource({ coverId, groupName }) {
     await settle('after 待整理 round-trip');
     const g5afterUnorganized = measure();
     assertSamePosition(g5before, g5afterUnorganized, '待整理 round-trip');
-    navButton('${groupName}').click();
+    (await waitForNav('${groupName}')).click();
     await waitFor(() => loaded() === ${GROUP_MEMBERS}, 'group view loads');
     await settle('group view');
     const groupTop = Math.round(grid().scrollTop);

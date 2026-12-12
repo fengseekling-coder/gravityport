@@ -7,7 +7,7 @@
 import { PAGE_WAIT_SOURCE } from "./_shared.mjs";
 
 export const name = "view-pending-minimum";
-export const description = "a switch answered within 80 ms shows no indicator -> a switch held past 350 ms dims the cards and shows the line, never before 350 ms -> the list lands 60 ms after the indicator came up: the cards are live at once, the indicator stays up for at least 300 ms in all, then fades and leaves the tree";
+export const description = "a switch answered within 80 ms shows no indicator -> a switch held past 350 ms dims the cards and shows the line, never before 350 ms -> the list is released as soon as the indicator is up: the cards are live at once, the indicator never leaves before they land and, when they land within its 300 ms minimum, is still up then; it stays up for at least 300 ms in all, then fades and leaves the tree";
 
 export async function run(ctx) {
   await ctx.prepare();
@@ -93,14 +93,20 @@ ${PAGE_WAIT_SOURCE}
     checks.indicatorWaitsForThreshold = up.t - clickedAt >= 340;
     checks.cardsInertWhileWaiting = up.inert === true;
 
-    // 3) The list lands 60 ms after the indicator came up.
-    await sleep(60);
+    // 3) The list is released as soon as the indicator is up. Within the
+    // 300 ms minimum the cards go live under a still-shown indicator. A slow
+    // runner can land later (CI once took 354 ms from the indicator to the
+    // landing); the indicator then rightly goes with the landing, so the
+    // "still up" case only applies to a landing within the minimum. Either
+    // way the indicator must not leave before the cards land.
     const releasedAt = performance.now();
     held.release();
     const live = await waitFor(() => firstAfter(releasedAt, (entry) => entry.view === 'live' || entry.inert === false), 'the new view lands');
     checks.newCardsLiveAtOnce = live.inert === false;
-    checks.indicatorStillUpWhenTheViewLands = live.shown === true && live.dimmed === true;
     notes.landedAfterUpMs = Math.round(live.t - up.t);
+    notes.landedWithinMinimum = live.t - up.t < 280;
+    checks.indicatorStillUpWhenTheViewLands = notes.landedWithinMinimum ? live.shown === true && live.dimmed === true : true;
+    checks.indicatorHeldUntilTheViewLands = !timeline.some((entry) => entry.t >= up.t && entry.t < live.t && (!entry.shown || !entry.dimmed));
     await waitFor(() => cardIds().length >= 1 && grid()?.dataset.viewState === 'live', 'the cards of the new view are in');
     const chip = document.querySelector('.gallery-view-status .empty-state');
     checks.lineLetsThePointerThrough = !chip || getComputedStyle(chip).pointerEvents === 'none';
