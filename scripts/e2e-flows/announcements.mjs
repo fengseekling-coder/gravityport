@@ -19,7 +19,8 @@
 //     opens the announcement's own https address (the QA screen guard logs
 //     QA_UI_SUPPRESSED: openExternal instead of opening a browser) and the
 //     dialog closes; 好 closes the next one without opening anything;
-//   - then the notices: a quiet card that does not take focus, does not
+//   - then the notices: a quiet card at the top of the sidebar footer (above
+//     the settings button, inside the sidebar) that does not take focus, does not
 //     disappear on its own, ignores Escape, steps aside while the settings
 //     window is open and returns when it closes; its link button works like
 //     the dialog's; × closes it; the en-only notice never shows in zh;
@@ -206,8 +207,25 @@ export async function run(ctx) {
         buttons: Array.from(notice.querySelectorAll('button')).map((button) => (button.getAttribute('aria-label') || button.textContent).trim()),
         borders: Array.from(notice.querySelectorAll('button')).map((button) => getComputedStyle(button).borderTopWidth),
         alertAlsoUp: Boolean(document.querySelector('.announcement-modal')),
+        placement: (() => {
+          const rect = (node) => { const r = node.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom }; };
+          const sidebar = document.querySelector('.sidebar');
+          const footer = document.querySelector('.sidebar-footer');
+          const userButton = footer && footer.querySelector('.user-button');
+          return {
+            inFooter: Boolean(footer && footer.contains(notice) && footer.firstElementChild === notice),
+            notice: rect(notice), sidebar: sidebar && rect(sidebar), userButton: userButton && rect(userButton),
+            position: getComputedStyle(notice).position,
+          };
+        })(),
       };
     })()`);
+    // The notice is a card at the top of the sidebar footer: inside the sidebar, above the settings button.
+    const place = notice1.placement;
+    expect(place.inFooter && place.position === "static" && place.sidebar && place.userButton
+      && place.notice.left >= place.sidebar.left && place.notice.right <= place.sidebar.right
+      && place.notice.bottom <= place.userButton.top && place.notice.top >= place.sidebar.top,
+      `notice sits in the sidebar footer above the settings button: ${JSON.stringify(place)}`);
     expect(notice1.role === "status" && !notice1.veil && !notice1.alertAlsoUp, `notice is a status card without a veil: ${JSON.stringify(notice1)}`);
     expect(notice1.body === "轻提示正文\n<b>不是 HTML</b>" && notice1.bodyElements === 0 && !notice1.hasBold, "notice body is plain text");
     expect(!notice1.focusInside, "the notice does not take focus");

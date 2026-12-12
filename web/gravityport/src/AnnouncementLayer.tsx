@@ -104,9 +104,11 @@ function AnnouncementAlert({ announcement, tr, onDismiss }: BodyProps) {
   )
 }
 
-// 轻提示：提示条（.toast）那一族的表面，底部居中、不抢焦点、不自动消失。
-// 第一行是图标、标题和右上角的关闭，正文和链接按钮缩进到标题下面。出现时在
-// --announcement-notice-height 里报出自己的高度，普通提示条据此上移，两者不重叠。
+// 轻提示：放在左侧导航栏的固定底栏里、更新提示和设置按钮上方，宽度随导航栏；
+// 不抢焦点、不自动消失。第一行是图标、标题和右上角的关闭，正文和链接按钮缩进到
+// 标题下面。位置由 App 决定（作为 Sidebar 的 announcementNotice 传入）。
+// 窗口窄到导航栏放不下卡片时（720px 以下）它浮到画廊左下角，普通提示条要让到
+// 它上方，所以出现时在 --announcement-notice-height 里报出自己的高度。
 function AnnouncementNotice({ announcement, tr, onDismiss }: BodyProps) {
   const titleId = useId()
   const bodyId = useId()

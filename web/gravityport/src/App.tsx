@@ -6363,6 +6363,9 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         importDroppedFiles={importDroppedFiles}
         openGroupMenu={openGroupMenu}
         openLearningLibraryMenu={openLearningLibraryMenu}
+        announcementNotice={announcements.current?.level === "notice"
+          ? <AnnouncementLayer announcement={announcements.current} tr={tr} onDismiss={announcements.dismiss} />
+          : null}
       />
       <GroupDialogs
         groupRename={groupRename} setGroupRename={setGroupRename}
@@ -7109,7 +7112,8 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         tr={tr}
         fillNamed={fillNamed}
       />
-      <AnnouncementLayer announcement={announcements.current} tr={tr} onDismiss={announcements.dismiss} />
+      {/* The alert is a window-level dialog; a notice lives in the sidebar footer (passed to Sidebar above). */}
+      <AnnouncementLayer announcement={announcementAlertOpen ? announcements.current : null} tr={tr} onDismiss={announcements.dismiss} />
       {activeImportReview && !importReviewBlocked && (
         <div
           className="modal-layer import-review-layer"

@@ -21,6 +21,7 @@ let tempRoot;
 let layerSource;
 let hookSource;
 let appSource;
+let sidebarSource;
 
 before(async () => {
   tempRoot = await mkdtemp(join(tmpdir(), "mosa-announcement-layer-"));
@@ -48,10 +49,11 @@ before(async () => {
   await writeFile(outFile, output.find((chunk) => chunk.type === "chunk").code);
   ({ render } = await import(pathToFileURL(outFile).href));
 
-  [layerSource, hookSource, appSource] = await Promise.all([
+  [layerSource, hookSource, appSource, sidebarSource] = await Promise.all([
     readFile(join(uiRoot, "src", "AnnouncementLayer.tsx"), "utf8"),
     readFile(join(uiRoot, "src", "use-announcements.ts"), "utf8"),
     readFile(join(uiRoot, "src", "App.tsx"), "utf8"),
+    readFile(join(uiRoot, "src", "Sidebar.tsx"), "utf8"),
   ]);
 });
 after(async () => {
@@ -196,5 +198,16 @@ describe("announcement interaction contract (source pins)", () => {
     assert.match(hookSource, /dialog\[open\]/);
     assert.match(hookSource, /attributeFilter: \["open"\]/);
     assert.match(hookSource, /overlayOpen: gate\.overlayOpen \|\| nativeDialogOpen/);
+  });
+  it("the alert stays a window-level dialog; a notice goes into the sidebar footer above the update line", () => {
+    assert.match(appSource, /<AnnouncementLayer announcement=\{announcementAlertOpen \? announcements\.current : null\}/);
+    assert.match(appSource, /announcementNotice=\{announcements\.current\?\.level === "notice"\s+\? <AnnouncementLayer announcement=\{announcements\.current\}/);
+    assert.equal((appSource.match(/<AnnouncementLayer /g) || []).length, 2);
+    const footer = sidebarSource.slice(sidebarSource.indexOf('<div className="sidebar-footer">'));
+    assert.ok(footer.indexOf("{announcementNotice}") > 0, "the notice is rendered in the footer");
+    assert.ok(footer.indexOf("{announcementNotice}") < footer.indexOf("update-ready-slot"), "above the update-ready line");
+    // Only a narrow window floats the notice over the gallery; the toast then steps above it.
+    assert.match(appSource, /announcements\.current\?\.level === "notice" \? "toast toast-above-notice" : "toast"/);
+    assert.match(layerSource, /setProperty\("--announcement-notice-height"/);
   });
 });

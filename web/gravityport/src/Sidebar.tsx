@@ -1,4 +1,4 @@
-// Sidebar JSX (brandbar, project switcher, main nav, group sections, update-ready line, settings button) moved out of App.tsx (task 441). Pure moves; no behavior changes.
+// Sidebar JSX (brandbar, project switcher, main nav, group sections, announcement notice, update-ready line, settings button) moved out of App.tsx (task 441). Pure moves; no behavior changes.
 // Task 459: third section 学习库 below 我的分组 — library rows take card drops
 // (加入, never move) and carry their own right-click menu; the section, its
 // rows and the card-drop target all vanish with the entry switch off.
@@ -34,6 +34,9 @@ export type SidebarProps = {
   importDroppedFiles: (dataTransfer: DataTransfer | null, groupName?: string) => void
   openGroupMenu: (name: string, x: number, y: number) => void
   openLearningLibraryMenu: (id: string, name: string, x: number, y: number) => void
+  // A remote announcement notice (batch 2026-12-11b): sits at the top of the
+  // fixed footer, above the update-ready line and the settings button.
+  announcementNotice: React.ReactNode
 }
 
 export function Sidebar(props: SidebarProps) {
@@ -42,6 +45,7 @@ export function Sidebar(props: SidebarProps) {
     navigation, expandedSections, setExpandedSections, createNamedGroup, createLearningLibrary,
     updateReadyLine, restartPending, restartToUpdate, installationId, setSettings,
     preview, settings, importDroppedFiles, openGroupMenu, openLearningLibraryMenu,
+    announcementNotice,
   } = props
   return (
       <aside className="sidebar">
@@ -205,6 +209,7 @@ export function Sidebar(props: SidebarProps) {
           )}
         </div>
         <div className="sidebar-footer">
+          {announcementNotice}
           {updateReadyLine && (
             <div className="update-ready-slot">
               <button
