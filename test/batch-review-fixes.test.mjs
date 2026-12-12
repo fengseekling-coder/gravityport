@@ -291,13 +291,13 @@ test("scans over sparse rowids do not run one query per gap, and they search by 
   const { store, raw } = await openStore(t, { count: 3 });
   raw.prepare("UPDATE assets SET rowid = 3000000 WHERE id = 'r2'").run();
   const seen = recordRowidQueries(t);
-  await store.listNavigationStats("default");
+  assert.equal((await store.listNavigationStats("default")).total, 3);
   await store.enqueueMissingDerivatives({ mode: "startup" });
   assert.ok(seen.length < 60, `window queries on a library with three rows: ${seen.length}`);
   const navigation = seen.filter((entry) => /SUM\(CASE/.test(entry.source));
   const derivative = seen.filter((entry) => /mosa_media_kind/.test(entry.source));
-  assert.ok(navigation.length >= 1 && derivative.length >= 1, "both scans were observed");
-  for (const entry of navigation) assert.match(planOf(raw, entry), /SEARCH a USING (COVERING )?INDEX \w+ \(project_id=\?/);
+  assert.equal(navigation.length, 0, "navigation aggregates must never run on the service thread");
+  assert.ok(derivative.length >= 1, "the derivative scan was observed");
   for (const entry of derivative) {
     const plan = planOf(raw, entry);
     assert.match(plan, /USING INTEGER PRIMARY KEY \(rowid>\?/, plan);
