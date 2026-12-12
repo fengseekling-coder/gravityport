@@ -9,6 +9,14 @@
 // second on a library with long lineages, in front of the images the same
 // click is waiting for. A selection that changes again inside the delay never
 // sends them at all, and an asset read a moment ago answers from the cache.
+//
+// The card a view picks by itself (the first one after entering a stack or a
+// group) is not a click at all: nobody is waiting for its sections, and the
+// moment the view opens is when the local service is busiest with the page,
+// the navigation counts and the first screen's pictures. Its sections wait for
+// the first screen to settle (a quiet minimum, then an idle slice of the main
+// thread, at most a fixed time later). The first thing the user does with it
+// (a click on it, a menu) puts it back on the click rules.
 
 import type { MosaGenerationHistory, MosaRecipeHistory, MosaVersionHistory, MosaVersionRow } from "./mosa-api"
 
@@ -16,6 +24,15 @@ import type { MosaGenerationHistory, MosaRecipeHistory, MosaVersionHistory, Mosa
  * read. Longer than a stack page's first screen takes to arrive on a cold
  * disk, shorter than a pause a person reads as "nothing is happening". */
 export const INSPECTOR_SECONDARY_DELAY_MS = 200
+
+/** The card a view picked by itself reads its sections no sooner than this
+ * after the selection: past the page, the counts and the detail request, and
+ * most of the time the first screen's pictures take to show on a cold disk. */
+export const INSPECTOR_SECONDARY_IMPLICIT_MIN_MS = 500
+/** After that quiet minimum, the read waits for an idle slice of the main
+ * thread, but never longer than this: the sections must not stay empty because
+ * the page keeps animating. */
+export const INSPECTOR_SECONDARY_IMPLICIT_IDLE_TIMEOUT_MS = 1000
 
 /** An answer is reused for this long at most, whatever else happens to it. */
 export const INSPECTOR_SECONDARY_TTL_MS = 30_000
@@ -106,6 +123,30 @@ export type InspectorSecondaryHooks = {
 type TimerApi = {
   set(callback: () => void, ms: number): unknown
   clear(handle: unknown): void
+  /** Run `callback` when the main thread is idle, at the latest after
+   * `timeoutMs`. */
+  idle?(callback: () => void, timeoutMs: number): unknown
+  clearIdle?(handle: unknown): void
+}
+
+type IdleScope = {
+  requestIdleCallback?: (callback: () => void, options?: { timeout: number }) => number
+  cancelIdleCallback?: (handle: number) => void
+}
+
+const defaultTimers: TimerApi = {
+  set: (callback, ms) => setTimeout(callback, ms),
+  clear: handle => clearTimeout(handle as ReturnType<typeof setTimeout>),
+  idle(callback, timeoutMs) {
+    const scope = globalThis as IdleScope
+    if (typeof scope.requestIdleCallback === "function") return { idle: scope.requestIdleCallback(() => callback(), { timeout: timeoutMs }) }
+    return { timer: setTimeout(callback, 0) }
+  },
+  clearIdle(handle) {
+    const entry = handle as { idle?: number; timer?: ReturnType<typeof setTimeout> }
+    if (entry.idle !== undefined) (globalThis as IdleScope).cancelIdleCallback?.(entry.idle)
+    if (entry.timer !== undefined) clearTimeout(entry.timer)
+  },
 }
 
 /**
@@ -114,24 +155,32 @@ type TimerApi = {
  * flight; nothing is handed over after it ran. `flush` starts the read now
  * when the delay is still running (a person acting on this asset needs its
  * lineage), and `pending` says the generation history has not answered yet.
+ * `promote` puts a load that waits on the idle rule (see `idle` below) on the
+ * click rule: the user took the card the app had picked, so the sections follow
+ * `delayMs` from now.
  * `historyAnswer` settles with the history once it lands, or with null when
  * the read failed or was cancelled; it never rejects.
  */
 export type InspectorSecondaryLoad = {
   cancel(): void
   flush(): void
+  promote(): void
   readonly pending: boolean
   historyAnswer(): Promise<MosaGenerationHistory | null>
 }
 
 export function startInspectorSecondaryLoad({
   delayMs,
+  idle,
   reread,
   fetchers,
   hooks,
-  timers = { set: (callback, ms) => setTimeout(callback, ms), clear: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>) },
+  timers = defaultTimers,
 }: {
   delayMs: number
+  /** Not a click: wait `minMs`, then an idle slice of the main thread (at most
+   * `timeoutMs` more) instead of `delayMs`. */
+  idle?: { minMs: number; timeoutMs: number }
   /** The same selection read again (the library changed under it): errors
    * leave the sections as they are. */
   reread: boolean
@@ -142,12 +191,20 @@ export function startInspectorSecondaryLoad({
   const controller = new AbortController()
   const { signal } = controller
   let timer: unknown = null
+  let idleHandle: unknown = null
+  let onIdleRule = Boolean(idle)
   let historyAnswered = false
   let settleHistory: (history: MosaGenerationHistory | null) => void = () => {}
   const historyAnswer = new Promise<MosaGenerationHistory | null>(resolve => { settleHistory = resolve })
 
+  const stopWaiting = () => {
+    if (timer !== null) { timers.clear(timer); timer = null }
+    if (idleHandle !== null) { timers.clearIdle?.(idleHandle); idleHandle = null }
+  }
   const run = () => {
     timer = null
+    idleHandle = null
+    onIdleRule = false
     const answers: Partial<InspectorSecondary> = {}
     const answered = new Set<InspectorSecondarySection>()
     let failed = false
@@ -186,18 +243,32 @@ export function startInspectorSecondaryLoad({
     }).catch(error => fail("recipes", error))
   }
 
-  if (delayMs > 0) timer = timers.set(run, delayMs)
+  if (idle) {
+    timer = timers.set(() => {
+      timer = null
+      idleHandle = timers.idle ? timers.idle(run, idle.timeoutMs) : timers.set(run, 0)
+      // Without an idle API the run is a plain timer: keep it cancellable.
+      if (!timers.idle) { timer = idleHandle; idleHandle = null }
+    }, idle.minMs)
+  } else if (delayMs > 0) timer = timers.set(run, delayMs)
   else run()
   return {
     cancel() {
-      if (timer !== null) { timers.clear(timer); timer = null }
+      stopWaiting()
       controller.abort()
       settleHistory(null)
     },
     flush() {
-      if (timer === null) return
-      timers.clear(timer)
+      if (timer === null && idleHandle === null) return
+      stopWaiting()
       run()
+    },
+    promote() {
+      if (!onIdleRule || (timer === null && idleHandle === null)) return
+      onIdleRule = false
+      stopWaiting()
+      if (delayMs > 0) timer = timers.set(run, delayMs)
+      else run()
     },
     get pending() { return !signal.aborted && !historyAnswered },
     historyAnswer: () => historyAnswer,

@@ -1114,8 +1114,30 @@ export async function fetchAssetSelectionPage(
 }
 
 export async function fetchAsset(project: string, id: string, signal?: AbortSignal) {
+  return (await fetchAssetDetail(project, id, signal)).asset
+}
+
+/** The recipe history a full asset row carries (the same snapshots the
+ * `/recipes` endpoint answers: both are built by sqliteRecipeHistory), or
+ * undefined when the row has none (a store without recipe snapshots, which
+ * answers `/recipes` with an error). */
+export function recipeHistoryOfRow(row: JsonValue, project = "default"): MosaRecipeHistory | undefined {
+  if (!Array.isArray(row.recipe_snapshots) || !row.id) return undefined
+  const history: MosaRecipeHistory & { asset_id: string; project_id: string } = {
+    project_id: String(row.project_id || project),
+    asset_id: String(row.id),
+    snapshots: row.recipe_snapshots as MosaRecipeHistory["snapshots"],
+  }
+  if (typeof row.active_recipe_snapshot_id === "string") history.active_snapshot_id = row.active_recipe_snapshot_id
+  return history
+}
+
+/** The asset plus the recipe history its row carries: the inspector shows the
+ * references from it without asking `/recipes` for what it just received. */
+export async function fetchAssetDetail(project: string, id: string, signal?: AbortSignal): Promise<{ asset: MosaAsset; recipes: MosaRecipeHistory | undefined }> {
   const data = await requestJson<{ asset?: JsonValue }>(`/api/assets/${e(project)}/${e(id)}`, { signal })
-  return normalizeAsset(data.asset || {}, project)
+  const row = data.asset || {}
+  return { asset: normalizeAsset(row, project), recipes: recipeHistoryOfRow(row, project) }
 }
 
 // ─── Incremental sync endpoints (review 2-6) ────────────────────────────────

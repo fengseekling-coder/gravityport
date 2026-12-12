@@ -252,10 +252,22 @@ function zhScenes(config) {
       // Scene 2: all three inspector fetches answer 500. The UI must show
       // 无法加载 everywhere the empty texts used to pretend "no data".
       const realFetch = window.fetch;
+      // The recipe snapshots normally come with the asset's own row; a row
+      // without them (a store that keeps none) is what sends /recipes, so the
+      // detail answer loses them here for the 500 on /recipes to matter.
       window.fetch = (input, init) => {
         const url = typeof input === "string" ? input : String(input && input.url || "");
         if (url.includes("/versions") || url.includes("/generation-history") || url.includes("/recipes")) {
           return Promise.resolve(new Response("{}", { status: 500 }));
+        }
+        const isDetail = (!init || !init.method || init.method === "GET") && /^\/api\/assets\/[^/]+\/[^/]+$/.test(new URL(url, location.href).pathname);
+        if (isDetail) {
+          return realFetch.call(window, input, init).then(async (response) => {
+            if (!response.ok) return response;
+            const body = await response.clone().json();
+            if (body && body.asset) { delete body.asset.recipe_snapshots; delete body.asset.active_recipe_snapshot_id; }
+            return new Response(JSON.stringify(body), { status: response.status, headers: { "content-type": "application/json" } });
+          });
         }
         return realFetch.call(window, input, init);
       };

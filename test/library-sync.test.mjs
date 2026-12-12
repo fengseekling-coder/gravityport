@@ -589,6 +589,39 @@ describe("library-sync controller", () => {
     assert.deepEqual(ids(h.commits[0].cards), ["a2", "a1"]);
   });
 
+  it("a sync asked for during a load and again when it ends reads the journal once", async () => {
+    let loading = false;
+    const h = createHarness({ paused: () => loading });
+    h.library.addAsset("a1");
+    await h.sync.ensureBaseline("default");
+    // A view switch: the page commits while the load still holds syncs back,
+    // then the load ends and asks again.
+    loading = true;
+    await h.loadPage(["a1"]);
+    assert.equal(h.sync.stats()["change-requests"] ?? 0, 0);
+    loading = false;
+    h.sync.schedule();
+    await h.settle();
+    assert.equal(h.sync.stats()["change-requests"], 1, "one read of the journal, not one per ask");
+    assert.equal(h.sync.stats()["no-new-changes"], 1);
+    assert.equal(h.sync.stats().pendingAfterPause, undefined);
+  });
+
+  it("a change that lands while the held-back sync runs is still merged", async () => {
+    let loading = false;
+    const h = createHarness({ paused: () => loading });
+    h.library.addAsset("a1");
+    await h.sync.ensureBaseline("default");
+    loading = true;
+    await h.loadPage(["a1"]);
+    loading = false;
+    h.sync.schedule();
+    h.library.addAsset("a2");
+    h.sync.schedule();
+    await h.settle();
+    assert.deepEqual(ids(h.commits.at(-1).cards), ["a2", "a1"]);
+  });
+
   it("derivative-only changes outside the loaded window trigger no gallery-rows", async () => {
     const h = createHarness();
     h.library.addAsset("a1");

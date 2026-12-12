@@ -261,6 +261,12 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
     }
     if (baseline == null) return
     running = true
+    // A sync asked for while the gallery was loading is this run: it reads the
+    // journal after the baseline as it stands now, so nothing the pause held
+    // back is left over. Keeping the flag made every view switch (the page
+    // commit asks during the load, the load's end asks again) read the journal
+    // a second time when the first read found nothing new.
+    pendingAfterPause = false
     try {
       await yieldToRender()
       for (;;) {
