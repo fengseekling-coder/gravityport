@@ -65,7 +65,7 @@ import {
   type UpdateUiState,
 } from "./app-lifecycle"
 import {
-  fetchAssetPage, fetchAssetSelectionPage, fetchAsset, fetchNavigation, fetchLibraryLocation, fetchHealth,
+  fetchAssetPage, fetchAssetSelectionPage, fetchAsset, fetchAssetDetail, fetchNavigation, fetchLibraryLocation, fetchHealth,
   fetchProjects, fetchAssetVersions, fetchAssetGenerationHistory, setAssetsFavorite, setAssetsCurated,
   toggleAssetFavorite, updateAssetMetadata, uploadVideoPoster, moveAssetsToTrash, setAssetsGroup,
   createGroup, renameGroup, recolorGroup, reorderGroups, fetchGroupStats, deleteGroupKeepingAssets, mergeGroups, fetchRawGroupAssets,
@@ -702,6 +702,10 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   // needs its lineage right now (the card menu) can start it without waiting
   // for the selection to settle.
   const secondaryLoadRef = useRef<{ key: string; load: InspectorSecondaryLoad } | null>(null)
+  // The recipe history the inspected asset's own detail row carried, with the
+  // text epoch it was read in: the recipes section takes it instead of asking
+  // `/recipes` for the same snapshots.
+  const detailRecipesRef = useRef<{ key: string; epoch: number; recipes: MosaRecipeHistory } | null>(null)
   // A prompt edit or version canvas started on a card row (MosaAsset.complete
   // false) waits here until the inspected row is complete, then starts from
   // that very row; a selection or project change drops it. Each start is its
@@ -1507,8 +1511,14 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     if (!selected) return
     const controller = new AbortController()
     const epoch = textEpochRef.current
-    trackDetailRequest(project, selected, fetchAsset(project, selected, controller.signal).then(full => {
+    trackDetailRequest(project, selected, fetchAssetDetail(project, selected, controller.signal).then(({ asset: full, recipes }) => {
       if (controller.signal.aborted || epoch !== textEpochRef.current) return null
+      if (recipes) {
+        detailRecipesRef.current = { key: `${project}\u0000${selected}`, epoch: detailEpoch, recipes }
+        // Stamped with its owner (resolveReferences), so it shows for this
+        // asset only; the references need no second request.
+        setRecipeHistory(recipes)
+      }
       // Never an older version over a newer row (mergeDetailAnswer).
       setAssets(old => old.map(item => item.id === full.id ? mergeDetailAnswer(item, full) : item))
       // Read in this epoch: a reload may keep it.
@@ -1552,6 +1562,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       setHistoryPending(true)
     }
     const readAtEpoch = inspectorSecondaryCache.epoch()
+    const loadEpoch = detailEpoch
     // A card the view picked by itself is nobody's click: its sections wait
     // for the first screen to settle (see inspector-secondary.ts).
     const implicit = implicitFocusRef.current === selected
@@ -1562,7 +1573,15 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       fetchers: {
         versions: signal => fetchAssetVersions(project, selected, signal),
         history: signal => fetchAssetGenerationHistory(project, selected, signal),
-        recipes: signal => fetchAssetRecipes(project, selected, signal),
+        recipes: async signal => {
+          // The detail row carries the recipe snapshots: wait for the detail
+          // request still on its way and take them from it. Only a detail that
+          // failed, or came from a store without snapshots, sends `/recipes`.
+          await detailInFlightRef.current.get(target)
+          const carried = detailRecipesRef.current
+          if (carried && carried.key === target && carried.epoch === loadEpoch) return carried.recipes
+          return fetchAssetRecipes(project, selected, signal)
+        },
       },
       hooks: {
         versions: setVersions,

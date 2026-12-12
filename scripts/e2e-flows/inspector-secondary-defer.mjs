@@ -9,7 +9,7 @@
 import { PAGE_WAIT_SOURCE } from "./_shared.mjs";
 
 export const name = "inspector-secondary-defer";
-export const description = "select A -> detail goes out at once, versions/history/recipes only after the delay, no false 暂无生成记录 meanwhile -> B, C, D selected in quick succession: only D asks for the three sections -> A selected again answers from the cache without a request -> a change from outside empties the cache and A asks again -> opening a stack reads its first member's sections after the beat, once -> a right-click on the card selected a moment ago starts the sections now and the menu opens from that read, without a second history request";
+export const description = "select A -> detail goes out at once, versions/history only after the delay (the recipes come with the detail row, no /recipes request), no false 暂无生成记录 meanwhile -> B, C, D selected in quick succession: only D asks for its sections -> A selected again answers from the cache without a request -> a change from outside empties the cache and A asks again -> opening a stack reads its first member's sections once, after the app's own pick has waited for the first screen -> a right-click on the card selected a moment ago starts the sections now and the menu opens from that read, without a second history request";
 
 export async function run(ctx) {
   await ctx.prepare();
@@ -74,19 +74,26 @@ ${PAGE_WAIT_SOURCE}
     // The delay the inspector waits is 200 ms (inspector-secondary.ts); the
     // timer can fire late on a slow machine, never early.
     const MIN_DELAY_MS = 150;
+    // The app's own pick waits 500 ms, then an idle slice (inspector-secondary.ts).
+    const IMPLICIT_MIN_DELAY_MS = 450;
     const cardFor = (id) => document.querySelector('.asset-card[data-asset-id="' + id + '"]');
     const log = [];
+    let recipeRequests = 0;
     const rawFetch = window.fetch.bind(window);
     window.fetch = (input, init) => {
       const url = new URL(typeof input === 'string' ? input : input.url, location.href);
       if ((!init?.method || init.method === 'GET') && /^\\/api\\/assets\\/default\\/[^/]+(\\/(versions|generation-history|recipes))?$/.test(url.pathname)) {
         const parts = url.pathname.split('/');
         const hasSection = ['versions', 'generation-history', 'recipes'].includes(parts[parts.length - 1]);
+        if (parts[parts.length - 1] === 'recipes') recipeRequests += 1;
         log.push({ t: performance.now(), id: decodeURIComponent(parts[hasSection ? parts.length - 2 : parts.length - 1]), kind: hasSection ? parts[parts.length - 1] : 'detail' });
       }
       return rawFetch(input, init);
     };
-    const secondary = (id) => log.filter((entry) => entry.id === id && entry.kind !== 'detail');
+    // The recipes ride on the detail row (the inspector asks /recipes only when
+    // the row carries none): the two sections that still have their own
+    // requests are the version family and the generation history.
+    const secondary = (id) => log.filter((entry) => entry.id === id && (entry.kind === 'versions' || entry.kind === 'generation-history'));
     const detail = (id) => log.filter((entry) => entry.id === id && entry.kind === 'detail');
     const rowsOfHistory = () => document.querySelectorAll('.details .version-list .related').length;
     // A visible "no generation records" line is a statement; hidden, it only
@@ -119,13 +126,13 @@ ${PAGE_WAIT_SOURCE}
       }
     })();
     await waitFor(() => detail(ids.a).length >= 1, 'the detail request of A');
-    await waitFor(() => secondary(ids.a).length >= 3, 'the three section requests of A');
+    await waitFor(() => secondary(ids.a).length >= 2, 'the three section requests of A');
     const firstSecondary = Math.min(...secondary(ids.a).map((entry) => entry.t));
     notes.detailToSecondaryMs = Math.round(firstSecondary - detail(ids.a)[0].t);
     notes.clickToSecondaryMs = Math.round(firstSecondary - clickedAt);
     checks.detailBeforeSections = detail(ids.a)[0].t < firstSecondary;
     checks.sectionsWaitForTheDelay = firstSecondary - clickedAt >= MIN_DELAY_MS;
-    checks.threeSectionRequestsOnce = ['versions', 'generation-history', 'recipes'].every((kind) => secondary(ids.a).filter((entry) => entry.kind === kind).length === 1);
+    checks.sectionRequestsOnce = ['versions', 'generation-history'].every((kind) => secondary(ids.a).filter((entry) => entry.kind === kind).length === 1);
     await waitFor(() => rowsOfHistory() >= 1, 'the generation record of A is listed');
     sampling = false;
     await sampler;
@@ -145,7 +152,7 @@ ${PAGE_WAIT_SOURCE}
     await sleep(30);
     clickVisible(cardFor(ids.d), 'card D');
     try {
-      await waitFor(() => secondary(ids.d).length >= 3, 'the three section requests of D');
+      await waitFor(() => secondary(ids.d).length >= 2, 'the three section requests of D');
     } catch (error) {
       const seen = log.map((entry) => ({ id: Object.keys(ids).find((key) => ids[key] === entry.id) || entry.id, kind: entry.kind, t: Math.round(entry.t) }));
       throw new Error(String(error.message) + ' | requests=' + JSON.stringify(seen) + ' | title=' + (document.querySelector('.details .asset-title')?.textContent || ''));
@@ -153,7 +160,7 @@ ${PAGE_WAIT_SOURCE}
     await sleep(400); /* e2e-sleep: nothing more may be sent for B and C after the delay has passed */
     checks.quickSelectionsAskedForDetails = [ids.b, ids.c, ids.d].every((id) => detail(id).length >= 1);
     checks.quickSelectionsSkippedTheSections = secondary(ids.b).length === 0 && secondary(ids.c).length === 0;
-    checks.onlyTheLastAskedForTheSections = secondary(ids.d).length === 3;
+    checks.onlyTheLastAskedForTheSections = secondary(ids.d).length === 2;
     await waitFor(() => saysNone(), 'D (no records) says it has none once the history answered');
 
     // 3) A again, a moment later: its sections come from the cache.
@@ -179,8 +186,8 @@ ${PAGE_WAIT_SOURCE}
     await waitFor(() => window.__mosaLibrarySync.baseline() !== baselineBefore, 'the live sync takes in the change from outside');
     log.length = 0;
     clickVisible(cardFor(ids.a), 'card A after the change');
-    await waitFor(() => secondary(ids.a).length >= 3, 'A asks for its sections again after a change from outside');
-    checks.changeEmptiesTheCache = secondary(ids.a).length === 3;
+    await waitFor(() => secondary(ids.a).length >= 2, 'A asks for its sections again after a change from outside');
+    checks.changeEmptiesTheCache = secondary(ids.a).length === 2;
 
     // 5) A right-click on the card that was selected a moment ago: the sections
     // start now instead of after the beat, the menu opens from that read (the
@@ -194,7 +201,7 @@ ${PAGE_WAIT_SOURCE}
     await waitFor(() => document.querySelector('.context-menu'), 'the card menu of E opens');
     notes.menuOpenMs = Math.round(performance.now() - menuAskedAt);
     checks.menuOpensWithinTheProbeCap = performance.now() - menuAskedAt < 400;
-    await waitFor(() => secondary(ids.e).length >= 3, 'the menu started the three sections of E');
+    await waitFor(() => secondary(ids.e).length >= 2, 'the menu started the three sections of E');
     notes.menuToSectionsMs = Math.round(Math.min(...secondary(ids.e).map((entry) => entry.t)) - menuAskedAt);
     checks.menuStartsTheSectionsNow = Math.min(...secondary(ids.e).map((entry) => entry.t)) - menuAskedAt < MIN_DELAY_MS;
     checks.menuStillOpenAndSingle = document.querySelectorAll('.context-menu').length === 1;
@@ -210,14 +217,20 @@ ${PAGE_WAIT_SOURCE}
     // still running: the cover's own read is under way.
     await waitFor(() => detail(coverId).length >= 1, 'the detail read of the stack cover');
     stackCard.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }));
-    await waitFor(() => members.some((id) => secondary(id).length >= 3), 'a member of the opened stack asks for its three sections');
+    await waitFor(() => members.some((id) => secondary(id).length >= 2), 'a member of the opened stack asks for its sections');
     await sleep(400); /* e2e-sleep: nothing more may follow the three requests */
-    const asked = members.find((id) => secondary(id).length >= 3);
+    const asked = members.find((id) => secondary(id).length >= 2);
     const lastDetail = Math.max(...detail(asked).map((entry) => entry.t));
     const firstSection = Math.min(...secondary(asked).map((entry) => entry.t));
     notes.openedStackDetailToSectionsMs = Math.round(firstSection - lastDetail);
     checks.openedStackMemberWaitsTheBeat = firstSection - lastDetail >= MIN_DELAY_MS;
-    checks.openedStackMemberReadOnce = ['versions', 'generation-history', 'recipes'].every((kind) => secondary(asked).filter((entry) => entry.kind === kind).length === 1);
+    // The member is the app's own pick, not a click: it waits for the first
+    // screen to settle (inspector-secondary.ts: 500 ms quiet, then idle).
+    notes.openedStackSelectionToSectionsMs = Math.round(firstSection - lastDetail);
+    checks.openedStackMemberWaitsForTheFirstScreen = firstSection - lastDetail >= IMPLICIT_MIN_DELAY_MS;
+    // The references come with the detail row: no /recipes request anywhere.
+    checks.recipesComeWithTheDetail = recipeRequests === 0;
+    checks.openedStackMemberReadOnce = ['versions', 'generation-history'].every((kind) => secondary(asked).filter((entry) => entry.kind === kind).length === 1);
 
     const failed = Object.entries(checks).filter(([, ok]) => ok !== true).map(([key]) => key);
     return { ok: failed.length === 0, failed, checks, notes };
