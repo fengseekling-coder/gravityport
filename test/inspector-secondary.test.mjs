@@ -74,7 +74,8 @@ describe("createInspectorSecondaryCache", () => {
   });
 });
 
-function harness({ delayMs = 200, reread = false, behavior = {} } = {}) {
+function harness({ delayMs = 200, reread = false, behavior = {}, idle } = {}) {
+  const idles = [];
   const timers = [];
   const calls = [];
   const hooksLog = [];
@@ -82,6 +83,8 @@ function harness({ delayMs = 200, reread = false, behavior = {} } = {}) {
   const fakeTimers = {
     set(callback, ms) { const handle = { callback, ms, cleared: false }; timers.push(handle); return handle; },
     clear(handle) { handle.cleared = true; },
+    idle(callback, timeoutMs) { const handle = { callback, timeoutMs, cleared: false }; idles.push(handle); return handle; },
+    clearIdle(handle) { handle.cleared = true; },
   };
   const deferred = {};
   const fetcher = (section, result) => (signal) => {
@@ -92,7 +95,7 @@ function harness({ delayMs = 200, reread = false, behavior = {} } = {}) {
     return Promise.resolve(result);
   };
   const load = mod.startInspectorSecondaryLoad({
-    delayMs, reread, timers: fakeTimers,
+    delayMs, reread, idle, timers: fakeTimers,
     fetchers: {
       versions: fetcher("versions", { versions: [{ id: "v1" }, { id: "v2" }] }),
       history: fetcher("history", { asset_id: "a", events: [{ id: "e1" }] }),
@@ -107,7 +110,7 @@ function harness({ delayMs = 200, reread = false, behavior = {} } = {}) {
       complete: (done) => hooksLog.push(["complete", Object.keys(done).sort().join(",")]),
     },
   });
-  return { timers, calls, hooksLog, signals, cancel: () => load.cancel(), flush: () => load.flush(), load, deferred };
+  return { timers, idles, calls, hooksLog, signals, cancel: () => load.cancel(), flush: () => load.flush(), promote: () => load.promote(), load, deferred };
 }
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 
@@ -226,5 +229,82 @@ describe("startInspectorSecondaryLoad", () => {
     await settle();
     assert.deepEqual(log[0], ["versions", null]);
     assert.equal(log[1][1].versions, null);
+  });
+});
+
+describe("a card the view picked by itself (idle rule)", () => {
+  const idle = { minMs: 500, timeoutMs: 1000 };
+
+  it("waits the quiet minimum, then an idle slice with a cap, before sending anything", async () => {
+    const run = harness({ idle });
+    assert.equal(run.timers.length, 1);
+    assert.equal(run.timers[0].ms, 500, "not the 200 ms click rule");
+    assert.deepEqual(run.calls, []);
+    run.timers[0].callback();
+    assert.deepEqual(run.calls, [], "the quiet minimum alone does not send");
+    assert.equal(run.idles.length, 1);
+    assert.equal(run.idles[0].timeoutMs, 1000);
+    run.idles[0].callback();
+    assert.deepEqual(run.calls, ["versions", "history", "recipes"]);
+    await settle();
+    assert.deepEqual(run.hooksLog.at(-1), ["complete", "history,recipes,versions"]);
+  });
+
+  it("a selection that changes during either wait sends nothing", () => {
+    const early = harness({ idle });
+    early.cancel();
+    assert.equal(early.timers[0].cleared, true);
+    const late = harness({ idle });
+    late.timers[0].callback();
+    late.cancel();
+    assert.equal(late.idles[0].cleared, true);
+    assert.deepEqual([...early.calls, ...late.calls], []);
+  });
+
+  it("the user taking the card puts it on the click rule from that moment", () => {
+    const early = harness({ idle });
+    early.promote();
+    assert.equal(early.timers[0].cleared, true);
+    assert.equal(early.timers.length, 2);
+    assert.equal(early.timers[1].ms, 200);
+    early.timers[0].callback();
+    assert.deepEqual(early.calls, [], "the cleared minimum timer stays silent");
+    early.timers[1].callback();
+    assert.deepEqual(early.calls, ["versions", "history", "recipes"]);
+
+    const late = harness({ idle });
+    late.timers[0].callback();
+    late.promote();
+    assert.equal(late.idles[0].cleared, true);
+    assert.equal(late.timers.at(-1).ms, 200);
+    assert.deepEqual(late.calls, []);
+    late.timers.at(-1).callback();
+    assert.deepEqual(late.calls, ["versions", "history", "recipes"]);
+  });
+
+  it("promote does nothing for a click-rule load or one that already started", () => {
+    const click = harness();
+    click.promote();
+    assert.equal(click.timers.length, 1);
+    assert.equal(click.timers[0].cleared, false);
+    const started = harness({ idle });
+    started.timers[0].callback();
+    started.idles[0].callback();
+    started.promote();
+    assert.equal(started.timers.length, 1);
+    assert.deepEqual(started.calls, ["versions", "history", "recipes"]);
+  });
+
+  it("the card menu starts the sections at once during either wait", () => {
+    const early = harness({ idle });
+    early.flush();
+    assert.deepEqual(early.calls, ["versions", "history", "recipes"]);
+    assert.equal(early.timers[0].cleared, true);
+    const late = harness({ idle });
+    late.timers[0].callback();
+    late.flush();
+    assert.deepEqual(late.calls, ["versions", "history", "recipes"]);
+    assert.equal(late.idles[0].cleared, true);
+    assert.equal(late.load.pending, true);
   });
 });

@@ -97,7 +97,7 @@ import VersionCanvas from "./VersionCanvas"
 import { InspectorDetails } from "./InspectorDetails"
 import { Sidebar } from "./Sidebar"
 import {
-  INSPECTOR_SECONDARY_DELAY_MS, createInspectorSecondaryCache, startInspectorSecondaryLoad, type InspectorSecondaryLoad,
+  INSPECTOR_SECONDARY_DELAY_MS, INSPECTOR_SECONDARY_IMPLICIT_MIN_MS, INSPECTOR_SECONDARY_IMPLICIT_IDLE_TIMEOUT_MS, createInspectorSecondaryCache, startInspectorSecondaryLoad, type InspectorSecondaryLoad,
 } from "./inspector-secondary"
 import { createViewPending, viewPendingDimmed, type ViewPendingPhase } from "./view-pending"
 
@@ -1552,8 +1552,12 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       setHistoryPending(true)
     }
     const readAtEpoch = inspectorSecondaryCache.epoch()
+    // A card the view picked by itself is nobody's click: its sections wait
+    // for the first screen to settle (see inspector-secondary.ts).
+    const implicit = implicitFocusRef.current === selected
     const load = startInspectorSecondaryLoad({
       delayMs: INSPECTOR_SECONDARY_DELAY_MS,
+      idle: implicit ? { minMs: INSPECTOR_SECONDARY_IMPLICIT_MIN_MS, timeoutMs: INSPECTOR_SECONDARY_IMPLICIT_IDLE_TIMEOUT_MS } : undefined,
       reread,
       fetchers: {
         versions: signal => fetchAssetVersions(project, selected, signal),
@@ -2879,7 +2883,13 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   const implicitFocusRef = useRef("")
   const applySelection = (nextIds: string[], nextSelected: string, implicit = false) => {
     selectionRevisionRef.current += 1
+    // The user takes the card the app had focused on its own: its sections
+    // follow the click rule from here (the effect does not run again, the
+    // selected card is the same one).
+    const takesOverImplicit = !implicit && nextSelected !== "" && nextSelected === selectionRef.current.selected
+      && implicitFocusRef.current === nextSelected
     implicitFocusRef.current = implicit && !nextIds.length ? nextSelected : ""
+    if (takesOverImplicit) secondaryLoadRef.current?.load.promote()
     selectionRef.current = { selectedIds: nextIds, selected: nextSelected }
     setSelectedIds(nextIds)
     setSelected(nextSelected)
