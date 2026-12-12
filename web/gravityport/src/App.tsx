@@ -100,6 +100,7 @@ import {
   INSPECTOR_SECONDARY_DELAY_MS, INSPECTOR_SECONDARY_IMPLICIT_MIN_MS, INSPECTOR_SECONDARY_IMPLICIT_IDLE_TIMEOUT_MS, createInspectorSecondaryCache, startInspectorSecondaryLoad, type InspectorSecondaryLoad,
 } from "./inspector-secondary"
 import { createViewPending, viewPendingDimmed, type ViewPendingPhase } from "./view-pending"
+import { loadWithRetry } from "./navigation-retry"
 
 type Scope = "all" | "favorite" | "unorganized" | "trash"
 
@@ -1155,7 +1156,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         // counts (and the 清空回收站 button that hangs off trash > 0) must
         // match it, so re-read them once the new view has committed.
         if (isViewSwitch) {
-          fetchNavigation(project, controller.signal).then(data => {
+          loadWithRetry(() => fetchNavigation(project, controller.signal), { signal: controller.signal }).then(data => {
             if (!controller.signal.aborted) setNavigation(data)
           }).catch(() => {})
         }
@@ -1254,7 +1255,9 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     fetchProjects(controller.signal).then(list => {
       if (!controller.signal.aborted) setProjects(list)
     }).catch(() => {})
-    fetchNavigation(project, controller.signal).then(data => {
+    // The only read of the counts until the next library change: retried, so
+    // a failed first read does not leave the sidebar without its groups.
+    loadWithRetry(() => fetchNavigation(project, controller.signal), { signal: controller.signal }).then(data => {
       if (controller.signal.aborted) return
       setNavigation(data)
       // Review 中10: the current view may name a group that no longer exists

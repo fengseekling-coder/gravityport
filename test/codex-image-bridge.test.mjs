@@ -14,6 +14,7 @@ import { createSqliteAssetStore } from "../lib/sqlite-asset-store.mjs";
 import { ingestWebCapture } from "../lib/web-capture-ingest.js";
 import { withUserEditMarkers } from "../lib/user-edit-marker.mjs";
 import { createCodexImageBridge, reconcileCodexGeneratedImages } from "../lib/codex-image-bridge.js";
+import { reconcileNow } from "./helpers/reconcile-now.mjs";
 
 test("archives Codex generated images with task metadata and avoids duplicates", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "mosa-"));
@@ -543,14 +544,14 @@ test("bridge caches the session index but refreshes metadata after a matching se
   await bridge.start();
   await rm(unrelatedPath);
 
-  await bridge.reconcile();
+  await reconcileNow(bridge);
   const revisedPrompt = "Asset type: cached metadata refresh\nPrimary request: Keep session discovery incremental.";
   await appendFile(sessionPath, `${JSON.stringify({
     type: "event_msg",
     timestamp: "2026-08-10T11:00:00.000Z",
     payload: { type: "image_generation_end", call_id: "cached", saved_path: imagePath, revised_prompt: revisedPrompt },
   })}\n`);
-  const refreshed = await bridge.reconcile();
+  const refreshed = await reconcileNow(bridge);
   assert.equal(refreshed.updated?.length, 1);
   const [asset] = await store.listAssets({ projectId: "default" });
   assert.equal(asset.prompt, revisedPrompt);
@@ -950,7 +951,7 @@ test("keeps the Codex bridge enabled when the first scan fails", async (t) => {
   assert.match(String(status.lastError || ""), /EACCES/);
   assert.equal(status.lastErrorCode, "EACCES");
   await chmod(imagesDir, 0o755);
-  await bridge.reconcile();
+  await reconcileNow(bridge);
   assert.equal((await store.listAssets({ projectId: "default" })).length, 1);
   const after = bridge.status();
   assert.equal(after.enabled, true);
@@ -1010,7 +1011,7 @@ test("bridge start() does not create the Codex images root and reports sourceFou
   // and arms the watchers.
   await mkdir(join(imagesDir, "task-late"), { recursive: true });
   await writeFile(join(imagesDir, "task-late", "late.png"), await pngFixture(64, 64));
-  const result = await bridge.reconcile();
+  const result = await reconcileNow(bridge);
   assert.equal(result.imported.length, 1);
   const status = bridge.status();
   assert.equal(status.sourceFound, true);
@@ -1049,7 +1050,7 @@ test("bridge does not report a watcher when watch() returns an inert one for a m
   // The directory appears: the next scan imports the image and arms a real watcher.
   await mkdir(join(imagesDir, "task-late"), { recursive: true });
   await writeFile(join(imagesDir, "task-late", "late.png"), await pngFixture(64, 64));
-  const result = await bridge.reconcile();
+  const result = await reconcileNow(bridge);
   assert.equal(result.imported.length, 1);
   const status = bridge.status();
   assert.equal(status.sourceFound, true);
@@ -1072,12 +1073,14 @@ test("bridge drops its watcher when the Codex images root is removed and arms a 
 
   await mkdir(join(imagesDir, "task-first"), { recursive: true });
   await writeFile(join(imagesDir, "task-first", "first.png"), await pngFixture(64, 64));
-  assert.equal((await bridge.reconcile()).imported.length, 1);
+  // A watcher pass may import the file first, so count across passes.
+  await reconcileNow(bridge);
+  assert.equal(bridge.status().totalImported, 1);
   assert.equal(bridge.status().watchingImages, true);
 
   // Codex's data is removed while the bridge runs.
   await rm(imagesDir, { recursive: true, force: true });
-  await bridge.reconcile();
+  await reconcileNow(bridge);
   const removed = bridge.status();
   assert.equal(removed.sourceFound, false);
   assert.equal(removed.lastError, null);
@@ -1087,8 +1090,9 @@ test("bridge drops its watcher when the Codex images root is removed and arms a 
   // It comes back with a new image: imported, and watched again.
   await mkdir(join(imagesDir, "task-second"), { recursive: true });
   await writeFile(join(imagesDir, "task-second", "second.png"), await pngFixture(96, 80));
-  assert.equal((await bridge.reconcile()).imported.length, 1);
+  await reconcileNow(bridge);
   const returned = bridge.status();
+  assert.equal(returned.totalImported, 2);
   assert.equal(returned.sourceFound, true);
   assert.equal(returned.watchingImages, true);
 });

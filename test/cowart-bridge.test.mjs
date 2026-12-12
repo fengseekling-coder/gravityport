@@ -10,6 +10,7 @@ import { createAssetStore } from "../lib/asset-store.mjs";
 import { createSqliteAssetStore } from "../lib/sqlite-asset-store.mjs";
 import { ingestWebCapture } from "../lib/web-capture-ingest.js";
 import { createCowartAssetBridge, reconcileCowartAssets } from "../lib/cowart-bridge.js";
+import { reconcileNow } from "./helpers/reconcile-now.mjs";
 
 test("archives Cowart page assets once and keeps MOSA-origin images out", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "mosa-"));
@@ -454,7 +455,7 @@ test("keeps the Cowart bridge enabled when the first scan fails", async (t) => {
   assert.equal(status.enabled, true);
   assert.match(String(status.lastError || ""), /EACCES/);
   await chmod(canvasDir, 0o755);
-  await bridge.reconcile();
+  await reconcileNow(bridge);
   assert.equal((await store.listAssets({ projectId: "default" })).length, 1);
   const after = bridge.status();
   assert.equal(after.enabled, true);
@@ -478,13 +479,13 @@ test("Cowart bridge drops its watcher when the canvas directory is removed and a
   assert.equal(started.watching, true, "start creates the canvas directory and watches it");
 
   await rm(canvasDir, { recursive: true, force: true });
-  await bridge.reconcile();
+  await reconcileNow(bridge);
   const removed = bridge.status();
   assert.equal(removed.watching, false, "a removed directory is not being watched");
   assert.equal(removed.polling, true);
 
   await mkdir(canvasDir, { recursive: true });
-  await bridge.reconcile();
+  await reconcileNow(bridge);
   assert.equal(bridge.status().watching, true);
 
   await bridge.stop();

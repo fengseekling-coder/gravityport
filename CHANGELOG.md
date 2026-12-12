@@ -2,6 +2,18 @@
 
 This file records user-visible changes. Internal deployment notes, local paths, and development handoffs are intentionally not tracked in the public repository.
 
+## 0.3.21 — 2026-12-12 / Preview
+
+### Desktop
+
+- Entering a group or a large stack and selecting an asset no longer freeze the window, also when the computer is short on memory or the app has just launched. Version history, stack summaries and group counts read through a covering index instead of scanning the whole library, sidebar counts are computed in a background worker, and the inspector reads versions, generation history and references after the selection settles. The index is built once on the first launch after the update, in about a second on a large library.
+- The gallery appears sooner after launch, and returning to a recently viewed gallery shows its content and position at once and fills in changes afterwards. Moving many assets to Trash, undoing it and restoring them run as one step, searches for an asset type page faster, and the first search an AI assistant runs through MCP is faster.
+- Memory use is lower while browsing and searching, while running in the background with the window closed, in the long-running capture service and after image processing finishes. The first open of an older, large library repairs its capture history in pages, lowering the memory peak.
+- Update checks run about every 15 minutes and after the computer wakes, the screen unlocks or the connection returns, with conditional requests and a longer interval after server errors. A staged update is no longer verified again on every check.
+- Signed in-app announcements are shown as a dialog or as a notice at the bottom of the sidebar; their links open in the browser and must use https. PRIVACY.md describes the request.
+- The loading indicator for view switches appears after 350 ms and, once shown, stays for at least 300 ms.
+- An AI tool connected over MCP closing no longer reloads the whole gallery. Reference images are numbered in the order the asset lists them. The move-to-Trash confirmation opens on its action, and dialogs show no focus ring until Tab is pressed. Long prompts in the inspector no longer drop back to their opening when a thumbnail finishes.
+
 ## 0.3.20 — 2026-12-09 / Preview
 
 ### Desktop
