@@ -45,7 +45,7 @@
         "Sped up update reminders so a new version is offered within about 15 minutes of its release, with a check after the computer wakes, the screen unlocks or the connection returns.",
         "Sped up selecting an asset and opening a large stack, with no more brief freezes in libraries that hold many Flow captures.",
         "Sped up entering a stack, clicking a stack and moving quickly between assets.",
-        "Removed the brief freeze when entering a group or a large stack, including when the computer is low on memory or the app has just started.",
+        "Removed the brief freeze when entering a group or a large stack, including on a computer low on memory and shortly after launch.",
         "Adjusted the loading indicator for view switches: short waits show nothing, and the indicator no longer flashes by."
       ],
       "fixed": [
