@@ -14,10 +14,18 @@
         "降低浏览和搜索后的内存占用，提示词较长的素材库下降更明显；关闭窗口在后台运行时同样占用更少。",
         "导入或生成缩略图结束约一分钟后，释放图片处理占用的内存。",
         "降低后台收录服务长时间运行后的内存占用。",
-        "降低首次打开较旧的大型素材库时的内存峰值。"
+        "降低首次打开较旧的大型素材库时的内存峰值。",
+        "加快新版本的更新提醒，发布后约 15 分钟内即可收到；电脑唤醒、解锁屏幕或恢复联网后也会及时检查。",
+        "加快选中素材和打开大堆叠的速度，收录了大量 Flow 作品的素材库不再短暂卡顿。",
+        "加快进入堆叠、点按堆叠和连续切换素材时的响应。",
+        "消除进入分组和大堆叠时的短暂卡顿，包括电脑内存紧张和应用刚启动的情况。",
+        "调整视图切换时的加载提示：短暂等待不再显示提示，出现后也不再一闪而过。"
       ],
       "fixed": [
-        "通过 MCP 连接的 AI 工具退出时，图库不再整页重新加载。"
+        "通过 MCP 连接的 AI 工具退出时，图库不再整页重新加载。",
+        "参考图按添加顺序编号，详情栏加载过程中编号不再变化。",
+        "用键盘删除素材时，确认框的焦点落在「移到回收站」上且不显示焦点框，回车即可确认；按 Tab 后才出现焦点框。",
+        "缩略图生成完成时，详情栏里的长提示词和用户指令不再短暂退回开头部分。"
       ]
     },
     "en": {
@@ -33,10 +41,18 @@
         "Reduced memory use after browsing and searching, most noticeably in libraries with long prompts, including while running in the background with the window closed.",
         "Released the memory used for image processing about a minute after imports or thumbnail generation finish.",
         "Reduced the memory the background capture service uses after running for a long time.",
-        "Lowered the memory peak the first time an older, large library is opened."
+        "Lowered the memory peak the first time an older, large library is opened.",
+        "Sped up update reminders so a new version is offered within about 15 minutes of its release, with a check after the computer wakes, the screen unlocks or the connection returns.",
+        "Sped up selecting an asset and opening a large stack, with no more brief freezes in libraries that hold many Flow captures.",
+        "Sped up entering a stack, clicking a stack and moving quickly between assets.",
+        "Removed the brief freeze when entering a group or a large stack, including on a computer low on memory and shortly after launch.",
+        "Adjusted the loading indicator for view switches: short waits show nothing, and the indicator no longer flashes by."
       ],
       "fixed": [
-        "Fixed the gallery reloading in full whenever an AI tool connected over MCP closed."
+        "Fixed the gallery reloading in full whenever an AI tool connected over MCP closed.",
+        "Fixed reference image numbers shifting while the inspector loads; they now follow the order the references were added in.",
+        "Fixed the move-to-Trash confirmation opening with focus on “Don’t ask again”; it now opens on Move to Trash without a focus ring, so Enter confirms, and the ring shows after Tab is pressed.",
+        "Fixed the inspector briefly dropping long prompts and instructions back to their opening when a thumbnail finishes."
       ]
     }
   },

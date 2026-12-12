@@ -8,7 +8,7 @@ import { createSqliteAssetStore } from "../lib/sqlite-asset-store.mjs";
 import { deferTestPathRemoval } from "./test-cleanup.mjs";
 import { uniquePngBytes } from "./helpers/unique-image.mjs";
 
-test("navigation counts stay exact across scan windows and the scan yields to the event loop", async (t) => {
+test("navigation counts stay exact while the reader leaves the event loop free", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "mosa-nav-yield-"));
   deferTestPathRemoval(dir, { recursive: true, force: true });
   const projectRoot = join(dir, "project");
@@ -17,7 +17,7 @@ test("navigation counts stay exact across scan windows and the scan yields to th
   const store = createSqliteAssetStore({ projectRoot, managerDir: join(projectRoot, "mosa"), libraryDir: join(dir, "library") });
   t.after(() => store.close());
 
-  // More than two scan windows (256 rowids each) with every kind of row.
+  // Exercise all count types over a multi-page library.
   const total = 560;
   const ids = [];
   for (let index = 0; index < total; index += 1) {
@@ -46,7 +46,7 @@ test("navigation counts stay exact across scan windows and the scan yields to th
   const second = await store.listNavigationStats("default");
   scanning = false;
   assert.equal(second.favorites, 41);
-  assert.ok(turns >= 2, `scan should yield to the event loop between windows (turns=${turns})`);
+  assert.ok(turns >= 2, `the service thread should be free during the read (turns=${turns})`);
 
   // Concurrent callers share one scan and get independent copies.
   await store.toggleFavorite("default", ids[2]);

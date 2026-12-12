@@ -318,6 +318,142 @@ describe("gallery card rows (MosaAsset.complete)", () => {
     assert.equal(overtaken.favorite, false, "the row keeps its own fields")
   })
 
+  // A finished thumbnail, a tag or a note moves updated_at without touching a
+  // word. The card row of that version holds only the opening of each long
+  // text; the inspector keeps showing the texts it holds until the complete
+  // row of the new version is read (bridgeLoadedText).
+  describe("a card row of a newer version of an asset the window holds texts of", () => {
+    const LATER = "2026-12-10T11:00:00.000Z"
+    const long = (label) => `${label} ${"a long sentence that goes on. ".repeat(40)}the very end`
+    const cutOf = (text) => adapterModule.cutCardText(text)
+    const wholeRow = (extra = {}) => ({
+      id: "a", prompt: long("prompt"), updated_at: "2026-12-10T10:00:00.000Z",
+      source: {
+        type: "web-chatgpt", prompt_status: "provider-visible-prompt", model_caption: long("caption"),
+        user_message: long("instruction"), page_url: "https://example.invalid/c/1",
+      },
+      references: [{ reference_id: "r1", role: "style" }],
+      business_fields: { introduction: long("introduction") }, ...extra,
+    })
+    const cardOf = (whole, extra = {}) => adapterModule.normalizeAsset({
+      id: whole.id, fields: "card", prompt: cutOf(whole.prompt), updated_at: LATER, favorite: true,
+      source: {
+        type: whole.source.type, prompt_status: whole.source.prompt_status,
+        model_caption: cutOf(whole.source.model_caption), user_message: cutOf(whole.source.user_message),
+      },
+      business_fields: { introduction: cutOf(whole.business_fields.introduction) }, ...extra,
+    }, "default", { cardList: true })
+    const loaded = () => adapterModule.normalizeAsset(wholeRow())
+
+    it("keeps the held texts, source and references under the card row's own fields", () => {
+      const previous = loaded()
+      const card = cardOf(wholeRow())
+      assert.equal(card.prompt.length, adapterModule.CARD_TEXT_LIMIT, "the fixture's texts are cut")
+      const merged = adapterModule.mergeGalleryRow(previous, card)
+      assert.equal(merged.prompt, previous.prompt)
+      assert.equal(merged.prompt2, previous.prompt2)
+      assert.equal(merged.user_instruction, previous.user_instruction)
+      assert.equal(merged.introduction, previous.introduction)
+      assert.equal(merged.source, previous.source)
+      assert.equal(merged.references, previous.references)
+      assert.equal(merged.updated_at, LATER, "the row is the new version")
+      assert.equal(merged.favorite, true, "its own fields win")
+      assert.equal(merged.complete, false, "it stays a card: copies, edits and the canvas wait for the read of their own version")
+    })
+
+    it("is completed by the read of its own version, and by nothing older", () => {
+      const merged = adapterModule.mergeGalleryRow(loaded(), cardOf(wholeRow()))
+      const sameVersion = { ...adapterModule.normalizeAsset(wholeRow({ updated_at: LATER, prompt: long("prompt") })), complete: true }
+      const done = adapterModule.takeCompleteAnswer(merged, sameVersion)
+      assert.equal(done.complete, true)
+      assert.equal(done.updated_at, LATER)
+      assert.equal(adapterModule.takeCompleteAnswer(merged, loaded()), merged, "a late answer for the old version changes nothing")
+      assert.equal(adapterModule.keepLoadedText(done, cardOf(wholeRow())).complete, true, "the same version's card row keeps the complete row")
+    })
+
+    it("shows the card row as it is when its opening disagrees with any held text", () => {
+      const previous = loaded()
+      for (const [label, whole] of [
+        ["prompt", wholeRow({ prompt: long("rewritten prompt") })],
+        ["caption", wholeRow({ source: { ...wholeRow().source, model_caption: long("another caption") } })],
+        ["instruction", wholeRow({ source: { ...wholeRow().source, user_message: long("another instruction") } })],
+        ["introduction", wholeRow({ business_fields: { introduction: long("another introduction") } })],
+        ["source type", wholeRow({ source: { ...wholeRow().source, type: "web-gemini" } })],
+        ["prompt status", wholeRow({ source: { ...wholeRow().source, prompt_status: "user-edited" } })],
+      ]) {
+        const card = cardOf(whole)
+        assert.equal(adapterModule.mergeGalleryRow(previous, card), card, `${label} changed: the card row is shown`)
+      }
+      const shorter = cardOf(wholeRow(), { prompt: cutOf(previous.prompt).slice(0, 100) })
+      assert.equal(adapterModule.mergeGalleryRow(previous, shorter), shorter, "a prompt cut elsewhere is not the opening of the held one")
+    })
+
+    it("cannot see a change past the opening: it shows the held text until the read answers, then the new one", () => {
+      const previous = loaded()
+      const rewrittenTail = wholeRow({ prompt: `${previous.prompt.slice(0, 400)} and a different ending` })
+      const card = cardOf(rewrittenTail)
+      const merged = adapterModule.mergeGalleryRow(previous, card)
+      assert.equal(merged.prompt, previous.prompt, "the card row cannot tell")
+      assert.equal(merged.complete, false, "the read is still owed")
+      const answer = { ...adapterModule.normalizeAsset({ ...rewrittenTail, updated_at: LATER }), complete: true }
+      assert.equal(adapterModule.takeCompleteAnswer(merged, answer).prompt, rewrittenTail.prompt)
+    })
+
+    it("leaves a card row that holds all there is of its texts, and another asset or project, alone", () => {
+      const previousCard = cardOf(wholeRow(), { updated_at: "2026-12-10T10:00:00.000Z" })
+      const card = cardOf(wholeRow())
+      assert.equal(adapterModule.mergeGalleryRow(previousCard, card), card, "nothing longer was ever held")
+      const elsewhere = { ...cardOf(wholeRow()), project_id: "client" }
+      assert.equal(adapterModule.mergeGalleryRow(loaded(), elsewhere), elsewhere)
+      const another = cardOf(wholeRow({ id: "b" }))
+      assert.equal(adapterModule.mergeGalleryRow(loaded(), another), another)
+      assert.equal(adapterModule.bridgeLoadedText(card, { ...loaded(), complete: false, prompt: card.prompt, source: card.source, references: [], prompt2: card.prompt2, user_instruction: card.user_instruction, introduction: card.introduction }), card)
+    })
+
+    it("carries short texts, the source and the references too (they are not in a card row)", () => {
+      const whole = wholeRow({
+        prompt: "short prompt",
+        source: { type: "web-chatgpt", page_url: "https://example.invalid/c/1" },
+        business_fields: {},
+      })
+      const previous = adapterModule.normalizeAsset(whole)
+      const card = adapterModule.normalizeAsset({
+        id: "a", fields: "card", prompt: "short prompt", updated_at: LATER, source: { type: "web-chatgpt" },
+      }, "default", { cardList: true })
+      const merged = adapterModule.mergeGalleryRow(previous, card)
+      assert.equal(merged.source.page_url, "https://example.invalid/c/1")
+      assert.deepEqual(merged.references, previous.references)
+      assert.equal(merged.complete, false)
+    })
+
+    it("holds through a reload that swaps the whole list, and through a second one before the read answers", () => {
+      const previous = loaded()
+      const first = adapterModule.keepLoadedTexts([previous], [cardOf(wholeRow())])
+      assert.equal(first[0].prompt, previous.prompt)
+      assert.equal(first[0].updated_at, LATER)
+      assert.equal(first[0].complete, false)
+      const second = adapterModule.keepLoadedTexts(first, [cardOf(wholeRow(), { favorite: false })])
+      assert.equal(second[0].prompt, previous.prompt, "the bridged row lends its texts as well")
+      assert.equal(second[0].favorite, false)
+      const unrelated = adapterModule.keepLoadedTexts(first, [cardOf(wholeRow({ id: "b" }))])
+      assert.equal(unrelated[0].prompt.length, adapterModule.CARD_TEXT_LIMIT, "another asset takes the card row")
+      const rewritten = adapterModule.keepLoadedTexts(first, [cardOf(wholeRow({ prompt: long("rewritten") }))])
+      assert.equal(rewritten[0].prompt.length, adapterModule.CARD_TEXT_LIMIT, "a rewritten opening takes the card row")
+    })
+
+    it("does not lend texts the reload names stale, nor a bridged row's (their age is unknown there)", () => {
+      const previous = loaded()
+      const bridged = adapterModule.keepLoadedTexts([previous], [cardOf(wholeRow())])
+      const next = [cardOf(wholeRow(), { favorite: false })]
+      const stale = new Set([`${previous.project_id}\u0000${previous.id}\u0000${previous.updated_at}`])
+      assert.equal(adapterModule.keepLoadedTexts([previous], next, stale)[0], next[0], "texts read before the library changed are not shown")
+      assert.equal(adapterModule.keepLoadedTexts(bridged, next, new Set())[0], next[0], "a row bridged before the change may carry such texts")
+      assert.equal(adapterModule.keepLoadedTexts([previous], next, new Set())[0].prompt, previous.prompt, "texts read since the change are held as without it")
+      const sameVersion = [cardOf(wholeRow(), { updated_at: "2026-12-10T10:00:00.000Z" })]
+      assert.equal(adapterModule.keepLoadedTexts([previous], sameVersion, new Set())[0].complete, true, "and kept complete for the same version")
+    })
+  })
+
   it("lays a detail answer over its row unless the row is newer, keeping the row's gallery keys", () => {
     const card = cardRow("a", { stack_position: 2, node_sort: { createdAt: "x", sortName: "n", searchScore: null }, stack: { id: "s1", name: "栈", count: 3, cover_asset_id: "a" } })
     const same = { ...fullRow("a", { favorite: true }), complete: true }

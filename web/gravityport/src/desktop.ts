@@ -22,6 +22,24 @@ export type UpdateReadyState = {
   notes?: { zh?: string; en?: string }
 }
 
+// 远程公告（批次 2026-12-11b 合同 2.2）：主进程已按版本、系统、时间窗、已读过滤，
+// 只把能显示的公告交给界面。语言由界面按当前界面语言再筛一次。链接的网址只留在
+// 主进程，界面只拿到按钮文字，点链接时只回传公告编号。
+export type AnnouncementText = { zh?: string; en?: string }
+
+export type Announcement = {
+  id: string
+  /** alert: modal dialog that must be acknowledged; notice: quiet, persistent card. */
+  level: "alert" | "notice"
+  title: AnnouncementText
+  body: AnnouncementText
+  link?: { label: AnnouncementText }
+  languages?: Array<"zh" | "en">
+  publishedAt?: string
+}
+
+export type AnnouncementDismissAction = "dismissed" | "link"
+
 // 任务 458：AI 设置页的状态与各通道载荷。密钥原文永远不出主进程，
 // 界面只见到 last4 和最近一次测试的归类结果。
 export type AiLastTest = {
@@ -115,6 +133,10 @@ type ElectronAPI = {
   getUpdateReady?: () => Promise<UpdateReadyState | null>
   onUpdateReady?: (callback: (payload: UpdateReadyState) => void) => unknown
   onUpdateDownloadProgress?: (callback: (progress: { percent?: number; [key: string]: unknown }) => void) => unknown
+  // 远程公告：老主进程和浏览器预览里没有这三个方法，调用处一律可选链。
+  getPendingAnnouncements?: () => Promise<Announcement[]>
+  onAnnouncementsChanged?: (callback: (list: Announcement[]) => void) => (() => void) | unknown
+  dismissAnnouncement?: (id: string, action: AnnouncementDismissAction) => Promise<{ ok: boolean }>
   openDownloadPage?: () => Promise<{ ok?: boolean }>
   reportRendererReady?: () => Promise<unknown>
   getRenameNoticeState?: () => Promise<{ shouldShow?: boolean }>

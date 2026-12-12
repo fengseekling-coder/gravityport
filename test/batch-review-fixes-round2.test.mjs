@@ -6,6 +6,7 @@ import test from "node:test";
 import Database from "better-sqlite3";
 
 import { LIBRARY_CHANGE_JOURNAL_LIMIT, createSqliteAssetStore, sqliteDatabasePath } from "../lib/sqlite-asset-store.mjs";
+import { NAVIGATION_TOTALS_SQL } from "../lib/sqlite-store/navigation-stats.mjs";
 import { startMosaRuntime } from "../lib/mosa-runtime.mjs";
 import { createMcpWorkspace, startMcpServer } from "./helpers/mcp-server-harness.mjs";
 import { deferTestPathRemoval } from "./test-cleanup.mjs";
@@ -203,32 +204,15 @@ test("A5: a batch prunes the journal and refreshes each stack once, inside the s
 });
 
 // 6 ─────────────────────────────────────────────────────────────────────────
-function recordQueries(t, pattern) {
-  const seen = [];
-  for (const method of ["get", "all"]) {
-    afterStatement(t, method, (statement) => pattern.test(statement.source) && !/^\s*EXPLAIN/.test(statement.source), (statement, args) => {
-      seen.push({ source: statement.source, args });
-    });
-  }
-  return seen;
-}
-const planOf = (raw, { source, args }) => raw.prepare(`EXPLAIN QUERY PLAN ${source}`).all(...args).map((row) => row.detail).join(" | ");
-
-test("A6: navigation windows are located inside the project, not in the whole table", async (t) => {
+test("A6: the navigation worker scans only the requested project", async (t) => {
   const { store, raw } = await openStore(t, { count: 5 });
-  const seen = recordQueries(t, /FROM assets/);
-  await store.listNavigationStats("default");
-  const windows = seen.filter((entry) => /SUM\(CASE/.test(entry.source));
-  assert.ok(windows.length >= 1);
-  for (const entry of windows) {
-    const plan = planOf(raw, entry);
-    assert.match(plan, /SEARCH a USING (COVERING )?INDEX \w+ \(project_id=\?/, plan);
-  }
-  const bounds = seen.filter((entry) => !/SUM\(CASE/.test(entry.source) && /project_id/.test(entry.source) && /LIMIT/.test(entry.source));
-  assert.ok(bounds.length >= 1, "the window boundary query reads only the project's rows");
+  const plan = raw.prepare(`EXPLAIN QUERY PLAN ${NAVIGATION_TOTALS_SQL}`).all("default").map((row) => row.detail).join(" | ");
+  assert.match(plan, /SEARCH a USING (COVERING )?INDEX \w+ \(project_id=\?/, plan);
+  assert.equal((await store.listNavigationStats("default")).total, 5);
+  assert.equal((await store.listNavigationStats("other")).total, 0);
 });
 
-test("A6: the last attempt reads every number from one snapshot even when another connection keeps committing", async (t) => {
+test("A6: every navigation number comes from one snapshot even when another connection keeps committing", async (t) => {
   const { store, raw, ids } = await openStore(t, { count: 560 });
   const first = ids[0];
   const last = ids[ids.length - 1];
@@ -236,14 +220,15 @@ test("A6: the last attempt reads every number from one snapshot even when anothe
   raw.prepare("INSERT OR IGNORE INTO groups (project_id, name, created_at) VALUES ('default', 'g', '2026-01-01')").run();
   raw.prepare("INSERT INTO learning_libraries (project_id, id, name, created_at, updated_at) VALUES ('default', 'L', 'L', '2026-01-01', '2026-01-01')").run();
   raw.prepare("INSERT INTO learning_library_members (project_id, library_id, asset_id, added_at) VALUES ('default', 'L', ?, '2026-01-01'), ('default', 'L', ?, '2026-01-01')").run(first, last);
-  // After every window of the scan another connection moves both assets between
-  // the library and the trash, so every yielding attempt is invalidated.
-  let trashed = false;
-  afterStatement(t, "get", (statement) => /SUM\(CASE/.test(statement.source), () => {
-    trashed = !trashed;
-    raw.prepare("UPDATE assets SET deleted_at = ? WHERE id IN (?, ?)").run(trashed ? "2026-01-01T00:00:00.000Z" : null, first, last);
-  });
-  const navigation = await store.listNavigationStats("default");
+  // The worker holds one WAL snapshot while the service thread can write.
+  const move = raw.prepare("UPDATE assets SET deleted_at = ? WHERE id IN (?, ?)");
+  let writes = 0;
+  const timer = setInterval(() => {
+    writes += 1;
+    move.run(writes % 2 ? "2026-01-01T00:00:00.000Z" : null, first, last);
+  }, 1);
+  const navigation = await store.listNavigationStats("default").finally(() => clearInterval(timer));
+  assert.ok(writes > 0, "writes overlapped the request");
   const inLibrary = navigation.total === 560;
   assert.ok(inLibrary || navigation.total === 558, `total=${navigation.total}`);
   assert.equal(navigation.trash, inLibrary ? 0 : 2, "trash agrees with total");
@@ -251,7 +236,6 @@ test("A6: the last attempt reads every number from one snapshot even when anothe
   assert.equal(navigation.favorites, inLibrary ? 2 : 0, "favorites agree with total");
   assert.equal(navigation.unorganized, 558, "unorganized agrees with total (the two moving assets are in a group)");
   assert.equal(navigation.sourceTypes.find(([name]) => name === "src")?.[1] ?? 0, inLibrary ? 2 : 0, "the source count agrees with total");
-  assert.equal(navigation.learningLibraries.find((library) => library.id === "L")?.count, navigation.learningLibraries.find((library) => library.id === "L")?.count);
   assert.equal(navigation.learningLibraries.find((library) => library.id === "L")?.count, inLibrary ? 2 : 0, "the learning library count agrees with total");
 });
 

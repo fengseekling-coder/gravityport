@@ -155,11 +155,10 @@ export async function run(ctx) {
     expect(en.sidebarJimeng === true, "English sidebar has no Jimeng group row");
     expect(en.sidebarChineseGone === true, "English sidebar still shows 即梦");
     expect(en.vendorChip === "Jimeng", `English vendor chip is ${JSON.stringify(en.vendorChip)}`);
-    // The number follows whichever list the inspector has: the asset's own
-    // references, or the recipe snapshot's, which keeps them in canonical
-    // (digest) order. Gallery card rows carry no references, so on a slow
-    // runner the snapshot can come first. Only the translation is checked.
-    expect(/^Reference image [12]$/.test(en.rolelessTitle || ""), `English role-less reference title is ${JSON.stringify(en.rolelessTitle)} (all: ${JSON.stringify(en.referenceTitles)})`);
+    // The inspector numbers references in the order the asset lists them, the
+    // same whether its own list or the recipe snapshot's (which keeps them
+    // sorted by content) supplies them, so the number is fixed.
+    expect(en.rolelessTitle === "Reference image 1", `English role-less reference title is ${JSON.stringify(en.rolelessTitle)} (all: ${JSON.stringify(en.referenceTitles)})`);
     expect(en.untranslatedReferenceTitle === false, `an English reference title is still Chinese: ${JSON.stringify(en.referenceTitles)}`);
     expect(en.roleTitle === "草图", `English role reference title must stay raw, got ${JSON.stringify(en.roleTitle)}`);
     if (problems.length) throw new Error(`ui-polish-316: ${problems.join("; ")} — ${JSON.stringify({ zh, en })}`);
@@ -253,10 +252,22 @@ function zhScenes(config) {
       // Scene 2: all three inspector fetches answer 500. The UI must show
       // 无法加载 everywhere the empty texts used to pretend "no data".
       const realFetch = window.fetch;
+      // The recipe snapshots normally come with the asset's own row; a row
+      // without them (a store that keeps none) is what sends /recipes, so the
+      // detail answer loses them here for the 500 on /recipes to matter.
       window.fetch = (input, init) => {
         const url = typeof input === "string" ? input : String(input && input.url || "");
         if (url.includes("/versions") || url.includes("/generation-history") || url.includes("/recipes")) {
           return Promise.resolve(new Response("{}", { status: 500 }));
+        }
+        const isDetail = (!init || !init.method || init.method === "GET") && /^\/api\/assets\/[^/]+\/[^/]+$/.test(new URL(url, location.href).pathname);
+        if (isDetail) {
+          return realFetch.call(window, input, init).then(async (response) => {
+            if (!response.ok) return response;
+            const body = await response.clone().json();
+            if (body && body.asset) { delete body.asset.recipe_snapshots; delete body.asset.active_recipe_snapshot_id; }
+            return new Response(JSON.stringify(body), { status: response.status, headers: { "content-type": "application/json" } });
+          });
         }
         return realFetch.call(window, input, init);
       };

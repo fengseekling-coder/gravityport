@@ -169,11 +169,13 @@ function contextMenusSource(config) {
       button.click();
       return waitFor(() => !document.querySelector(dialogSelector), 'dialog closes');
     }
-    async function confirmDialog(titleText, buttonLabel) {
+    async function confirmDialog(titleText, buttonLabel, focusLabel) {
       const modal = await waitFor(() => {
         const candidate = document.querySelector('.delete-modal');
         return candidate && candidate.querySelector('h3')?.textContent === titleText ? candidate : null;
       }, 'confirm dialog ' + titleText);
+      // A confirmation that holds only buttons opens on its 取消.
+      await waitFor(() => document.activeElement?.textContent.trim() === focusLabel, 'the focus on ' + focusLabel + ' in ' + titleText + ' (it is on ' + (document.activeElement?.textContent || '').trim() + ')');
       modal.querySelector('p').click();
       await sleep(150);
       if (!document.querySelector('.delete-modal')) throw new Error('a click inside the confirm dialog closed it');
@@ -380,7 +382,7 @@ function contextMenusSource(config) {
     await step('dissolve stack', async () => {
       await openMenu(cardFor(config.coverId));
       await clickMenuItem('解散堆叠');
-      await confirmDialog('解散堆叠？', '解散堆叠');
+      await confirmDialog('解散堆叠？', '解散堆叠', '取消');
       await waitFor(() => cardFor(config.memberIds[1]) && !cardFor(config.memberIds[1]).querySelector('.stack-mark'), 'members are loose again');
       const annotated = await assetById(config.coverId);
       if (annotated?.stack) throw new Error('server still annotates the dissolved stack: ' + JSON.stringify(annotated.stack));
@@ -394,7 +396,7 @@ function contextMenusSource(config) {
       if (!secondStackCard()) throw new Error('the stacked-selection card is not in the gallery');
       await openMenu(secondStackCard());
       await clickMenuItem('移到回收站');
-      await confirmDialog('将堆叠移到回收站？', '移到回收站');
+      await confirmDialog('将堆叠移到回收站？', '移到回收站', '取消');
       await waitFor(() => !secondStackCard(), 'trashed stack card leaves the gallery');
       const trashedPage = (await api('/api/assets?project=default&trash=1&limit=250')).assets || [];
       const trashedIds = trashedPage.map((asset) => asset.id);

@@ -3,6 +3,7 @@ import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
 import { normalizeReleaseManifestTrust, verifyReleaseManifestSignature } from "../lib/release-manifest-signature.mjs";
 import { normalizeDesktopDistribution } from "../lib/release-distribution.mjs";
+import { fetchTextConditionally } from "./update-conditional.mjs";
 
 // Both release products (MOSA transition build and GravityPort) check this
 // new feed path; the legacy /releases/latest.json path stays frozen for
@@ -20,14 +21,23 @@ export const MOSA_RELEASE_DOWNLOAD_BASE_URL = "https://gravityport.azhuilab.com/
 export const MOSA_DEVELOPMENT_UPDATE_FEED_URL = "https://gravityport.azhuilab.com/releases/gravityport-dev/latest.json";
 export const MOSA_DEVELOPMENT_DOWNLOAD_BASE_URL = "https://gravityport.azhuilab.com/releases/gravityport-dev/";
 
+// The signed announcements file sits next to each channel's feed (R2 keys
+// releases/gravityport/announcements.json and
+// releases/gravityport-dev/announcements.json) and is read on the same
+// cadence; desktop/announcements.mjs owns its format.
+export const MOSA_ANNOUNCEMENTS_URL = "https://gravityport.azhuilab.com/releases/gravityport/announcements.json";
+export const MOSA_DEVELOPMENT_ANNOUNCEMENTS_URL = "https://gravityport.azhuilab.com/releases/gravityport-dev/announcements.json";
+
 const RELEASE_UPDATE_CHANNEL = Object.freeze({
   channel: "release",
   feedUrl: MOSA_UPDATE_FEED_URL,
+  announcementsUrl: MOSA_ANNOUNCEMENTS_URL,
   downloadBaseUrl: MOSA_RELEASE_DOWNLOAD_BASE_URL,
 });
 const DEVELOPMENT_UPDATE_CHANNEL = Object.freeze({
   channel: "development",
   feedUrl: MOSA_DEVELOPMENT_UPDATE_FEED_URL,
+  announcementsUrl: MOSA_DEVELOPMENT_ANNOUNCEMENTS_URL,
   downloadBaseUrl: MOSA_DEVELOPMENT_DOWNLOAD_BASE_URL,
 });
 
@@ -122,6 +132,12 @@ function parseVersion(value) {
     parts: [Number(match[1]), Number(match[2]), Number(match[3])],
     prerelease: match[4] ? match[4].split(".") : [],
   };
+}
+
+// True for a version string compareVersions accepts (x.y.z with an optional
+// prerelease and build suffix, a leading "v" allowed).
+export function isValidMosaVersion(value) {
+  return Boolean(parseVersion(value));
 }
 
 function comparePrerelease(left, right) {
@@ -411,6 +427,10 @@ export async function checkForMosaUpdate({
   platform = process.platform,
   fetchImpl = globalThis.fetch,
   timeoutMs = 8_000,
+  // A per-address ETag cache (desktop/update-conditional.mjs). The background
+  // scheduler passes one so most checks end in a bodyless 304; manual checks
+  // and installs pass none and always read the feed fresh.
+  conditional = null,
 } = {}) {
   const current = parseVersion(currentVersion);
   if (!current) throw new Error("Invalid current MOSA version.");
@@ -418,54 +438,48 @@ export async function checkForMosaUpdate({
   const updateChannel = updateChannelForDistribution(currentDistribution);
   const developmentChannel = updateChannel === DEVELOPMENT_UPDATE_CHANNEL;
 
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), Math.max(1, timeoutMs));
-  try {
-    // The development feed never carries usage parameters; usage reports go
-    // to the public feed only (see reportAnonymousUsage).
-    const feedUrl = developmentChannel ? updateChannel.feedUrl : buildUpdateFeedUrl(anonymousUsage);
-    const response = await fetchImpl(feedUrl, {
-      method: "GET",
-      headers: {
-        accept: "application/json",
-        "cache-control": "no-cache",
-      },
-      redirect: "error",
-      signal: controller.signal,
-    });
-    if (!response?.ok) throw new Error(`Update feed returned HTTP ${response?.status || 0}.`);
-    const text = await response.text();
-    if (Buffer.byteLength(text, "utf8") > UPDATE_MANIFEST_MAX_BYTES) throw new Error("Update manifest is too large.");
-    const document = JSON.parse(text);
-    const trusts = Array.isArray(releaseManifestTrust) ? releaseManifestTrust : [releaseManifestTrust].filter(Boolean);
-    if (trusts.length) verifyReleaseManifestSignature(document, trusts);
-    const release = parseUpdateManifest(document, { macArch });
-    // A development build reads only the development feed, which in turn
-    // only carries development manifests; anything else is refused here too.
-    const distributionAllowed = developmentChannel
-      ? release.buildIdentity?.distribution === "development"
-      : !release.buildIdentity || canUpdateDistribution(currentDistribution, release.buildIdentity.distribution);
-    // The development channel has no download page to fall back on: it offers
-    // an update only to a host it carries a package for (an Intel Mac or a
-    // Windows development build sees no update rather than a dead end).
-    const hostArtifact = platform === "darwin" ? release.macArtifact
-      : platform === "win32" ? release.windowsArtifact
-        : null;
-    const hostSupported = !developmentChannel || Boolean(hostArtifact);
-    return {
-      currentVersion: current.version,
-      latestVersion: release.version,
-      updateAvailable: compareVersions(release.version, current.version) > 0 && distributionAllowed && hostSupported,
-      distributionAllowed,
-      channel: updateChannel.channel,
-      downloadBaseUrl: updateChannel.downloadBaseUrl,
-      publishedAt: release.publishedAt,
-      notes: release.notes,
-      buildIdentity: release.buildIdentity,
-      macArtifact: release.macArtifact,
-      windowsArtifact: release.windowsArtifact,
-    };
-  } finally {
-    clearTimeout(timeout);
-  }
+  // The development feed never carries usage parameters; usage reports go
+  // to the public feed only (see reportAnonymousUsage).
+  const feedUrl = developmentChannel ? updateChannel.feedUrl : buildUpdateFeedUrl(anonymousUsage);
+  const { value: release } = await fetchTextConditionally({
+    url: feedUrl,
+    fetchImpl,
+    cache: conditional,
+    timeoutMs,
+    maxBytes: UPDATE_MANIFEST_MAX_BYTES,
+    label: "Update feed",
+    tooLargeMessage: "Update manifest is too large.",
+    // Runs on a fresh body and on a body reused after a 304 alike.
+    parse: (text) => {
+      const document = JSON.parse(text);
+      const trusts = Array.isArray(releaseManifestTrust) ? releaseManifestTrust : [releaseManifestTrust].filter(Boolean);
+      if (trusts.length) verifyReleaseManifestSignature(document, trusts);
+      return parseUpdateManifest(document, { macArch });
+    },
+  });
+  // A development build reads only the development feed, which in turn
+  // only carries development manifests; anything else is refused here too.
+  const distributionAllowed = developmentChannel
+    ? release.buildIdentity?.distribution === "development"
+    : !release.buildIdentity || canUpdateDistribution(currentDistribution, release.buildIdentity.distribution);
+  // The development channel has no download page to fall back on: it offers
+  // an update only to a host it carries a package for (an Intel Mac or a
+  // Windows development build sees no update rather than a dead end).
+  const hostArtifact = platform === "darwin" ? release.macArtifact
+    : platform === "win32" ? release.windowsArtifact
+      : null;
+  const hostSupported = !developmentChannel || Boolean(hostArtifact);
+  return {
+    currentVersion: current.version,
+    latestVersion: release.version,
+    updateAvailable: compareVersions(release.version, current.version) > 0 && distributionAllowed && hostSupported,
+    distributionAllowed,
+    channel: updateChannel.channel,
+    downloadBaseUrl: updateChannel.downloadBaseUrl,
+    publishedAt: release.publishedAt,
+    notes: release.notes,
+    buildIdentity: release.buildIdentity,
+    macArtifact: release.macArtifact,
+    windowsArtifact: release.windowsArtifact,
+  };
 }

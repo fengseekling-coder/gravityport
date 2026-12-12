@@ -134,6 +134,7 @@ try {
   }
   assertPackagedWindowChrome(restartRenderer);
   await verifyPersistedAsset(activeLaunch.origin, importedAssetId, renderer.clientToken);
+  await verifyPackagedNavigation(activeLaunch.origin, renderer.clientToken);
   const mcpConfig = await readPackagedMcpConfig(activeLaunch.origin, activeLaunch.cdpPort);
   await stopChild(activeLaunch.child);
   activeLaunch = null;
@@ -480,6 +481,20 @@ async function verifyPersistedAsset(origin, assetId, clientToken) {
     await sleep(100);
   }
   throw new Error("Packaged asset was not readable after application restart.");
+}
+
+// The sidebar counts are read on a worker thread that loads better-sqlite3
+// from inside the asar archive. A worker that fails to load would only empty
+// the sidebar counts, which nothing else here would notice.
+async function verifyPackagedNavigation(origin, clientToken) {
+  const response = await fetch(`${origin}/api/navigation?project=default`, {
+    headers: { "x-mosa-client-token": clientToken },
+  });
+  if (!response.ok) throw new Error(`Packaged navigation counts failed (${response.status}).`);
+  const navigation = (await response.json()).navigation;
+  if (!(Number(navigation?.total) >= 1)) {
+    throw new Error(`Packaged navigation counts are missing the imported asset: ${JSON.stringify(navigation)}`);
+  }
 }
 
 // Settings → 连接 hands AI clients this config. It must point at the package

@@ -24,6 +24,8 @@ import { groupNameForActive } from "./import-target"
 import { importVisibleInActiveView, pasteImportDecision, renameSynthesizedPasteFiles } from "./paste-import"
 import { trashRemainingDays } from "./trash-ui"
 import { desktopAPI, isClipboardTurn, takeClipboardTurn, type UpdateReadyState } from "./desktop"
+import { AnnouncementLayer } from "./AnnouncementLayer"
+import { useAnnouncements } from "./use-announcements"
 import { focusSelection, logicalSelection, pruneSelection, replaceSelection, toggleModifierSelection } from "./selection"
 import { captureMenuTarget, deleteSubject, expandDeleteTargets, galleryViewKey, galleryViewState, menuTargetStillValid, type DeleteSubject, type MenuTarget } from "./operation-target"
 import { boxFromPoints, boxesIntersect, marqueeAutoScrollDelta, marqueeAutoScrollStep, marqueeSelection, masonryCardBoxes, MARQUEE_AUTO_SCROLL_TICK_MS, MARQUEE_DRAG_THRESHOLD_PX, type Box } from "./marquee"
@@ -63,7 +65,7 @@ import {
   type UpdateUiState,
 } from "./app-lifecycle"
 import {
-  fetchAssetPage, fetchAssetSelectionPage, fetchAsset, fetchNavigation, fetchLibraryLocation, fetchHealth,
+  fetchAssetPage, fetchAssetSelectionPage, fetchAsset, fetchAssetDetail, fetchNavigation, fetchLibraryLocation, fetchHealth,
   fetchProjects, fetchAssetVersions, fetchAssetGenerationHistory, setAssetsFavorite, setAssetsCurated,
   toggleAssetFavorite, updateAssetMetadata, uploadVideoPoster, moveAssetsToTrash, setAssetsGroup,
   createGroup, renameGroup, recolorGroup, reorderGroups, fetchGroupStats, deleteGroupKeepingAssets, mergeGroups, fetchRawGroupAssets,
@@ -94,6 +96,10 @@ import { VersionSection } from "./VersionSection"
 import VersionCanvas from "./VersionCanvas"
 import { InspectorDetails } from "./InspectorDetails"
 import { Sidebar } from "./Sidebar"
+import {
+  INSPECTOR_SECONDARY_DELAY_MS, INSPECTOR_SECONDARY_IMPLICIT_MIN_MS, INSPECTOR_SECONDARY_IMPLICIT_IDLE_TIMEOUT_MS, createInspectorSecondaryCache, startInspectorSecondaryLoad, type InspectorSecondaryLoad,
+} from "./inspector-secondary"
+import { createViewPending, viewPendingDimmed, type ViewPendingPhase } from "./view-pending"
 
 type Scope = "all" | "favorite" | "unorganized" | "trash"
 
@@ -628,6 +634,27 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   const [versionTreeOpen, setVersionTreeOpen] = useState(false)
   const [canvasOpen, setCanvasOpen] = useState(false)
   const [canvasSession, setCanvasSession] = useState(0)
+  // Remote announcements (batch 2026-12-11b): an alert is a modal dialog, a
+  // notice a quiet card. Neither shows before the first screen, nor over the
+  // viewer, the settings window, the version canvas, the import review, a
+  // context menu or any other dialog (importReviewBlocked already lists most
+  // of those; native dialogs opened inside a panel are watched by the hook);
+  // they take their turn when those close.
+  // `loading` is true again on every view change; only the very first load
+  // counts here, or a notice would blink out whenever the user navigates.
+  const [firstScreenShown, setFirstScreenShown] = useState(false)
+  useEffect(() => { if (!loading) setFirstScreenShown(true) }, [loading])
+  const announcements = useAnnouncements(language, {
+    firstScreenPending: !firstScreenShown,
+    overlayOpen: Boolean(importReviewBlocked || activeImportReview || canvasOpen || menu
+      || learningLibraryCreate || learningLibraryRename || learningLibraryDeleteConfirm),
+  })
+  const announcementAlertOpen = announcements.current?.level === "alert"
+  // The key, copy and paste listeners are armed by effects; they read the ref
+  // so an alert that just opened is already in force (same reason as the
+  // rename and upgrade notices above).
+  const announcementAlertRef = useRef(announcementAlertOpen)
+  announcementAlertRef.current = announcementAlertOpen
   // The version compare keeps its selection inside the block (task 217); the
   // blocks remount per asset, so switching assets resets both to defaults.
   // The prompt draft is bound to one concrete asset; it never outlives the
@@ -658,6 +685,27 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   // The selection the detail effect last read for (`project\0id`): a new
   // text epoch reads the same one again without blanking its sections.
   const detailTargetRef = useRef("")
+  // The inspector's secondary sections (versions, generation history, recipe
+  // references) are read after the selection holds still, and an asset read a
+  // moment ago answers from this cache (inspector-secondary.ts). Anything that
+  // says the library changed empties it.
+  const [inspectorSecondaryCache] = useState(() => createInspectorSecondaryCache())
+  // True from a selection change until the history request answers (or
+  // failed): the history section shows no "暂无生成记录" meanwhile, since
+  // "not read yet" is not "none".
+  const [historyPending, setHistoryPending] = useState(false)
+  // Whose sections the three states below hold. A selection change renders
+  // once before its effect resets them: that frame still holds the previous
+  // asset's sections, whose own "none" line must not stand under this one.
+  const [sectionsOwner, setSectionsOwner] = useState("")
+  // The running read of the inspected asset's sections, so an action that
+  // needs its lineage right now (the card menu) can start it without waiting
+  // for the selection to settle.
+  const secondaryLoadRef = useRef<{ key: string; load: InspectorSecondaryLoad } | null>(null)
+  // The recipe history the inspected asset's own detail row carried, with the
+  // text epoch it was read in: the recipes section takes it instead of asking
+  // `/recipes` for the same snapshots.
+  const detailRecipesRef = useRef<{ key: string; epoch: number; recipes: MosaRecipeHistory } | null>(null)
   // A prompt edit or version canvas started on a card row (MosaAsset.complete
   // false) waits here until the inspected row is complete, then starts from
   // that very row; a selection or project change drops it. Each start is its
@@ -1179,6 +1227,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     // Kept view lists hold texts read before as well.
     viewReturnCacheRef.current.clear()
     completeLoadsRef.current.clear()
+    inspectorSecondaryCache.invalidate()
     setDetailEpoch(value => value + 1)
     refreshNavigation()
   }
@@ -1186,7 +1235,11 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   // (review 2-6 E.2). Everything the old refreshNavigation() did after a
   // successful mutation now goes through here; the 刷新 menu, the error
   // retry button and the sync's own fallback keep the full reload.
-  const scheduleSync = () => { librarySyncRef.current?.schedule() }
+  const scheduleSync = () => {
+    // The app's own write: what the inspector read a moment ago may be out of date.
+    inspectorSecondaryCache.invalidate()
+    librarySyncRef.current?.schedule()
+  }
   const lastMetaProjectRef = useRef("")
   useEffect(() => {
     const controller = new AbortController()
@@ -1234,6 +1287,8 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     }
     stream.addEventListener("open", () => {
       if (sseOpenRef.current) {
+        // Pushes missed while the stream was down: nothing read before counts.
+        inspectorSecondaryCache.invalidate()
         sync?.schedule()
         // Task 333: events missed while the stream was down are not replayed
         // (the push carries no backlog), so a reconnect refetches the pairing
@@ -1261,6 +1316,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     })
     stream.addEventListener("library-changed", event => {
       const payload = parsePayload(event)
+      inspectorSecondaryCache.invalidate()
       sync?.notePush({
         revision: typeof payload.revision === "string" ? payload.revision : null,
         fromRevision: typeof payload.fromRevision === "string" ? payload.fromRevision : null,
@@ -1406,12 +1462,19 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     const controls = () => Array.from(dialog?.querySelectorAll<HTMLElement>(
       'button:not([disabled]), input, select, [tabindex="0"]',
     ) || [])
-    const first = controls()[0]
+    // A dialog can name the control that takes the focus first
+    // (data-initial-focus: the move-to-trash button, whose reversible action
+    // is the one to confirm with Enter); without one, the first control does.
+    const initial = dialog?.querySelector<HTMLElement>("[data-initial-focus]") || controls()[0]
     if (formDialogOpen || confirmDialogOpen) {
-      first?.focus()
+      // The focus a dialog sets itself shows no focus ring, as in a native Mac
+      // dialog (the filled main button already says what Enter does); the ring
+      // comes with the first Tab or Shift+Tab (:focus-visible as usual). The
+      // typings of this TypeScript do not know the focusVisible option yet.
+      initial?.focus({ focusVisible: false } as FocusOptions)
       // 带输入框的小框（重命名分组、新建分组并移入）落在输入框上并全选
       // 现有文字；只有按钮的确认框和合并分组的下拉框落在第一个控件（取消/下拉）。
-      if (first instanceof HTMLInputElement && first.type === "text") first.select()
+      if (initial instanceof HTMLInputElement && initial.type === "text") initial.select()
     } else {
       dialog?.focus()
     }
@@ -1448,46 +1511,92 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     if (!selected) return
     const controller = new AbortController()
     const epoch = textEpochRef.current
-    trackDetailRequest(project, selected, fetchAsset(project, selected, controller.signal).then(full => {
+    trackDetailRequest(project, selected, fetchAssetDetail(project, selected, controller.signal).then(({ asset: full, recipes }) => {
       if (controller.signal.aborted || epoch !== textEpochRef.current) return null
+      if (recipes) {
+        detailRecipesRef.current = { key: `${project}\u0000${selected}`, epoch: detailEpoch, recipes }
+        // Stamped with its owner (resolveReferences), so it shows for this
+        // asset only; the references need no second request.
+        setRecipeHistory(recipes)
+      }
       // Never an older version over a newer row (mergeDetailAnswer).
       setAssets(old => old.map(item => item.id === full.id ? mergeDetailAnswer(item, full) : item))
       // Read in this epoch: a reload may keep it.
       staleTextKeysRef.current?.delete(loadedTextKey(full))
       return full
     }))
-    // A new text epoch reads the same selection again (detailEpoch): its
-    // sections keep what they show until the new answers arrive, and a
-    // failed re-read leaves them as they are.
+    return () => controller.abort()
+    // detailEpoch: the library changed under the inspector (reloadWithFreshTexts).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [project, selected, detailEpoch])
+  // The sections under the details (version family, generation history,
+  // recipe references) are secondary: they wait until the selection has held
+  // still for INSPECTOR_SECONDARY_DELAY_MS, so a pass-through selection never
+  // asks for them and the click's own work (the page, its images) goes first.
+  // An asset read a moment ago answers from the cache and sends nothing.
+  useEffect(() => {
+    if (!selected) { setHistoryPending(false); return }
+    // A new text epoch reads the same selection again (detailEpoch), and so
+    // does a selection that was cleared for a moment and comes back (a stack
+    // opened over its own cover): the sections keep what they show until the
+    // new answers arrive and a failed re-read leaves them as they are. The
+    // wait is the same as for a new selection: nothing on screen is missing.
     const target = `${project}\u0000${selected}`
     const reread = detailTargetRef.current === target
     detailTargetRef.current = target
+    const updatedAt = assetsRef.current.find(item => item.id === selected)?.updated_at
     if (!reread) {
+      setSectionsOwner(target)
+      const cached = inspectorSecondaryCache.get(project, selected, updatedAt)
+      if (cached) {
+        setVersions(cached.versions)
+        setGenerationHistory(cached.history)
+        setRecipeHistory(cached.recipes)
+        setInspectorFetchError({ versions: false, history: false, recipes: false })
+        setHistoryPending(false)
+        return
+      }
       setVersions(null)
       setGenerationHistory(null)
       setInspectorFetchError({ versions: false, history: false, recipes: false })
+      setHistoryPending(true)
     }
-    fetchAssetVersions(project, selected, controller.signal).then(history => {
-      if (!controller.signal.aborted) setVersions(history && history.versions.length > 1 ? history.versions : null)
-    }).catch(error => {
-      // AbortError is the selection changing, not a failure.
-      if (controller.signal.aborted || (error as Error)?.name === "AbortError" || reread) return
-      setInspectorFetchError(old => ({ ...old, versions: true }))
+    const readAtEpoch = inspectorSecondaryCache.epoch()
+    const loadEpoch = detailEpoch
+    // A card the view picked by itself is nobody's click: its sections wait
+    // for the first screen to settle (see inspector-secondary.ts).
+    const implicit = implicitFocusRef.current === selected
+    const load = startInspectorSecondaryLoad({
+      delayMs: INSPECTOR_SECONDARY_DELAY_MS,
+      idle: implicit ? { minMs: INSPECTOR_SECONDARY_IMPLICIT_MIN_MS, timeoutMs: INSPECTOR_SECONDARY_IMPLICIT_IDLE_TIMEOUT_MS } : undefined,
+      reread,
+      fetchers: {
+        versions: signal => fetchAssetVersions(project, selected, signal),
+        history: signal => fetchAssetGenerationHistory(project, selected, signal),
+        recipes: async signal => {
+          // The detail row carries the recipe snapshots: wait for the detail
+          // request still on its way and take them from it. Only a detail that
+          // failed, or came from a store without snapshots, sends `/recipes`.
+          await detailInFlightRef.current.get(target)
+          const carried = detailRecipesRef.current
+          if (carried && carried.key === target && carried.epoch === loadEpoch) return carried.recipes
+          return fetchAssetRecipes(project, selected, signal)
+        },
+      },
+      hooks: {
+        versions: setVersions,
+        history: setGenerationHistory,
+        recipes: setRecipeHistory,
+        failed: section => setInspectorFetchError(old => ({ ...old, [section]: true })),
+        historySettled: () => setHistoryPending(false),
+        complete: value => inspectorSecondaryCache.put(project, selected, updatedAt, value, readAtEpoch),
+      },
     })
-    fetchAssetGenerationHistory(project, selected, controller.signal).then(history => {
-      if (!controller.signal.aborted) setGenerationHistory(history)
-    }).catch(error => {
-      if (controller.signal.aborted || (error as Error)?.name === "AbortError" || reread) return
-      setInspectorFetchError(old => ({ ...old, history: true }))
-    })
-    fetchAssetRecipes(project, selected, controller.signal).then(history => {
-      if (controller.signal.aborted) return
-      setRecipeHistory(history)
-    }).catch(error => {
-      if (controller.signal.aborted || (error as Error)?.name === "AbortError" || reread) return
-      setInspectorFetchError(old => ({ ...old, recipes: true }))
-    })
-    return () => controller.abort()
+    secondaryLoadRef.current = { key: target, load }
+    return () => {
+      load.cancel()
+      if (secondaryLoadRef.current?.load === load) secondaryLoadRef.current = null
+    }
     // detailEpoch: the library changed under the inspector (reloadWithFreshTexts).
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [project, selected, detailEpoch])
@@ -1507,6 +1616,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     setRelationBusy(true)
     try {
       await action()
+      inspectorSecondaryCache.invalidate()
       if (identity !== relationSelectionRef.current) return
       const history = await fetchAssetGenerationHistory(project, selected)
       if (identity === relationSelectionRef.current) {
@@ -1567,14 +1677,23 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   const viewState = galleryViewState({ cardsViewKey, requestedViewKey, loadFailed: !loading && loadError !== null })
   const cardsStale = viewState !== "live"
   // A wait that ends within a beat should not flash anything: the dimming and
-  // the loading line show up only after 200 ms. A failed read shows at once.
-  const [pendingShown, setPendingShown] = useState(false)
-  useEffect(() => {
-    if (viewState !== "loading") { setPendingShown(false); return }
-    const timer = window.setTimeout(() => setPendingShown(true), 200)
-    return () => window.clearTimeout(timer)
-  }, [viewState, requestedViewKey])
-  const pendingVisible = viewState === "failed" || (viewState === "loading" && pendingShown)
+  // the loading line show up only after 350 ms, and once up they stay for at
+  // least 300 ms, also when the view arrives sooner (view-pending.ts). A
+  // failed read shows at once. Only a wait over cards that stay on screen
+  // counts: with no cards the loading line sits in the empty grid instead.
+  const [pendingPhase, setPendingPhase] = useState<ViewPendingPhase>("idle")
+  const [viewPending] = useState(() => createViewPending({ onChange: setPendingPhase }))
+  const pendingWanted = viewState === "loading" && assets.length > 0
+  useEffect(() => { viewPending.update(pendingWanted, requestedViewKey) }, [viewPending, pendingWanted, requestedViewKey])
+  useEffect(() => () => viewPending.dispose(), [viewPending])
+  // The view is already in, and the dimming and the line still hold for the
+  // rest of their minimum time (or fade out): the cards are the new view's,
+  // interactive from the start. Read from the phase as it stands in the very
+  // render that lands the view ("visible" still, the controller moves it on
+  // right after), so nothing blinks between the wait and the hold.
+  const pendingTail = viewState === "live" && !loading
+    && (pendingPhase === "visible" || pendingPhase === "held" || pendingPhase === "fading")
+  const pendingVisible = viewState === "failed" || (viewPendingDimmed(pendingPhase) && (viewState === "loading" || pendingTail))
   // The same question for event handlers, read from the refs the load effect
   // flips the moment a switch starts (state would lag a render behind).
   const cardsLiveNow = () => committedViewKeyRef.current !== "" && committedViewKeyRef.current === viewKeyRef.current
@@ -2783,7 +2902,13 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   const implicitFocusRef = useRef("")
   const applySelection = (nextIds: string[], nextSelected: string, implicit = false) => {
     selectionRevisionRef.current += 1
+    // The user takes the card the app had focused on its own: its sections
+    // follow the click rule from here (the effect does not run again, the
+    // selected card is the same one).
+    const takesOverImplicit = !implicit && nextSelected !== "" && nextSelected === selectionRef.current.selected
+      && implicitFocusRef.current === nextSelected
     implicitFocusRef.current = implicit && !nextIds.length ? nextSelected : ""
+    if (takesOverImplicit) secondaryLoadRef.current?.load.promote()
     selectionRef.current = { selectedIds: nextIds, selected: nextSelected }
     setSelectedIds(nextIds)
     setSelected(nextSelected)
@@ -3515,28 +3640,20 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       onError: () => notify("无法将素材拖到其他应用"),
     })
     let pathsOverLimit = false
-    let membersAbort: AbortController | null = null
-    let membersPromise: Promise<{ paths: string[]; overLimit: boolean }> | null = null
-    if (nativeController.supported()) {
+    // A plain card's file is already known: hand it to the controller now. A
+    // stack card stands for its members, whose paths cost a read of the whole
+    // stack; that read starts only once the press turns into a drag
+    // (startMemberPrefetch), so a click, a double-click into the stack or a
+    // press that never moves asks for nothing.
+    if (nativeController.supported() && !stackIds.length) {
       // Paths in selection order; cards a cross-page select-all fetched but
       // the grid has not loaded come from its snapshot.
       const loaded = new Map(assetsRef.current.map(item => [item.id, item]))
       const pathOf = pagesSnapshot()?.pathOf
       const pathOfCard = (id: string) => loaded.get(id)?.image_path || pathOf?.get(id) || ""
-      if (stackIds.length) {
-        // Start fetching the stacks' member paths on press (all pages, stack
-        // order, deduplicated) so leaving the window never waits on the
-        // network longer than it must; the gesture is abandoned silently if
-        // the button is released while the fetch is still running.
-        const abort = new AbortController()
-        membersAbort = abort
-        membersPromise = batchFilePaths(dragIds, { limit: NATIVE_DRAG_MAX_FILES, signal: abort.signal })
-        membersPromise.catch(() => {})
-      } else {
-        const paths = nativeDragPaths(dragIds.map(id => ({ id, image_path: pathOfCard(id) })), dragIds)
-        if (paths.length > NATIVE_DRAG_MAX_FILES) { paths.length = NATIVE_DRAG_MAX_FILES; pathsOverLimit = true }
-        nativeController.begin(dragIds, paths)
-      }
+      const paths = nativeDragPaths(dragIds.map(id => ({ id, image_path: pathOfCard(id) })), dragIds)
+      if (paths.length > NATIVE_DRAG_MAX_FILES) { paths.length = NATIVE_DRAG_MAX_FILES; pathsOverLimit = true }
+      nativeController.begin(dragIds, paths)
     }
     cardDragRef.current = {
       pointerId: event.pointerId,
@@ -3544,11 +3661,26 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       lastX: event.clientX, lastY: event.clientY,
       pressedId, dragIds, stackIds, insideStack,
       dragging: false, awaitingPaths: false, frame: null, pathsOverLimit,
-      nativeController, membersAbort, membersPromise,
+      nativeController, membersAbort: null, membersPromise: null,
     }
     // Keep the gesture alive while the pointer leaves the window — that is the
     // moment the system drag takes over, and it needs the moves to detect it.
     try { event.currentTarget.setPointerCapture(event.pointerId) } catch { /* window listeners keep the gesture alive */ }
+  }
+  // The member paths of the dragged stacks (all pages, stack order,
+  // deduplicated), read once the press has become a drag so that leaving the
+  // window waits on the network no longer than it must. The gesture is
+  // abandoned silently if the button is released while the read is running.
+  // Started from the first move past the drag threshold, not from the press:
+  // a click or a double-click on a stack card is a press too, and the read
+  // holds the local service (and so the first screen of the stack the click
+  // opens) for as long as it runs.
+  const startMemberPrefetch = (drag: CardDragGesture) => {
+    if (drag.membersPromise || !drag.stackIds.length || !drag.nativeController.supported()) return
+    const abort = new AbortController()
+    drag.membersAbort = abort
+    drag.membersPromise = batchFilePaths(drag.dragIds, { limit: NATIVE_DRAG_MAX_FILES, signal: abort.signal })
+    drag.membersPromise.catch(() => {})
   }
   const handOffToNativeDrag = (drag: CardDragGesture, event: PointerEvent): boolean => {
     const controller = drag.nativeController
@@ -3566,6 +3698,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     // quietly.
     drag.awaitingPaths = true
     clearCardDragVisuals()
+    startMemberPrefetch(drag)
     drag.membersPromise?.then(({ paths, overLimit }) => {
       if (cardDragRef.current !== drag) return
       if (!paths.length || !controller.begin(drag.dragIds, paths) || !controller.startIfOutside(event, window)) {
@@ -3633,6 +3766,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     if (!drag.dragging) {
       if (Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) < CARD_DRAG_THRESHOLD_PX) return
       drag.dragging = true
+      startMemberPrefetch(drag)
       document.body.classList.add("gp-card-dragging")
       const pressed = assetsRef.current.find(item => item.id === drag.pressedId)
       setCardDragGhost({
@@ -3940,7 +4074,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   const searchInputRef = useRef<HTMLInputElement>(null)
   const focusSearchRef = useRef<() => void>(() => {})
   focusSearchRef.current = () => {
-    if (settings || pinterestActive) return
+    if (settings || pinterestActive || announcementAlertRef.current) return
     if (preview) setPreview(false)
     window.setTimeout(() => {
       searchInputRef.current?.focus()
@@ -3962,7 +4096,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       activeIsEditable: isEditableTarget(document.activeElement),
       // The Pinterest view hides the gallery; its keydown ⌘A returns early
       // without preventDefault, so this menu path must refuse it too.
-      galleryIdle: !preview && !settings && !menu && !deleting && !renameNoticeOpen && !schemaNoticeOpen && !authorizationActive && !pinterestActive && !canvasOpen,
+      galleryIdle: !preview && !settings && !menu && !deleting && !renameNoticeOpen && !schemaNoticeOpen && !authorizationActive && !pinterestActive && !canvasOpen && !announcementAlertOpen,
       msSinceKeySelectAll: keySelectAllAtRef.current ? Date.now() - keySelectAllAtRef.current : null,
     })
     if (target === "text") document.execCommand("selectAll")
@@ -3974,6 +4108,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     // viewer does not count: copying the image being viewed and back-closing
     // the viewer stay live.
     const overlaysUp = Boolean(menu || deleting || renameNoticeOpen || schemaNoticeOpen || authorizationActive || settings
+      || announcementAlertRef.current
       || groupRename || stackRename || groupMerge || groupCreateWithSelection || groupDeleteConfirm
       || learningLibraryCreate || learningLibraryRename || learningLibraryDeleteConfirm
       || stackDissolveConfirm || stackTrashConfirm || emptyTrashConfirm || permanentDeleteIds)
@@ -3987,6 +4122,9 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     }
     const key = (e: KeyboardEvent) => {
       if (canvasOpen) return
+      // A remote announcement alert owns the keyboard: Esc does not close it
+      // (only its buttons do), and no gallery shortcut may act behind it.
+      if (announcementAlertRef.current) return
       // Composition input (an input method choosing text) owns Enter and Space.
       if (e.isComposing && (e.key === "Enter" || e.key === " ")) return
       if (e.key === "Escape") {
@@ -4662,7 +4800,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       const dataTransfer = event.clipboardData
       const topFiles = Array.from(dataTransfer?.files || [])
       const targetIsEditable = isEditableTarget(event.target)
-      const hasOverlay = Boolean(menu || deleting || renameNoticeOpen || schemaNoticeOpen || permanentDeleteIds || emptyTrashConfirm
+      const hasOverlay = Boolean(announcementAlertRef.current || menu || deleting || renameNoticeOpen || schemaNoticeOpen || permanentDeleteIds || emptyTrashConfirm
         || groupDeleteConfirm || groupMerge || groupRename || stackRename || stackDissolveConfirm
         || stackTrashConfirm || groupStats || groupCreateWithSelection || authorizationActive
         || learningLibraryCreate || learningLibraryRename || learningLibraryDeleteConfirm)
@@ -5316,8 +5454,21 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     let offerCanvas = false
     if (VERSION_CANVAS_ENTRY && scope !== "trash" && ids.length === 1) {
       const shown = historyForAsset(generationHistory, clicked.id)
+      const inspected = secondaryLoadRef.current
       if (shown) {
         offerCanvas = versionCanvasOffered(shown, clicked, scope)
+      } else if (inspected?.key === `${project}\u0000${clicked.id}` && inspected.load.pending) {
+        // The inspector is still on its way to this asset's lineage (it was
+        // selected a moment ago): its read starts now instead of after the
+        // beat, and the menu takes its answer under the same cap as the probe
+        // below, so the menu holds the same entries however soon it was asked.
+        inspected.load.flush()
+        const history = await Promise.race([
+          inspected.load.historyAnswer(),
+          new Promise<null>(resolve => setTimeout(() => resolve(null), 400)),
+        ])
+        if (request !== menuRequestRef.current || !menuTargetStillValid(frozenTarget, currentMenuMoment())) return
+        offerCanvas = versionCanvasOffered(history, clicked, scope)
       } else {
         offerCanvas = await canvasHasTree(clicked)
         if (request !== menuRequestRef.current || !menuTargetStillValid(frozenTarget, currentMenuMoment())) return
@@ -6241,6 +6392,9 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         importDroppedFiles={importDroppedFiles}
         openGroupMenu={openGroupMenu}
         openLearningLibraryMenu={openLearningLibraryMenu}
+        announcementNotice={announcements.current?.level === "notice"
+          ? <AnnouncementLayer announcement={announcements.current} tr={tr} onDismiss={announcements.dismiss} />
+          : null}
       />
       <GroupDialogs
         groupRename={groupRename} setGroupRename={setGroupRename}
@@ -6384,6 +6538,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
           mutateRelation={mutateRelation}
           onAssetUpdated={(requestProject, updated) => {
             if (!applyAssetResponse(requestProject, updated, "note")) return
+            inspectorSecondaryCache.invalidate()
             setGenerationHistory((old) =>
               old
                 ? {
@@ -6605,7 +6760,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
           <>
           <div
             ref={bindGrid}
-            className={`asset-grid${staleWithCards && pendingVisible ? " view-pending" : ""}`}
+            className={`asset-grid${(staleWithCards || pendingTail) && pendingVisible ? " view-pending" : ""}`}
             style={{
               gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`,
             }}
@@ -6748,7 +6903,10 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
             )}
             <div ref={sentinelRef} aria-hidden="true" />
           </div>
-          {staleWithCards && viewStatus && <div className="gallery-view-status" data-shown={pendingVisible ? "true" : "false"}>{viewStatus}</div>}
+          {((staleWithCards && viewStatus) || (!staleWithCards && pendingTail))
+            && <div className="gallery-view-status" data-shown={pendingVisible ? "true" : "false"} data-settled={staleWithCards ? undefined : "true"}>
+              {staleWithCards ? viewStatus : <div className="empty-state" role="status">{tr("正在加载…")}</div>}
+            </div>}
           {showToTop && (
             <button
               className="gallery-to-top"
@@ -6872,6 +7030,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
             fillNamed={fillNamed}
             versions={versions}
             generationHistory={generationHistory}
+            historyPending={historyPending || sectionsOwner !== `${project}\u0000${selected}`}
             versionRounds={versionRounds}
             inspectorFetchError={inspectorFetchError}
             relationBusy={relationBusy}
@@ -6982,6 +7141,8 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         tr={tr}
         fillNamed={fillNamed}
       />
+      {/* The alert is a window-level dialog; a notice lives in the sidebar footer (passed to Sidebar above). */}
+      <AnnouncementLayer announcement={announcementAlertOpen ? announcements.current : null} tr={tr} onDismiss={announcements.dismiss} />
       {activeImportReview && !importReviewBlocked && (
         <div
           className="modal-layer import-review-layer"
@@ -7012,7 +7173,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
           readable while the viewer is open — that is the moment it fires.
           Gallery toasts keep the historical viewer-exclusion. */}
       {toast && (!preview || toast.overViewer) && (
-        <div className={preview ? "toast toast-over-viewer" : "toast"} role="status" aria-live="polite">
+        <div className={preview ? "toast toast-over-viewer" : announcements.current?.level === "notice" ? "toast toast-above-notice" : "toast"} role="status" aria-live="polite">
           <Icon name="info" size={16} />
           {toast.text}
           {toast.action && (

@@ -140,6 +140,115 @@ describe("resolveReferences", () => {
     assert.equal(result.total, 12);
   });
 
+  // The recipe snapshot keeps references sorted by content (so the digest does
+  // not depend on the order they were added in); the inspector numbers them in
+  // the order the asset lists them.
+  describe("order of snapshot references", () => {
+    const history = (...refs) => ({
+      asset_id: "a1",
+      project_id: "default",
+      active_snapshot_id: "snap1",
+      snapshots: [{ snapshot_id: "snap1", references: refs }],
+    });
+    const snapshotRef = (id, extra = {}) => ({ asset_id: id, sha256: "", role: "", scope: [], applied: true, attachment_url: `/${id}.jpg`, ...extra });
+    const labels = (result) => result.items.map(item => item.label);
+    const keys = (result) => result.items.map(item => item.thumbnailUrl);
+
+    it("numbers by the asset's own order when the snapshot holds them in another one", () => {
+      const asset = {
+        id: "a1", project_id: "default", complete: true,
+        references: [{ asset_id: "zeta" }, { asset_id: "alpha" }, { asset_id: "mid" }],
+      };
+      // The snapshot's content order: alpha, mid, zeta.
+      const result = inspectorInfoModule.resolveReferences(
+        asset, history(snapshotRef("alpha"), snapshotRef("mid"), snapshotRef("zeta")), []);
+      assert.deepEqual(keys(result), ["/zeta.jpg", "/alpha.jpg", "/mid.jpg"]);
+      assert.deepEqual(labels(result), ["参考图 1", "参考图 2", "参考图 3"]);
+      assert.deepEqual(result.items.map(item => item.index), [1, 2, 3]);
+    });
+
+    it("keeps the snapshot's order when the asset lists no references of its own", () => {
+      const asset = { id: "a1", project_id: "default", complete: true, references: [] };
+      const result = inspectorInfoModule.resolveReferences(
+        asset, history(snapshotRef("alpha"), snapshotRef("zeta")), []);
+      assert.deepEqual(keys(result), ["/alpha.jpg", "/zeta.jpg"]);
+    });
+
+    it("puts snapshot references the asset does not list after the listed ones, in snapshot order, and drops listed ones the snapshot lacks", () => {
+      const asset = {
+        id: "a1", project_id: "default", complete: true,
+        references: [{ asset_id: "zeta" }, { asset_id: "gone" }, { asset_id: "mid" }],
+      };
+      const result = inspectorInfoModule.resolveReferences(
+        asset, history(snapshotRef("alpha"), snapshotRef("mid"), snapshotRef("omega"), snapshotRef("zeta")), []);
+      assert.deepEqual(keys(result), ["/zeta.jpg", "/mid.jpg", "/alpha.jpg", "/omega.jpg"]);
+      assert.equal(result.total, 4);
+    });
+
+    it("tells references apart by the digest fields, read through the same aliases the snapshot uses", () => {
+      const asset = {
+        id: "a1", project_id: "default", complete: true,
+        references: [
+          "text-form",
+          { assetId: "same", role: "sketch" },
+          { id: "same" },
+          { asset_id: "same", scope: ["face", "face", " "], applied: false },
+        ],
+      };
+      const result = inspectorInfoModule.resolveReferences(asset, history(
+        snapshotRef("same"),
+        snapshotRef("same", { role: "sketch", attachment_url: "/sketch.jpg" }),
+        snapshotRef("same", { scope: ["face"], applied: false, attachment_url: "/face.jpg" }),
+        snapshotRef("text-form", { attachment_url: "/text.jpg" }),
+      ), []);
+      assert.deepEqual(keys(result), ["/text.jpg", "/sketch.jpg", "/same.jpg", "/face.jpg"]);
+    });
+
+    it("takes equal references in turn, a matching reference_id first", () => {
+      const asset = {
+        id: "a1", project_id: "default", complete: true,
+        references: [
+          { reference_id: "second", asset_id: "twin" },
+          { reference_id: "first", asset_id: "twin" },
+          { asset_id: "twin" },
+        ],
+      };
+      const result = inspectorInfoModule.resolveReferences(asset, history(
+        snapshotRef("twin", { reference_id: "first", attachment_url: "/first.jpg" }),
+        snapshotRef("twin", { reference_id: "second", attachment_url: "/second.jpg" }),
+        snapshotRef("twin", { reference_id: "third", attachment_url: "/third.jpg" }),
+      ), []);
+      assert.deepEqual(keys(result), ["/second.jpg", "/first.jpg", "/third.jpg"]);
+    });
+
+    it("waits for the complete row instead of numbering a card row by the snapshot's order", () => {
+      const snapshot = history(snapshotRef("alpha"), snapshotRef("zeta"));
+      const card = { id: "a1", project_id: "default", complete: false, references: [] };
+      assert.equal(inspectorInfoModule.resolveReferences(card, snapshot, []), null);
+      // Once its complete read has failed the snapshot's order has to do.
+      const failed = inspectorInfoModule.resolveReferences(card, snapshot, [], { completeFailed: true });
+      assert.deepEqual(keys(failed), ["/alpha.jpg", "/zeta.jpg"]);
+      // One reference has no order to get wrong.
+      const single = inspectorInfoModule.resolveReferences(card, history(snapshotRef("alpha")), []);
+      assert.deepEqual(keys(single), ["/alpha.jpg"]);
+      // A card whose references an earlier read left in place follows them.
+      const kept = { ...card, references: [{ asset_id: "zeta" }, { asset_id: "alpha" }] };
+      assert.deepEqual(keys(inspectorInfoModule.resolveReferences(kept, snapshot, [])), ["/zeta.jpg", "/alpha.jpg"]);
+    });
+
+    it("gives the same numbers before and after the snapshot arrives", () => {
+      const asset = {
+        id: "a1", project_id: "default", complete: true,
+        references: [{ asset_id: "zeta", attachment_url: "/zeta.jpg" }, { asset_id: "alpha", attachment_url: "/alpha.jpg" }],
+      };
+      const before = inspectorInfoModule.resolveReferences(asset, null, []);
+      const after = inspectorInfoModule.resolveReferences(
+        asset, history(snapshotRef("alpha"), snapshotRef("zeta")), []);
+      assert.deepEqual(keys(after), keys(before));
+      assert.deepEqual(labels(after), labels(before));
+    });
+  });
+
   it("generates fallback labels for references without role", () => {
     const asset = {
       id: "a1",

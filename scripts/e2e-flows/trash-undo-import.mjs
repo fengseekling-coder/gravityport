@@ -139,6 +139,12 @@ function trashUndoImportSource(config) {
         while (Date.now() < deadline) {
           if (node.isConnected) {
             node.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 500, clientY: 400 }));
+            // A card menu may open a moment after the right-click (it can wait
+            // for the version-tree answer, DESIGN.md): let it open before
+            // asking again, or the next right-click replaces the menu whose
+            // button this returns.
+            const opened = Date.now() + 1000;
+            while (Date.now() < opened && !document.querySelector('.context-menu')) await sleep(16);
             const item = [...document.querySelectorAll('.context-menu button')].find((entry) => entry.textContent.trim() === label);
             if (item) return item;
           }
@@ -330,6 +336,8 @@ function trashUndoImportSource(config) {
     await step('permanent delete removes the asset everywhere', async () => {
       await contextMenuOn(card(permanentVictim), '永久删除').then((item) => item.click());
       await waitFor(() => document.querySelector('[role="alertdialog"]'), 'permanent delete confirm opens');
+      // Not undoable: the dialog opens on 取消, never on the action.
+      await waitFor(() => document.activeElement?.textContent.trim() === '取消', 'the permanent delete confirm opens on 取消 (focus is on ' + (document.activeElement?.textContent || '').trim() + ')');
       clickLabel('永久删除', '.delete-modal');
       await waitFor(async () => {
         const normal = await listingIds(false);
