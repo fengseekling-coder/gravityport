@@ -104,11 +104,14 @@ function AnnouncementAlert({ announcement, tr, onDismiss }: BodyProps) {
   )
 }
 
-// 轻提示：放在左侧导航栏的固定底栏里、更新提示和设置按钮上方，宽度随导航栏；
-// 不抢焦点、不自动消失。第一行是图标、标题和右上角的关闭，正文和链接按钮缩进到
-// 标题下面。位置由 App 决定（作为 Sidebar 的 announcementNotice 传入）。
-// 窗口窄到导航栏放不下卡片时（720px 以下）它浮到画廊左下角，普通提示条要让到
-// 它上方，所以出现时在 --announcement-notice-height 里报出自己的高度。
+// 轻提示：导航栏固定底栏里的一条消息，和「重启并更新」那一行同族：平底、强调色
+// 圆点、操作写成文字。放在更新提示和设置按钮上方，宽度随导航栏，不抢焦点、不自动
+// 消失。第一行是圆点、标题和关闭；正文和「链接文案 ↗」缩进到标题下。只有标题时
+// 整条就是一行，链接文案挪到标题右边。带链接时整块可点：链接按钮的 ::after 铺满
+// 整块（关闭按钮压在它上面），点了打开链接并记为已读。位置由 App 决定（作为
+// Sidebar 的 announcementNotice 传入）。窗口窄到导航栏放不下时（720px 以下）它浮到
+// 画廊左下角，普通提示条要让到它上方，所以出现时在 --announcement-notice-height
+// 里报出自己的高度。
 function AnnouncementNotice({ announcement, tr, onDismiss }: BodyProps) {
   const titleId = useId()
   const bodyId = useId()
@@ -132,15 +135,22 @@ function AnnouncementNotice({ announcement, tr, onDismiss }: BodyProps) {
   return (
     <aside
       ref={ref}
-      className="announcement-notice"
+      className={linkLabel !== null ? "announcement-notice has-link" : "announcement-notice"}
       role="status"
       aria-live="polite"
       aria-label={announcement.title ? undefined : tr("公告")}
       aria-labelledby={announcement.title ? titleId : undefined}
       aria-describedby={announcement.body ? bodyId : undefined}
     >
-      <Icon name="info" size={16} />
+      <span className="announcement-notice-dot" aria-hidden="true" />
       {announcement.title && <h3 id={titleId} className="announcement-notice-title">{announcement.title}</h3>}
+      {announcement.body && <p id={bodyId} className="announcement-notice-body">{announcement.body}</p>}
+      {linkLabel !== null && (
+        <button className="announcement-notice-link" onClick={() => onDismiss(announcement.id, "link")}>
+          {linkLabel}
+          <Icon name="external" size={12} />
+        </button>
+      )}
       <Button
         variant="quiet"
         size="small"
@@ -152,12 +162,6 @@ function AnnouncementNotice({ announcement, tr, onDismiss }: BodyProps) {
       >
         <Icon name="close" size={12} />
       </Button>
-      {announcement.body && <p id={bodyId} className="announcement-notice-body">{announcement.body}</p>}
-      {linkLabel !== null && (
-        <div className="announcement-notice-actions">
-          <Button size="small" onClick={() => onDismiss(announcement.id, "link")}>{linkLabel}</Button>
-        </div>
-      )}
     </aside>
   )
 }

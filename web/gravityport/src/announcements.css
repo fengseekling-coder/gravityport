@@ -1,9 +1,9 @@
 /* Remote announcements (batch 2026-12-11b). The alert reuses the confirmation
-   dialog surface (.delete-modal). The notice is a card at the top of the
-   sidebar's fixed footer (Sidebar.tsx), above the update-ready line and the
-   settings button: --ui-raised surface, --radius-control, a shadow small
-   enough to stay inside the footer's padding (the footer clips overflow).
-   No borders on any control; states differ by background only. */
+   dialog surface (.delete-modal). The notice is a message in the sidebar's
+   fixed footer (Sidebar.tsx), the same family as the update-ready line under
+   it: flat --ui-hover surface, the accent dot, the action written as text,
+   the whole block clickable. No borders on any control; states differ by
+   background only. */
 
 .app .announcement-modal h3,
 .app .announcement-modal .announcement-body {
@@ -25,48 +25,53 @@
   overflow-y: auto;
 }
 
+/* Grid: dot | title | close. Every announcement has a title and a body (the
+   main process drops one without either). Row one is as tall as the close
+   button (24px); the dot and the title sit on its centre line. */
 .app .announcement-notice {
-  /* Light: #fff on the #fafafa sidebar needs the shadow to read as a card;
-     dark: the raised tone already separates it, the shadow only deepens the edge.
-     Blur 8 / offset 2 stays inside the footer's 8px top and 12px side padding. */
-  --announcement-notice-shadow: 0 1px 2px #0000000a, 0 2px 8px #0000000f;
+  position: relative;
   box-sizing: border-box;
   width: 100%;
-  margin-bottom: var(--space-2);
+  margin-bottom: var(--space-1);
   display: grid;
-  grid-template-columns: var(--space-4) minmax(0, 1fr) auto;
+  grid-template-columns: 6px minmax(0, 1fr) auto;
   column-gap: var(--space-2);
   align-items: start;
-  /* Left padding matches the nav rows (--space-2), so the icon sits in their icon column. */
+  /* Left padding matches the nav rows and the update line (--space-2), so the
+     dot sits in the update line's dot column. */
   padding: var(--space-1) var(--space-1) var(--space-2) var(--space-2);
   border: 0;
   border-radius: var(--radius-control);
-  background: var(--ui-raised);
-  box-shadow: var(--announcement-notice-shadow);
-  color: var(--ui-text);
+  background: var(--ui-hover);
+  color: var(--ui-secondary);
   font-size: var(--type-body-size);
-  line-height: var(--space-4);
+  line-height: var(--space-5);
   animation: announcement-notice-in 280ms var(--ease-out) both;
 }
-.app.dark .announcement-notice {
-  --announcement-notice-shadow: 0 1px 2px #00000033, 0 2px 8px #00000040;
+/* The block lights up as one target, except over × (that press only closes). */
+.app .announcement-notice.has-link:hover:not(:has(.announcement-notice-close:hover)) {
+  background: var(--ui-selected);
 }
+/* Rises by the gap under it (--space-1), so it never overlaps the row below. */
 @keyframes announcement-notice-in {
   from {
     opacity: 0;
-    transform: translateY(8px);
+    transform: translateY(var(--space-1));
   }
   to {
     opacity: 1;
     transform: none;
   }
 }
-/* Row one is as tall as the close button, so icon, title and × share a centre line. */
-.app .announcement-notice > svg {
+.app .announcement-notice-dot {
   grid-column: 1;
   grid-row: 1;
-  align-self: center;
-  color: var(--ui-accent);
+  /* Centred on row one (24px), with the title. */
+  margin-top: 9px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ui-accent);
 }
 .app .announcement-notice-title {
   grid-column: 2;
@@ -74,14 +79,10 @@
   align-self: center;
   margin: 0;
   font-size: var(--type-body-size);
-  line-height: var(--space-4);
-  font-weight: 600;
+  line-height: var(--space-5);
+  font-weight: 500;
   color: var(--ui-text);
   overflow-wrap: anywhere;
-}
-.app .announcement-notice-close {
-  grid-column: 3;
-  grid-row: 1;
 }
 .app .announcement-notice-body {
   grid-column: 2 / 4;
@@ -96,13 +97,57 @@
   max-height: calc(var(--space-5) * 6);
   overflow-y: auto;
 }
-.app .announcement-notice-actions {
+/* The action is text, like 重启并更新; its ::after covers the whole block so
+   a press anywhere opens the link. */
+.app .announcement-notice-link {
   grid-column: 2 / 4;
   grid-row: 3;
-  display: flex;
-  margin-top: var(--space-3);
+  justify-self: start;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin-top: var(--space-1);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ui-text);
+  font: inherit;
+  font-weight: 500;
+  line-height: var(--space-5);
+  cursor: pointer;
 }
-
+.app .announcement-notice-link svg {
+  color: var(--ui-muted);
+}
+/* No press offset: the global button:active transform would make the button
+   the containing block of its ::after mid-press, so the release would land
+   outside it and the click would never reach the link. */
+.app .announcement-notice-link:active {
+  transform: none;
+}
+.app .announcement-notice-link::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+}
+/* The keyboard focus ring goes round the whole block the press covers. */
+.app .announcement-notice-link:focus-visible {
+  outline: none;
+}
+.app .announcement-notice-link:focus-visible::after {
+  outline: var(--focus-width) solid var(--focus-ring);
+  outline-offset: 1px;
+}
+.app .announcement-notice-close {
+  grid-column: 3;
+  grid-row: 1;
+  position: relative;
+  z-index: 1;
+  width: var(--space-6);
+  min-height: var(--space-6);
+  color: var(--ui-muted);
+}
 /* A narrow sidebar (128px at the 720px breakpoint, e.g. a zoomed-in window;
    64px icons only at 480px) cannot hold the card: it floats beside the
    sidebar's bottom edge over the gallery, like a toast, and the ordinary
@@ -115,7 +160,12 @@
     bottom: var(--space-2);
     width: min(280px, calc(100vw - var(--sidebar-width) - var(--space-4)));
     margin: 0;
+    background: var(--ui-raised);
     box-shadow: var(--ui-shadow);
+  }
+  /* --ui-selected is translucent in dark mode; over the gallery it sits on the raised tone. */
+  .app .announcement-notice.has-link:hover:not(:has(.announcement-notice-close:hover)) {
+    background: linear-gradient(var(--ui-selected), var(--ui-selected)), var(--ui-raised);
   }
   .app .toast.toast-above-notice {
     bottom: calc(var(--space-2) + var(--announcement-notice-height, 0px) + var(--space-2));

@@ -195,7 +195,8 @@ export async function run(ctx) {
     await clickCenter(cdp, `document.querySelector('.announcement-modal .primary-button')`, { label: "alert-2 好" });
     await waitFor(cdp, isShown("notice", "E2E 轻提示一"), "the first notice after both alerts", { scene: SCENE });
 
-    // The notice: a quiet card.
+    // The notice: a quiet card. Measured once its entry animation has settled.
+    await waitFor(cdp, `document.getAnimations().every((animation) => animation.playState !== 'running')`, "notice entry animation settled", { scene: SCENE, timeoutMs: 10000 });
     const notice1 = await cdp.evaluate(`(() => {
       const notice = document.querySelector('.announcement-notice');
       const body = notice.querySelector('.announcement-notice-body');
@@ -207,6 +208,12 @@ export async function run(ctx) {
         buttons: Array.from(notice.querySelectorAll('button')).map((button) => (button.getAttribute('aria-label') || button.textContent).trim()),
         borders: Array.from(notice.querySelectorAll('button')).map((button) => getComputedStyle(button).borderTopWidth),
         alertAlsoUp: Boolean(document.querySelector('.announcement-modal')),
+        // Same family as the update-ready line: flat, the accent dot, no icon, no shadow.
+        look: {
+          dot: Boolean(notice.querySelector('.announcement-notice-dot')),
+          icons: notice.querySelectorAll(':scope > svg').length,
+          shadow: getComputedStyle(notice).boxShadow,
+        },
         placement: (() => {
           const rect = (node) => { const r = node.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom }; };
           const sidebar = document.querySelector('.sidebar');
@@ -222,14 +229,15 @@ export async function run(ctx) {
     })()`);
     // The notice is a card at the top of the sidebar footer: inside the sidebar, above the settings button.
     const place = notice1.placement;
-    expect(place.inFooter && place.position === "static" && place.sidebar && place.userButton
+    expect(place.inFooter && place.position !== "fixed" && place.sidebar && place.userButton
       && place.notice.left >= place.sidebar.left && place.notice.right <= place.sidebar.right
       && place.notice.bottom <= place.userButton.top && place.notice.top >= place.sidebar.top,
       `notice sits in the sidebar footer above the settings button: ${JSON.stringify(place)}`);
     expect(notice1.role === "status" && !notice1.veil && !notice1.alertAlsoUp, `notice is a status card without a veil: ${JSON.stringify(notice1)}`);
     expect(notice1.body === "轻提示正文\n<b>不是 HTML</b>" && notice1.bodyElements === 0 && !notice1.hasBold, "notice body is plain text");
     expect(!notice1.focusInside, "the notice does not take focus");
-    expect(JSON.stringify(notice1.buttons) === JSON.stringify(["关闭", "查看详情"]), `notice has × and the link button: ${JSON.stringify(notice1.buttons)}`);
+    expect(JSON.stringify(notice1.buttons) === JSON.stringify(["查看详情", "关闭"]), `notice has the link and × buttons: ${JSON.stringify(notice1.buttons)}`);
+    expect(notice1.look.dot && notice1.look.icons === 0 && notice1.look.shadow === "none", `notice is a flat message with the accent dot: ${JSON.stringify(notice1.look)}`);
     expect(notice1.borders.every((width) => width === "0px"), `notice buttons have no border: ${JSON.stringify(notice1.borders)}`);
     await shoot(ctx, cdp, "announcement-notice-zh.png");
 
@@ -252,8 +260,17 @@ export async function run(ctx) {
     await waitFor(cdp, `!document.querySelector('.settings-modal')`, "settings closed by Escape", { scene: SCENE });
     await waitFor(cdp, isShown("notice", "E2E 轻提示一"), "the notice back after the settings window closed", { scene: SCENE });
 
-    // The notice's link button: same call, then the next notice (zh-only shows, en-only never does).
-    await clickCenter(cdp, `document.querySelector('.announcement-notice-actions button')`, { label: "notice-1 link button" });
+    // The whole notice opens its link: a press on the body text, not on the link label,
+    // makes the same call; then the next notice (zh-only shows, en-only never does).
+    const bodyPoint = await cdp.evaluate(`(() => {
+      const rect = document.querySelector('.announcement-notice-body').getBoundingClientRect();
+      const x = rect.left + rect.width / 2;
+      const y = rect.top + rect.height / 2;
+      const hit = document.elementFromPoint(x, y);
+      return { x, y, hitIsLink: Boolean(hit && hit.closest('.announcement-notice-link')) };
+    })()`);
+    expect(bodyPoint.hitIsLink, `a press on the body lands on the link (its ::after covers the block): ${JSON.stringify(bodyPoint)}`);
+    await clickPoint(cdp, bodyPoint.x, bodyPoint.y, "notice-1 body (whole block opens the link)");
     await waitForOpened(first.logFile, `${LINK_BASE}/notice-1`);
     await waitFor(cdp, isShown("notice", "E2E 仅中文提示"), "the zh-only notice after the link", { scene: SCENE });
 

@@ -22,6 +22,7 @@ let layerSource;
 let hookSource;
 let appSource;
 let sidebarSource;
+let noticeCss;
 
 before(async () => {
   tempRoot = await mkdtemp(join(tmpdir(), "mosa-announcement-layer-"));
@@ -49,11 +50,12 @@ before(async () => {
   await writeFile(outFile, output.find((chunk) => chunk.type === "chunk").code);
   ({ render } = await import(pathToFileURL(outFile).href));
 
-  [layerSource, hookSource, appSource, sidebarSource] = await Promise.all([
+  [layerSource, hookSource, appSource, sidebarSource, noticeCss] = await Promise.all([
     readFile(join(uiRoot, "src", "AnnouncementLayer.tsx"), "utf8"),
     readFile(join(uiRoot, "src", "use-announcements.ts"), "utf8"),
     readFile(join(uiRoot, "src", "App.tsx"), "utf8"),
     readFile(join(uiRoot, "src", "Sidebar.tsx"), "utf8"),
+    readFile(join(uiRoot, "src", "announcements.css"), "utf8"),
   ]);
 });
 after(async () => {
@@ -118,11 +120,27 @@ describe("announcement notice structure", () => {
     assert.match(html, /<button aria-label="关闭"[^>]*class="[^"]*announcement-notice-close[^"]*"/);
   });
 
-  it("has no link button without a link, and one labelled by the announcement with a link", () => {
-    assert.doesNotMatch(render(view("notice")), /announcement-notice-actions/);
+  it("is a flat message with the accent dot, not an icon card", () => {
+    const html = render(view("notice"));
+    assert.match(html, /^<aside class="announcement-notice" role="status"[^>]*><span class="announcement-notice-dot" aria-hidden="true"><\/span>/);
+    assert.doesNotMatch(html, /ui-icon--16/, "no info icon");
+  });
+
+  it("has no link without a link; with one, the action is text and the whole block opens it", () => {
+    const plain = render(view("notice"));
+    assert.doesNotMatch(plain, /announcement-notice-link|has-link/);
     const html = render(view("notice", { linkLabel: "查看指南" }));
-    assert.match(html, /<div class="announcement-notice-actions"><button[^>]*>查看指南<\/button><\/div>/);
-    assert.match(render(view("notice", { linkLabel: "" }), "en"), /<button[^>]*>Learn more<\/button>/);
+    assert.match(html, /<aside class="announcement-notice has-link"/);
+    assert.match(html, /<button class="announcement-notice-link">查看指南<svg[^>]*>.*<\/svg><\/button>/);
+    assert.match(render(view("notice", { linkLabel: "" }), "en"), /<button class="announcement-notice-link">Learn more<svg/);
+    // The link's ::after covers the block; the close button sits above it.
+    assert.match(noticeCss, /\.announcement-notice-link::after \{\s+content: "";\s+position: absolute;\s+inset: 0;/);
+    assert.match(noticeCss, /\.announcement-notice-close \{[^}]*position: relative;\s+z-index: 1;/);
+    // A press must not move the link: the global button:active transform would shrink
+    // the ::after back to the button mid-press and the release would miss it.
+    assert.match(noticeCss, /\.announcement-notice-link:active \{\s+transform: none;\s+\}/);
+    // Hovering × does not light the block up as if the press would open the link.
+    assert.match(noticeCss, /\.announcement-notice\.has-link:hover:not\(:has\(\.announcement-notice-close:hover\)\) \{/);
   });
 
   it("labels the close button in the interface language", () => {
