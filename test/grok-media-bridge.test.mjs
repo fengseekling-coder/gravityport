@@ -13,6 +13,7 @@ import { createSqliteAssetStore } from "../lib/sqlite-asset-store.mjs";
 import { ingestWebCapture } from "../lib/web-capture-ingest.js";
 import { withUserEditMarkers } from "../lib/user-edit-marker.mjs";
 import { buildGrokAssetId, createGrokMediaBridge, reconcileGrokMedia, sha256File, __test } from "../lib/grok-media-bridge.js";
+import { reconcileNow } from "./helpers/reconcile-now.mjs";
 
 const SESSION_ID = "019f8f50-1f0d-7983-ab3f-544a0b5f7577";
 const WORKSPACE = "%2Ftmp%2Fmosa-grok-fixture";
@@ -1228,7 +1229,7 @@ test("keeps the Grok bridge enabled when the first scan fails", async (t) => {
   assert.match(String(status.lastError || ""), /EACCES/);
   assert.equal(status.lastErrorCode, "EACCES");
   await chmod(fixture.sessionsDir, 0o755);
-  await bridge.reconcile();
+  await reconcileNow(bridge);
   assert.equal((await store.listAssets({ projectId: "default" })).length, 1);
   const after = bridge.status();
   assert.equal(after.enabled, true);
@@ -1258,7 +1259,7 @@ test("reports sourceFound:false for a missing sessions root without any error", 
   const mediaDir = join(sessionsDir, WORKSPACE, SESSION_ID, "images");
   await mkdir(mediaDir, { recursive: true });
   await writeFile(join(mediaDir, "1.png"), pngFixture(640, 360));
-  await bridge.reconcile();
+  await reconcileNow(bridge);
   const after = bridge.status();
   assert.equal(after.lastError, null);
   assert.equal(after.sourceFound, true);
@@ -1291,14 +1292,14 @@ test("Grok bridge does not report a watcher for a missing sessions root and foll
   const mediaDir = join(sessionsDir, WORKSPACE, SESSION_ID, "images");
   await mkdir(mediaDir, { recursive: true });
   await writeFile(join(mediaDir, "1.png"), pngFixture(640, 360));
-  await bridge.reconcile();
+  await reconcileNow(bridge);
   assert.equal(bridge.status().sourceFound, true);
   assert.equal(bridge.status().watching, true);
   assert.deepEqual(watchedRoots, [resolve(sessionsDir)]);
 
   // Grok's data is removed while the bridge runs: no longer watched.
   await rm(sessionsDir, { recursive: true, force: true });
-  await bridge.reconcile();
+  await reconcileNow(bridge);
   const removed = bridge.status();
   assert.equal(removed.sourceFound, false);
   assert.equal(removed.lastError, null);

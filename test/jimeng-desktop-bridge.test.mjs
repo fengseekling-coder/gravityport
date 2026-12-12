@@ -13,6 +13,7 @@ import { createSqliteAssetStore } from "../lib/sqlite-asset-store.mjs";
 import { ingestWebCapture } from "../lib/web-capture-ingest.js";
 import { generationSessionKey } from "../lib/generation-session.mjs";
 import { createJimengDesktopBridge, createJimengDesktopScanState, reconcileJimengDesktop } from "../lib/jimeng-desktop-bridge.js";
+import { reconcileNow } from "./helpers/reconcile-now.mjs";
 
 const sha256 = (value) => createHash("sha256").update(value).digest("hex");
 const ACCOUNT_A = sha256("account-a");
@@ -136,7 +137,7 @@ test("the file lands before the receipt: nothing is read until the receipt names
   const receiptPath = await env.writeReceipt(env.receipt({ [creationKey("7", "rec", "item-a")]: image.entry }));
   const receiptBefore = await readFile(receiptPath);
   const modifiedBefore = (await stat(receiptPath)).mtimeMs;
-  await bridge.reconcile();
+  await reconcileNow(bridge);
   assert.equal((await env.assets()).length, 1);
   assert.deepEqual(await readFile(receiptPath), receiptBefore);
   assert.equal((await stat(receiptPath)).mtimeMs, modifiedBefore);
@@ -173,13 +174,13 @@ test("a receipt version other than 1 stops capture, says so, and recovers when i
 
   // Unknown extra keys are tolerated once the version is understood again.
   await env.writeReceipt({ ...env.receipt({ [creationKey("1", "r", "i")]: { ...image.entry, futureField: { nested: true } } }), futureTopLevel: [1, 2], backupSetup: "pending" });
-  await bridge.reconcile();
+  await reconcileNow(bridge);
   assert.equal(bridge.status().unsupportedVersion, false);
   assert.equal((await env.assets()).length, 1);
   // A receipt without a version is not version 1 either.
   const { version: _version, ...unversioned } = env.receipt({});
   await env.writeReceipt(unversioned, ACCOUNT_B);
-  await bridge.reconcile();
+  await reconcileNow(bridge);
   assert.equal(bridge.status().unsupportedVersion, true);
 });
 
@@ -217,7 +218,7 @@ test("a size that does not match the receipt waits; once it matches the file is 
   await writeFile(path, bytes);
   const at = new Date(Date.now() - HOUR);
   await utimes(path, at, at);
-  await bridge.reconcile();
+  await reconcileNow(bridge);
   const assets = await env.assets();
   assert.equal(assets.length, 1);
   assert.equal(assets[0].source.content_sha256, sha256(bytes));
@@ -232,7 +233,7 @@ test("a receipt entry for a file that is not there yet is retried on the next sc
   await bridge.start();
   assert.equal((await env.assets()).length, 0);
   await env.saveFile("即梦/创作/s/later.png", bytes);
-  await bridge.reconcile();
+  await reconcileNow(bridge);
   assert.equal((await env.assets()).length, 1);
 });
 
@@ -533,14 +534,14 @@ test("a receipt folder that appears later is picked up, and the watcher follows 
 
   const image = await env.image("即梦/创作/s/late.png", 140);
   await env.writeReceipt(env.receipt({ [creationKey("1", "r", "late")]: image.entry }));
-  await bridge.reconcile();
+  await reconcileNow(bridge);
   assert.equal(bridge.status().sourceFound, true);
   assert.equal(bridge.status().watching, true);
   assert.equal(bridge.status().totalImported, 1);
   assert.deepEqual(watched, [env.registryDir]);
 
   await rm(env.registryDir, { recursive: true, force: true });
-  await bridge.reconcile();
+  await reconcileNow(bridge);
   assert.equal(bridge.status().sourceFound, false);
   assert.equal(bridge.status().watching, false);
   assert.equal(bridge.status().lastError, null);
@@ -575,7 +576,7 @@ test("a receipt that is not valid JSON is a warning, not a crash, and earlier re
   await writeFile(target, "{ not json");
   const later = new Date(Date.now() + 5000);
   await utimes(target, later, later);
-  await bridge.reconcile();
+  await reconcileNow(bridge);
   assert.equal(bridge.status().lastError, null);
   assert.match(bridge.status().lastWarning || "", /not readable JSON/);
   assert.equal((await env.assets()).length, 1);
@@ -596,7 +597,7 @@ test("a permission failure is reported with its folder, the bridge stays up, and
   assert.equal(status.lastErrorDir, lockedDir);
   assert.equal(status.totalImported, 1, "the readable folder is still captured");
   await chmod(lockedDir, 0o755);
-  await bridge.reconcile();
+  await reconcileNow(bridge);
   const healed = bridge.status();
   assert.equal(healed.lastError, null);
   assert.equal(healed.lastErrorDir, null);
