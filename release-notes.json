@@ -18,6 +18,7 @@
         "加快新版本的更新提醒，发布后约 15 分钟内即可收到；电脑唤醒、解锁屏幕或恢复联网后也会及时检查。",
         "加快选中素材和打开大堆叠的速度，收录了大量 Flow 作品的素材库不再短暂卡顿。",
         "加快进入堆叠、点按堆叠和连续切换素材时的响应。",
+        "消除进入分组和大堆叠时的短暂卡顿，包括电脑内存紧张和应用刚启动的情况。",
         "调整视图切换时的加载提示：短暂等待不再显示提示，出现后也不再一闪而过。"
       ],
       "fixed": [
@@ -44,6 +45,7 @@
         "Sped up update reminders so a new version is offered within about 15 minutes of its release, with a check after the computer wakes, the screen unlocks or the connection returns.",
         "Sped up selecting an asset and opening a large stack, with no more brief freezes in libraries that hold many Flow captures.",
         "Sped up entering a stack, clicking a stack and moving quickly between assets.",
+        "Removed the brief freeze when entering a group or a large stack, including when the computer is low on memory or the app has just started.",
         "Adjusted the loading indicator for view switches: short waits show nothing, and the indicator no longer flashes by."
       ],
       "fixed": [
