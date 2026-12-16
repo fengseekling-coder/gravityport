@@ -67,7 +67,7 @@ GravityPort MCP lets Claude, Codex, and other MCP clients list, search, and reco
 
 Removed assets move to Trash, where they are kept for 90 days with a per-asset countdown. Right after a deletion an undo button offers to reverse it; Trash has its own menu for restoring, deleting permanently, and emptying.
 
-Settings → Feedback sends bug reports and ideas, optionally with a redacted diagnostic log that you can read in full before sending. The Pinterest entry is already shown in the app; connecting opens up once Pinterest approves production API access.
+Settings → Feedback sends bug reports and ideas, optionally with a redacted diagnostic log that you can read in full before sending. The Pinterest entry in the sidebar opens your own boards and Pins after you connect a Pinterest business account; a personal account can be converted to one for free in Pinterest settings.
 
 ## MCP setup
 

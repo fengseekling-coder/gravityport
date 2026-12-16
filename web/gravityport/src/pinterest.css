@@ -47,6 +47,13 @@
   color: var(--ui-danger);
 }
 
+.pinterest-error-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-3);
+}
+
 /* ---- Buttons --------------------------------------------------------- */
 
 .pinterest-primary,

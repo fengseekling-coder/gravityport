@@ -11,6 +11,9 @@ test("allowlisted destinations open without a dialog", () => {
   const allowed = [
     "https://www.pinterest.com/pin/123456/",
     "https://pinterest.com/pin/1/",
+    // The business account help page, in both interface languages.
+    "https://help.pinterest.com/zh-hans/business/article/get-a-business-account",
+    "https://help.pinterest.com/en/business/article/get-a-business-account",
     "https://gravityport.azhuilab.com/#download",
     "https://gravityport.azhuilab.com/releases/0.3.7",
     "https://github.com/fengseekling-coder/gravityport",
@@ -54,6 +57,10 @@ test("everything else http/https asks for confirmation, including http to allowl
     "https://platform.claude.com/docs",
     "https://platform.openai.com/docs",
     "https://aistudio.google.com/compare",
+    // Only the business account article is allowlisted on the help host.
+    "https://help.pinterest.com/en/business/article/something-else",
+    "https://help.pinterest.com/",
+    "https://help.pinterest.com/de/business/article/get-a-business-account",
   ];
   for (const url of confirmed) {
     const decision = externalLinkDecision(url);

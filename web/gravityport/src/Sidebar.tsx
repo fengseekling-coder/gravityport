@@ -6,7 +6,6 @@ import Icon from "./Icon"
 import ToolbarSelect from "./ToolbarSelect"
 import { SMART_SOURCE_GROUPS } from "./tag-display"
 import { PINTEREST_ENTRY } from "./SettingsDialog"
-import { PINTEREST_CONNECT_OPEN } from "./use-pinterest-connection"
 import { LEARNING_LIBRARY_ENTRY } from "./learning-library-entry"
 import type { MosaNavigation } from "./mosa-api"
 
@@ -37,6 +36,8 @@ export type SidebarProps = {
   // A remote announcement notice (batch 2026-12-11b): sits at the top of the
   // fixed footer, above the update-ready line and the settings button.
   announcementNotice: React.ReactNode
+  /** The Pinterest row's 企业账号 tag: shown while no account is connected. */
+  pinterestBusinessTag: boolean
 }
 
 export function Sidebar(props: SidebarProps) {
@@ -88,10 +89,9 @@ export function Sidebar(props: SidebarProps) {
                     {label === "所有素材"
                       ? navigation?.total ?? 0
                       : label === "Pinterest"
-                        // The count slot says 即将上线 while first connections are
-                        // closed (even once a connected account's boards have
-                        // loaded) and stays empty while they are open.
-                        ? (PINTEREST_CONNECT_OPEN ? null : <span className="nav-soon">{tr("即将上线")}</span>)
+                        // The count slot carries the 企业账号 tag until an account
+                        // is connected, and stays empty after.
+                        ? (props.pinterestBusinessTag ? <span className="nav-tag">{tr("企业账号")}</span> : null)
                         : label === "待整理"
                           ? navigation?.unorganized ?? 0
                           : label === "收藏"

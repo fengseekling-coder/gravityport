@@ -15,7 +15,8 @@ import {
   type PinterestStatus,
 } from "./pinterest-api.js";
 import { pinterestFormat, pinterestText } from "./pinterest-strings.js";
-import { pinterestConnectAvailable, usePinterestConnection } from "./use-pinterest-connection.js";
+import { usePinterestConnection } from "./use-pinterest-connection.js";
+import { PinterestBusinessNote } from "./pinterest-links.js";
 import type { Language } from "./i18n.js";
 import Dialog from "./ui/Dialog.js";
 import Button from "./ui/Button.js";
@@ -25,8 +26,6 @@ export type PinterestConnectionCardViewProps = {
   language: Language;
   /** Null while the status request is in flight. */
   status: PinterestStatus | null;
-  /** False while first connections are closed: 即将上线 replaces the button. */
-  connectAvailable: boolean;
   connecting: boolean;
   connectionError: string;
   disconnecting: boolean;
@@ -42,7 +41,6 @@ export type PinterestConnectionCardViewProps = {
 export function PinterestConnectionCardView({
   language,
   status,
-  connectAvailable,
   connecting,
   connectionError,
   disconnecting,
@@ -65,8 +63,7 @@ export function PinterestConnectionCardView({
       ? pinterestFormat("已连接 {username}", { username: `@${status.username}` }, language)
       : t("已连接");
   } else if (needsReconnect) stateLine = t("需要重新连接");
-  else if (!connectAvailable && !connecting) stateLine = t("即将上线");
-  else stateLine = t("未连接");
+  else stateLine = t("企业账号");
 
   const connectLabel = needsReconnect ? t("重新连接") : t("连接 Pinterest");
   const badgeClass = [
@@ -94,12 +91,13 @@ export function PinterestConnectionCardView({
                 <button type="button" className="settings-action-btn pinterest-card-primary" disabled>{t("等待浏览器授权…")}</button>
                 <button type="button" className="settings-action-btn pinterest-card-secondary" onClick={onCancel}>{t("取消")}</button>
               </>
-            ) : connectAvailable ? (
+            ) : (
               <button type="button" className="settings-action-btn pinterest-card-primary" onClick={onStart}>{connectLabel}</button>
-            ) : null}
+            )}
           </div>
         </div>
-        <p className="settings-card-desc">{t("浏览 Pinterest 账号里的画板和 Pin。内容直接从 Pinterest 加载。")}</p>
+        <p className="settings-card-desc">{t("浏览 Pinterest 账号里的画板和 Pin。")}</p>
+        {!status || connected || needsReconnect ? null : <p className="settings-card-desc"><PinterestBusinessNote language={language} /></p>}
         {connectionError ? <p className="pinterest-error-text">{t(connectionError)}</p> : null}
         {disconnectError && !confirmOpen ? <p className="pinterest-error-text">{t(disconnectError)}</p> : null}
       </div>
@@ -187,7 +185,6 @@ export function PinterestConnectionCard({ language, onStatusChange }: PinterestC
     <PinterestConnectionCardView
       language={language}
       status={status}
-      connectAvailable={pinterestConnectAvailable(status)}
       connecting={connection.phase.kind === "connecting"}
       connectionError={connection.phase.kind === "error" ? connection.phase.message : ""}
       disconnecting={disconnecting}

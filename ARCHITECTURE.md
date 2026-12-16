@@ -645,10 +645,11 @@ ChatGPT 桌面版（与 Codex 同一个 App）不把聊天中的生成图或聊�
 - 这两条路由属于 Web Capture 路由集合，走 ingest Token 与扩展 origin 边界。数据边界见
   [PRIVACY.md](PRIVACY.md#chatgpt-desktop-app-conversations)。
 
-### 7.6 Pinterest（暂未开放）
+### 7.6 Pinterest
 
 `lib/pinterest/` 与 `lib/api/pinterest-routes.mjs` 实现只读的 Pinterest 画板浏览；侧栏入口
-和设置里的「连接」页在 `App.tsx` 中由常量 `PINTEREST_ENTRY` 关着（默认隐藏），等待 Pinterest 批准正式 API 访问。客户端只在桌面版创建；
+和设置里的「连接」页由 `SettingsDialog.tsx` 的常量 `PINTEREST_ENTRY` 控制。Pinterest 不允许 2026-09-14 以后注册的应用读取个人账号的画板和 Pin
+（403，错误码 6410），所以界面提示需要企业账号，并链接到 Pinterest 的转换说明。客户端只在桌面版创建；
 OAuth 回调地址固定为 `http://localhost:43517/api/pinterest/callback`，运行时不在 43517
 端口时连接返回 `PINTEREST_PORT_MISMATCH`。授权码与 refresh token 经
 `https://gravityport.azhuilab.com/api/pinterest/token` 中转换取 token（app secret 不在客户端），

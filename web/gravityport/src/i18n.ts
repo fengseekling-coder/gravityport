@@ -27,7 +27,7 @@ const english: Record<string, string> = {
   "请输入标签名称。": "Enter a tag name.", "已有同名标签。": "A tag with this name already exists.",
 
   // ── 侧栏与导航 ──
-  "未连接": "Not connected", "连接": "Connect", "即将上线": "Coming soon",
+  "未连接": "Not connected", "连接": "Connect", "企业账号": "Business",
   "所有素材": "All assets", "常规与外观": "General",
   "收藏": "Favorites", "回收站": "Trash",
   "素材库": "Library", "待整理": "Unsorted",

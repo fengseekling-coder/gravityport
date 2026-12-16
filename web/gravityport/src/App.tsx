@@ -5,9 +5,10 @@ import ToolbarSelect from "./ToolbarSelect"
 import ColumnControl from "./ColumnControl"
 import ImageViewer from "./ImageViewer"
 import { clearWarmedViewerPreviews, neighborPreviewSources, neighborThumbSources, type ViewerWarmItem } from "./viewer-preload"
-import { PINTEREST_CHROME_IDLE, PinterestPinDetail, PinterestView, openExternalPinterestLink, type PinterestChrome, type PinterestViewHandle } from "./PinterestView"
+import { PINTEREST_CHROME_IDLE, PinterestPinDetail, PinterestView, type PinterestChrome, type PinterestViewHandle } from "./PinterestView"
+import { openExternalPinterestLink } from "./pinterest-links"
 import { pinterestFormat, pinterestText } from "./pinterest-strings"
-import type { PinterestPin, PinterestStatus } from "./pinterest-api"
+import { fetchPinterestStatus, type PinterestPin, type PinterestStatus } from "./pinterest-api"
 import { translate, type Language } from "./i18n"
 import { buildContextMenu, buildGroupMenu, buildLearningLibraryMenu, buildPinterestPinMenu, type MenuContext, type MenuEntry } from "./context-menus"
 import { createStack, renameStack, dissolveStack, removeAssetsFromStack, addAssetsToStack, reorderStack, assignStackToGroup, trashStack, restoreAssets, permanentlyDeleteAssets, emptyTrash, listStackMemberIds, listStackMemberPaths, dropAssetsOnCard } from "./library-actions"
@@ -412,11 +413,23 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   pinterestChromeRef.current = pinterestChrome
   const pinterestViewRef = useRef<PinterestViewHandle>(null)
   const pinterestConnectedRef = useRef<boolean | null>(null)
+  // True once the status is known and no account is connected (nor waiting to
+  // be reconnected): the sidebar row then carries the 企业账号 tag. One local
+  // status read at launch, then whatever the view or Settings report.
+  const [pinterestUnconnected, setPinterestUnconnected] = useState(false)
+  const reportPinterestStatus = (status: PinterestStatus) => setPinterestUnconnected(!status.connected && !status.needsReconnect)
   const onPinterestStatus = (status: PinterestStatus) => {
+    reportPinterestStatus(status)
     const connected = status.connected && !status.needsReconnect
     if (pinterestConnectedRef.current !== null && pinterestConnectedRef.current !== connected) setPinterestViewKey(k => k + 1)
     pinterestConnectedRef.current = connected
   }
+  useEffect(() => {
+    if (!PINTEREST_ENTRY) return
+    const controller = new AbortController()
+    fetchPinterestStatus(controller.signal).then(reportPinterestStatus).catch(() => {})
+    return () => controller.abort()
+  }, [])
   const [preferences] = useState(loadPreferences)
   const [appearance, setAppearance] = useState<string>(preferences.appearance)
   const [cardInfo, setCardInfo] = useState(preferences.cardInfo)
@@ -6373,6 +6386,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     >
       <Sidebar
         tr={tr}
+        pinterestBusinessTag={pinterestUnconnected}
         projects={projects}
         project={project}
         switchProject={switchProject}
@@ -6756,6 +6770,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
             suspended={Boolean(settings || deleting || menu || renameNoticeOpen || schemaNoticeOpen || authorizationActive)}
             onSelectPin={() => setDetail(true)}
             onChrome={setPinterestChrome}
+            onStatusChange={reportPinterestStatus}
             onOpenSettings={() => { setSettingTab("连接"); setSettingsRevealCard("pinterest"); setSettings(true) }}
             onPinContextMenu={openPinterestPinMenu}
           />

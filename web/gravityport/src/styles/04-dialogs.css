@@ -296,7 +296,7 @@
   mask: url("/assets/pinterest.svg") center / contain no-repeat;
 }.sidebar .nav-row .brand-icon {
   display: block;
-}.sidebar .nav-row .nav-soon {
+}.sidebar .nav-row .nav-tag {
   /*Sits in the count slot: right-aligned with the counts, centred on the label.*/
   font-size: 11px;
   white-space: nowrap;

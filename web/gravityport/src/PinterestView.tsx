@@ -24,10 +24,10 @@ import {
   type PinterestPin,
   type PinterestStatus,
 } from "./pinterest-api.js";
-import { desktopAPI } from "./desktop.js";
 import { layoutPinColumns, visiblePinterestBoards } from "./pinterest-layout.js";
 import { pinterestFormat, pinterestText } from "./pinterest-strings.js";
-import { pinterestConnectAvailable, usePinterestConnection } from "./use-pinterest-connection.js";
+import { usePinterestConnection } from "./use-pinterest-connection.js";
+import { PinterestBusinessNote, PinterestConvertLink } from "./pinterest-links.js";
 import type { Language } from "./i18n.js";
 import Icon from "./Icon";
 import ImageViewer from "./ImageViewer";
@@ -48,8 +48,6 @@ function errorCode(error: unknown): string {
 export type PinterestGuideProps = {
   language: Language;
   needsReconnect: boolean;
-  /** False while first connections are closed: 即将上线 replaces the button. */
-  connectAvailable: boolean;
   connecting: boolean;
   error: string;
   onConnect: () => void;
@@ -60,7 +58,6 @@ export type PinterestGuideProps = {
 export function PinterestGuide({
   language,
   needsReconnect,
-  connectAvailable,
   connecting,
   error,
   onConnect,
@@ -68,12 +65,19 @@ export function PinterestGuide({
   onOpenSettings,
 }: PinterestGuideProps) {
   const t = (text: string) => pinterestText(text, language);
-  const closed = !connectAvailable && !connecting;
   return (
     <div className="pinterest-guide">
       {/* 任务 359（MAIN-32d）：引导页标题用名词短语，错误行另用带指令的整句。 */}
-      <h2>{needsReconnect ? t("Pinterest 授权已失效") : closed ? "Pinterest" : t("连接 Pinterest")}</h2>
-      <p>{t("连接后可在此浏览 Pinterest 账号里的画板和 Pin。内容直接从 Pinterest 加载。")}</p>
+      <h2>{needsReconnect ? t("Pinterest 授权已失效") : t("连接 Pinterest")}</h2>
+      <p>
+        {t("浏览 Pinterest 企业账号里的画板和 Pin。")}
+        {needsReconnect ? null : (
+          <>
+            <br />
+            <PinterestBusinessNote language={language} />
+          </>
+        )}
+      </p>
       {error ? <p className="pinterest-error-text">{error}</p> : null}
       <div className="pinterest-guide-actions">
         {connecting ? (
@@ -81,17 +85,26 @@ export function PinterestGuide({
             <button type="button" className="pinterest-primary" disabled>{t("正在等待浏览器授权…")}</button>
             <button type="button" className="pinterest-secondary" onClick={onCancel}>{t("取消")}</button>
           </>
-        ) : closed ? (
-          <span className="pinterest-status-badge">{t("即将上线")}</span>
         ) : (
           <button type="button" className="pinterest-primary" onClick={onConnect}>
             {needsReconnect ? t("重新连接") : t("连接 Pinterest")}
           </button>
         )}
       </div>
-      {onOpenSettings ? (
+      {needsReconnect && onOpenSettings ? (
         <button type="button" className="pinterest-link" onClick={onOpenSettings}>{t("打开设置")}</button>
       ) : null}
+    </div>
+  );
+}
+
+/** 重试, plus the conversion steps when Pinterest refused the account (a personal one). */
+function PinterestErrorActions({ language, code, onRetry }: { language: Language; code: string; onRetry: () => void }) {
+  const t = (text: string) => pinterestText(text, language);
+  return (
+    <div className="pinterest-error-actions">
+      <button type="button" className="pinterest-secondary" onClick={onRetry}>{t("重试")}</button>
+      {code === "PINTEREST_ACCESS_DENIED" ? <PinterestConvertLink language={language} /> : null}
     </div>
   );
 }
@@ -102,6 +115,8 @@ export type PinterestBoardGridProps = {
   columns?: number;
   loading: boolean;
   error: string;
+  /** Code of the error behind `error`; an access denial also offers the conversion steps. */
+  errorCode?: string;
   onOpenBoard: (board: PinterestBoard) => void;
   onRetry: () => void;
 };
@@ -117,6 +132,7 @@ export function PinterestBoardGrid({
   columns,
   loading,
   error,
+  errorCode: code = "",
   onOpenBoard,
   onRetry,
 }: PinterestBoardGridProps) {
@@ -129,7 +145,7 @@ export function PinterestBoardGrid({
       return (
         <div className="pinterest-inline-state">
           <p className="pinterest-error-text">{error}</p>
-          <button type="button" className="pinterest-secondary" onClick={onRetry}>{t("重试")}</button>
+          <PinterestErrorActions language={language} code={code} onRetry={onRetry} />
         </div>
       );
     }
@@ -143,7 +159,7 @@ export function PinterestBoardGrid({
       {error ? (
         <div className="pinterest-error-row" role="alert">
           <span>{error}</span>
-          <button type="button" className="pinterest-secondary" onClick={onRetry}>{t("重试")}</button>
+          <PinterestErrorActions language={language} code={code} onRetry={onRetry} />
         </div>
       ) : null}
       {boards.map((board) => (
@@ -181,6 +197,8 @@ export type PinterestPinGridProps = {
   columns: PinterestPin[][];
   loading: boolean;
   error: string;
+  /** Code of the error behind `error`; an access denial also offers the conversion steps. */
+  errorCode?: string;
   /** The selected Pin gets the gallery's selection outline. */
   selectedPinId?: string | null;
   onSelectPin?: (pin: PinterestPin) => void;
@@ -256,6 +274,7 @@ export function PinterestPinGrid({
   columns,
   loading,
   error,
+  errorCode: code = "",
   selectedPinId = null,
   onSelectPin,
   onOpenPin,
@@ -272,7 +291,7 @@ export function PinterestPinGrid({
       return (
         <div className="pinterest-inline-state">
           <p className="pinterest-error-text">{error}</p>
-          <button type="button" className="pinterest-secondary" onClick={onRetry}>{t("重试")}</button>
+          <PinterestErrorActions language={language} code={code} onRetry={onRetry} />
         </div>
       );
     }
@@ -283,7 +302,7 @@ export function PinterestPinGrid({
       {error ? (
         <div className="pinterest-error-row" role="alert">
           <span>{error}</span>
-          <button type="button" className="pinterest-secondary" onClick={onRetry}>{t("重试")}</button>
+          <PinterestErrorActions language={language} code={code} onRetry={onRetry} />
         </div>
       ) : null}
       <div className="pinterest-pin-columns">
@@ -403,29 +422,6 @@ export function PinterestPinDetail({ language, pin, onOpen, onOpenViewer, viewer
 }
 
 // ============================================================================
-// External links
-// ============================================================================
-
-/**
- * Open a plain web page: through the desktop bridge when available, falling
- * back to window.open in a browser. Returns false when nothing opened, which
- * the UI reports as "无法打开链接".
- */
-export async function openExternalPinterestLink(url: string): Promise<boolean> {
-  const desktop = desktopAPI();
-  if (desktop?.openExternalLink) {
-    try {
-      const result = await desktop.openExternalLink(url);
-      return Boolean(result?.ok);
-    } catch {
-      return false;
-    }
-  }
-  const opened = window.open(url, "_blank", "noopener,noreferrer");
-  return Boolean(opened);
-}
-
-// ============================================================================
 // Container
 // ============================================================================
 
@@ -475,6 +471,8 @@ export type PinterestViewProps = {
   onChrome?: (chrome: PinterestChrome) => void;
   onOpenSettings?: () => void;
   onBoardCountChange?: (count: number, complete: boolean) => void;
+  /** The connection status the view settled on (for the sidebar's Business tag). */
+  onStatusChange?: (status: PinterestStatus) => void;
   /** Right-click on a Pin card (inViewer false) or in the viewer (true). The
    * card's Pin is selected first, like a gallery card's right-click. */
   onPinContextMenu?: (pin: PinterestPin, x: number, y: number, inViewer: boolean) => void;
@@ -494,7 +492,7 @@ const EMPTY_PINS_STATE: PinterestPagerState<PinterestPin> = {
 };
 
 export const PinterestView = forwardRef<PinterestViewHandle, PinterestViewProps>(function PinterestView(
-  { language, columns, fullscreen = false, onToggleFullscreen, suspended = false, onSelectPin, onChrome, onOpenSettings, onBoardCountChange, onPinContextMenu },
+  { language, columns, fullscreen = false, onToggleFullscreen, suspended = false, onSelectPin, onChrome, onOpenSettings, onBoardCountChange, onStatusChange, onPinContextMenu },
   handleRef
 ) {
   const [statusPhase, setStatusPhase] = useState<"loading" | "ready" | "error">("loading");
@@ -519,6 +517,8 @@ export const PinterestView = forwardRef<PinterestViewHandle, PinterestViewProps>
   onChromeRef.current = onChrome;
   const onBoardCountChangeRef = useRef(onBoardCountChange);
   onBoardCountChangeRef.current = onBoardCountChange;
+  const onStatusChangeRef = useRef(onStatusChange);
+  onStatusChangeRef.current = onStatusChange;
 
   const t = (text: string) => pinterestText(text, language);
   const connected = statusPhase === "ready" && status?.connected === true && status.needsReconnect !== true;
@@ -585,6 +585,10 @@ export const PinterestView = forwardRef<PinterestViewHandle, PinterestViewProps>
     setViewing(false);
     setStatus(code === "PINTEREST_RECONNECT_REQUIRED" ? { connected: false, needsReconnect: true } : { connected: false });
   }, [listError]);
+
+  useEffect(() => {
+    if (statusPhase === "ready" && status) onStatusChangeRef.current?.(status);
+  }, [statusPhase, status]);
 
   // Sidebar badge: boards loaded so far, complete once paging is exhausted.
   useEffect(() => {
@@ -745,7 +749,6 @@ export const PinterestView = forwardRef<PinterestViewHandle, PinterestViewProps>
       <PinterestGuide
         language={language}
         needsReconnect={status?.needsReconnect === true}
-        connectAvailable={pinterestConnectAvailable(status)}
         connecting={connection.phase.kind === "connecting"}
         error={connection.phase.kind === "error" ? t(connection.phase.message) : ""}
         onConnect={connection.start}
@@ -761,6 +764,7 @@ export const PinterestView = forwardRef<PinterestViewHandle, PinterestViewProps>
           columns={layoutPinColumns(pinsState.items, columns)}
           loading={pinsState.loading && pinsState.items.length === 0}
           error={pinsState.error ? t(pinterestErrorMessage(pinsState.error)) : ""}
+          errorCode={errorCode(pinsState.error)}
           selectedPinId={selectedPinId}
           onSelectPin={(pin) => {
             setSelectedPinId(pin.id);
@@ -790,6 +794,7 @@ export const PinterestView = forwardRef<PinterestViewHandle, PinterestViewProps>
           // state until a visible board arrives or paging ends.
           loading={!boardsState.done && !boardsState.error && visibleBoards.length === 0}
           error={boardsState.error ? t(pinterestErrorMessage(boardsState.error)) : ""}
+          errorCode={errorCode(boardsState.error)}
           onOpenBoard={openBoard}
           onRetry={retryList}
         />

@@ -21,12 +21,14 @@ let layout;
 let strings;
 let apiModule;
 let connection;
+let links;
 let view;
 let card;
 let sidebar;
 let renderStatic;
 let React;
 
+const textOf = (html) => html.replace(/<[^>]+>/g, "");
 const flush = () => new Promise((resolvePromise) => setTimeout(resolvePromise, 0));
 const noop = () => {};
 
@@ -45,6 +47,7 @@ before(async () => {
     join(uiRoot, "src", "pinterest-layout.ts"),
     join(uiRoot, "src", "pinterest-strings.ts"),
     join(uiRoot, "src", "use-pinterest-connection.ts"),
+    join(uiRoot, "src", "pinterest-links.tsx"),
     join(uiRoot, "src", "PinterestView.tsx"),
     join(uiRoot, "src", "PinterestConnectionCard.tsx"),
   ];
@@ -115,6 +118,7 @@ before(async () => {
   strings = await import(join(compileRoot, "pinterest-strings.js"));
   apiModule = await import(join(compileRoot, "pinterest-api.js"));
   connection = await import(join(compileRoot, "use-pinterest-connection.js"));
+  links = await import(join(compileRoot, "pinterest-links.js"));
   view = await import(join(compileRoot, "PinterestView.js"));
   card = await import(join(compileRoot, "PinterestConnectionCard.js"));
   sidebar = await import(join(compileRoot, "sidebar", "web", "gravityport", "src", "Sidebar.js"));
@@ -272,7 +276,6 @@ describe("pinterestText — table coverage", () => {
 const guideBase = {
   language: zh,
   needsReconnect: false,
-  connectAvailable: true,
   connecting: false,
   error: "",
   onConnect: noop,
@@ -282,7 +285,6 @@ const guideBase = {
 const cardBase = {
   language: zh,
   status: null,
-  connectAvailable: true,
   connecting: false,
   connectionError: "",
   disconnecting: false,
@@ -300,7 +302,7 @@ describe("PinterestGuide", () => {
     const html = renderStatic(React.createElement(view.PinterestGuide, guideBase));
     assert.match(html, /连接 Pinterest/);
     assert.doesNotMatch(html, /重新连接/);
-    assert.match(html, /连接后可在此浏览 Pinterest 账号里的画板和 Pin/);
+    assert.match(html, /浏览 Pinterest 企业账号里的画板和 Pin。/);
   });
 
   it("switches to Reconnect copy when reconnection is required", () => {
@@ -328,46 +330,45 @@ describe("PinterestGuide", () => {
     assert.match(html, /取消/);
   });
 
-  it("says 即将上线 and offers no button while first connections are closed", () => {
-    const html = renderStatic(
-      React.createElement(view.PinterestGuide, { ...guideBase, connectAvailable: false })
-    );
-    assert.match(html, /即将上线/);
-    assert.doesNotMatch(html, /连接 Pinterest/);
-    assert.doesNotMatch(html, /pinterest-primary/);
+  it("explains the business account requirement with a conversion link, in both languages", () => {
+    const zhHtml = renderStatic(React.createElement(view.PinterestGuide, guideBase));
+    assert.match(zhHtml, /pinterest-primary/);
+    assert.match(textOf(zhHtml), /浏览 Pinterest 企业账号里的画板和 Pin。个人账号可在 Pinterest 设置中免费转为企业账号。 ?转换方法/);
+    assert.match(zhHtml, />转换方法<\/button>/);
+    assert.doesNotMatch(zhHtml, /即将上线|Coming soon/);
+    assert.ok(zhHtml.indexOf("浏览 Pinterest 企业账号") < zhHtml.indexOf("个人账号可在"), "the note sits under the intro line");
+    assert.equal(zhHtml.split("<p").length - 1, 1, "intro and note are one text block");
+    assert.doesNotMatch(zhHtml, /内容直接从|不变/);
+    const enHtml = renderStatic(React.createElement(view.PinterestGuide, { ...guideBase, language: en }));
+    assert.match(textOf(enHtml), /Browse the boards and Pins in a Pinterest business account\.\s*Personal accounts can be converted for free in Pinterest settings\./);
+    assert.match(enHtml, />How to convert<\/button>/);
+    assert.match(enHtml, /Connect Pinterest/);
+  });
+
+  it("offers 打开设置 only when the authorization has to be reconnected", () => {
+    const open = () => {};
+    const unconnected = renderStatic(React.createElement(view.PinterestGuide, { ...guideBase, onOpenSettings: open }));
+    assert.doesNotMatch(unconnected, /打开设置/);
+    const reconnect = renderStatic(React.createElement(view.PinterestGuide, { ...guideBase, needsReconnect: true, onOpenSettings: open }));
+    assert.match(reconnect, />打开设置<\/button>/);
+  });
+
+  it("leaves the business account note off the reconnect screen", () => {
+    const html = renderStatic(React.createElement(view.PinterestGuide, { ...guideBase, needsReconnect: true }));
+    assert.doesNotMatch(html, /个人账号|转换方法/);
   });
 });
 
-describe("pinterestConnectAvailable", () => {
-  it("is closed for a first connection and open for a reconnect or the dev switch", () => {
-    assert.equal(connection.pinterestConnectAvailable(null, false), false);
-    assert.equal(connection.pinterestConnectAvailable({ connected: false }, false), false);
-    assert.equal(connection.pinterestConnectAvailable({ connected: true, needsReconnect: true }, false), true);
-    assert.equal(connection.pinterestConnectAvailable({ connected: false, needsReconnect: true }, false), true);
-    assert.equal(connection.pinterestConnectAvailable({ connected: false }, true), true);
+describe("pinterestBusinessHelpUrl", () => {
+  it("opens the help page of the interface language", () => {
+    assert.equal(links.pinterestBusinessHelpUrl(zh), "https://help.pinterest.com/zh-hans/business/article/get-a-business-account");
+    assert.equal(links.pinterestBusinessHelpUrl(en), "https://help.pinterest.com/en/business/article/get-a-business-account");
   });
 
-  // 2026-12-09: Pinterest refuses our app reading personal accounts' boards
-  // (403, code 6410) until it approves pinner data access, so first
-  // connections are closed again; only the local dev switch opens them.
-  it("stays closed by default outside a browser", () => {
-    assert.equal(connection.PINTEREST_CONNECT_OPEN, false);
-    assert.equal(connection.pinterestConnectAvailable({ connected: false }), false);
-    assert.equal(connection.pinterestConnectAvailable({ connected: false, needsReconnect: true }), true);
-  });
-
-  // 2026-12-09: on the development channel the maintainer disconnected an
-  // account and, with only a reconnect after lost authorization allowed, had
-  // no connect button left. Preview packages keep first connections open.
-  it("is open in the maintainer's preview packages", async () => {
-    globalThis.__GRAVITYPORT_LOCAL_AI_BUILD__ = true;
-    try {
-      const preview = await import(`${pathToFileURL(join(compileRoot, "use-pinterest-connection.js")).href}?preview-package`);
-      assert.equal(preview.PINTEREST_CONNECT_OPEN, true);
-      assert.equal(preview.pinterestConnectAvailable({ connected: false }), true);
-      assert.equal(preview.pinterestConnectAvailable(null), true);
-    } finally {
-      delete globalThis.__GRAVITYPORT_LOCAL_AI_BUILD__;
+  it("is allowed out of the desktop app without a confirm dialog", async () => {
+    const { externalLinkDecision } = await import("../desktop/open-external-link.mjs");
+    for (const language of [zh, en]) {
+      assert.equal(externalLinkDecision(links.pinterestBusinessHelpUrl(language)).action, "open", language);
     }
   });
 });
@@ -415,13 +416,20 @@ describe("Sidebar Pinterest row", () => {
     importDroppedFiles: noop,
     openGroupMenu: noop,
     openLearningLibraryMenu: noop,
+    announcementNotice: null,
   };
 
-  it("has a Pinterest row that says 即将上线 while first connections are closed", () => {
-    assert.equal(connection.PINTEREST_CONNECT_OPEN, false);
-    const html = renderStatic(React.createElement(sidebar.Sidebar, sidebarProps));
+  it("tags the Pinterest row 企业账号 while no account is connected", () => {
+    const html = renderStatic(React.createElement(sidebar.Sidebar, { ...sidebarProps, pinterestBusinessTag: true }));
     assert.match(html, /aria-label="Pinterest"/);
-    assert.match(html, /<span class="nav-soon">即将上线<\/span>/);
+    assert.match(html, /<span class="nav-tag">企业账号<\/span>/);
+    assert.doesNotMatch(html, /即将上线|nav-soon/);
+  });
+
+  it("shows no tag once an account is connected or the status is unknown", () => {
+    const html = renderStatic(React.createElement(sidebar.Sidebar, { ...sidebarProps, pinterestBusinessTag: false }));
+    assert.match(html, /aria-label="Pinterest"/);
+    assert.doesNotMatch(html, /企业账号|nav-tag/);
   });
 });
 
@@ -465,6 +473,30 @@ describe("PinterestBoardGrid", () => {
     assert.match(cards[0], /<img class="black-image"/);
     assert.doesNotMatch(cards[1], /<img/);
     assert.match(cards[1], /<span class="black-image"/);
+  });
+
+  it("offers the conversion link beside Retry only when Pinterest denied access", () => {
+    const denied = "Pinterest 未允许读取此账号。个人账号需先转为企业账号。";
+    const shown = renderStatic(
+      React.createElement(view.PinterestBoardGrid, { ...boardBase, boards: [], error: denied, errorCode: "PINTEREST_ACCESS_DENIED" })
+    );
+    assert.match(shown, /个人账号需先转为企业账号/);
+    assert.match(shown, />重试<\/button>/);
+    assert.match(shown, />转换方法<\/button>/);
+    const other = renderStatic(
+      React.createElement(view.PinterestBoardGrid, { ...boardBase, boards: [], error: "无法加载 Pinterest 内容。", errorCode: "PINTEREST_UNREACHABLE" })
+    );
+    assert.match(other, />重试<\/button>/);
+    assert.doesNotMatch(other, /转换方法/);
+    const withBoards = renderStatic(
+      React.createElement(view.PinterestBoardGrid, {
+        ...boardBase,
+        boards: [{ id: "1", name: "板", description: "", privacy: "PUBLIC", pin_count: 1, cover_url: "" }],
+        error: denied,
+        errorCode: "PINTEREST_ACCESS_DENIED",
+      })
+    );
+    assert.match(withBoards, /pinterest-error-row[\s\S]*转换方法/);
   });
 
   it("shows the empty state for a board-less account", () => {
@@ -549,6 +581,18 @@ describe("PinterestPinDetail", () => {
 describe("PinterestPinGrid", () => {
   const gridBase = { language: zh, loading: false, error: "", onOpenPin: noop, onRetry: noop };
 
+  it("offers the conversion link beside Retry only when Pinterest denied access", () => {
+    const denied = renderStatic(
+      React.createElement(view.PinterestPinGrid, { ...gridBase, columns: [[]], error: "Pinterest 未允许读取此账号。个人账号需先转为企业账号。", errorCode: "PINTEREST_ACCESS_DENIED" })
+    );
+    assert.match(denied, />转换方法<\/button>/);
+    const other = renderStatic(
+      React.createElement(view.PinterestPinGrid, { ...gridBase, columns: [[]], error: "无法加载 Pinterest 内容。", errorCode: "PINTEREST_RATE_LIMITED" })
+    );
+    assert.match(other, />重试<\/button>/);
+    assert.doesNotMatch(other, /转换方法/);
+  });
+
   it("renders video pins from video_cover_url with a video badge", () => {
     const videoPin = makePin("v1", 600, 600, {
       media_type: "video",
@@ -625,47 +669,39 @@ describe("Pin images never leak a referrer", () => {
 });
 
 describe("PinterestConnectionCardView", () => {
-  it("shows Not connected + Connect Pinterest when disconnected", () => {
+  it("shows the Business badge + Connect Pinterest when disconnected", () => {
     const html = renderStatic(
       React.createElement(card.PinterestConnectionCardView, {
         ...cardBase,
         status: { connected: false },
       })
     );
-    assert.match(html, /未连接/);
+    assert.match(html, /企业账号/);
     assert.match(html, /连接 Pinterest/);
   });
 
-  it("shows 即将上线 and no connect button while first connections are closed", () => {
-    for (const status of [null, { connected: false }]) {
-      const html = renderStatic(
-        React.createElement(card.PinterestConnectionCardView, { ...cardBase, connectAvailable: false, status })
-      );
-      assert.doesNotMatch(html, /连接 Pinterest/);
-      assert.doesNotMatch(html, /pinterest-card-primary/);
-    }
+  it("shows the 企业账号 badge, the requirement note and a connect button when not connected", () => {
     const html = renderStatic(
-      React.createElement(card.PinterestConnectionCardView, {
-        ...cardBase,
-        connectAvailable: false,
-        status: { connected: false },
-      })
+      React.createElement(card.PinterestConnectionCardView, { ...cardBase, status: { connected: false } })
     );
-    assert.match(html, /即将上线/);
-    assert.doesNotMatch(html, /未连接/);
+    assert.match(html, /<span class="pinterest-status-badge">企业账号<\/span>/);
+    assert.match(html, /pinterest-card-primary/);
+    assert.match(html, /连接 Pinterest/);
+    assert.match(html, /个人账号可在 Pinterest 设置中免费转为企业账号。/);
+    assert.match(html, />转换方法<\/button>/);
+    assert.doesNotMatch(html, /即将上线|未连接/);
+    const enHtml = renderStatic(
+      React.createElement(card.PinterestConnectionCardView, { ...cardBase, language: en, status: { connected: false } })
+    );
+    assert.match(enHtml, /<span class="pinterest-status-badge">Business<\/span>/);
+    assert.match(enHtml, />How to convert<\/button>/);
   });
 
-  it("keeps Disconnect for a connected account while first connections are closed", () => {
-    const html = renderStatic(
-      React.createElement(card.PinterestConnectionCardView, {
-        ...cardBase,
-        connectAvailable: false,
-        status: { connected: true, username: "mika" },
-      })
-    );
-    assert.match(html, /已连接 @mika/);
-    assert.match(html, /断开/);
-    assert.doesNotMatch(html, /即将上线/);
+  it("shows neither badge nor note while loading, connected or needing reconnection", () => {
+    for (const status of [null, { connected: true, username: "mika" }, { connected: false, needsReconnect: true }]) {
+      const html = renderStatic(React.createElement(card.PinterestConnectionCardView, { ...cardBase, status }));
+      assert.doesNotMatch(html, /企业账号|转换方法/, JSON.stringify(status));
+    }
   });
 
   it("shows the username and no usage line when connected", () => {
@@ -742,12 +778,11 @@ describe("English rendering contains no Chinese characters", () => {
     const pieces = [
       renderStatic(React.createElement(view.PinterestGuide, { ...guideBase, language: en })),
       renderStatic(React.createElement(view.PinterestGuide, { ...guideBase, language: en, needsReconnect: true })),
-      renderStatic(React.createElement(view.PinterestGuide, { ...guideBase, language: en, connectAvailable: false })),
+      renderStatic(React.createElement(view.PinterestGuide, { ...guideBase, language: en, })),
       renderStatic(
         React.createElement(card.PinterestConnectionCardView, {
           ...cardBase,
           language: en,
-          connectAvailable: false,
           status: { connected: false },
         })
       ),
@@ -814,7 +849,8 @@ describe("English rendering contains no Chinese characters", () => {
     ];
     const all = pieces.join("");
     assert.doesNotMatch(all, /[一-鿿]/, `Chinese leaked into EN render: ${all.slice(0, 400)}`);
-    assert.match(all, /Coming soon/);
+    assert.match(all, /Business/);
+    assert.match(all, /How to convert/);
     assert.match(all, /Connected as @ada/);
     assert.match(all, /From Pinterest/);
     assert.match(all, /Open in Pinterest/);

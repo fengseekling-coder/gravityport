@@ -12,8 +12,12 @@ import { translate, type Language } from "./i18n.js";
 export const PINTEREST_EN: Record<string, string> = {
   // Guide page / view states
   "连接 Pinterest": "Connect Pinterest",
-  "连接后可在此浏览 Pinterest 账号里的画板和 Pin。内容直接从 Pinterest 加载。":
-    "Connect a Pinterest account to browse its boards and Pins here. Content loads directly from Pinterest.",
+  "个人账号可在 Pinterest 设置中免费转为企业账号。":
+    "Personal accounts can be converted for free in Pinterest settings.",
+  "转换方法": "How to convert",
+  "企业账号": "Business",
+  "浏览 Pinterest 企业账号里的画板和 Pin。":
+    "Browse the boards and Pins in a Pinterest business account.",
   "Pinterest 授权已失效": "Pinterest authorization expired",
   "重新连接": "Reconnect",
   "重试": "Retry",
@@ -40,8 +44,8 @@ export const PINTEREST_EN: Record<string, string> = {
   "未连接": "Not connected",
   "已连接": "Connected",
   "已连接 {username}": "Connected as {username}",
-  "浏览 Pinterest 账号里的画板和 Pin。内容直接从 Pinterest 加载。":
-    "Browse boards and Pins from a Pinterest account. Content loads directly from Pinterest.",
+  "浏览 Pinterest 账号里的画板和 Pin。":
+    "Browse boards and Pins from a Pinterest account.",
   "需要重新连接": "Needs reconnection",
   "断开 Pinterest？": "Disconnect Pinterest?",
   "此电脑上保存的 Pinterest 授权将被移除，需要时可重新连接。":
@@ -53,7 +57,8 @@ export const PINTEREST_EN: Record<string, string> = {
   // pinterestErrorMessage outcomes (keep in sync with pinterest-api.ts)
   "尚未连接 Pinterest": "Pinterest isn’t connected",
   "Pinterest 授权已失效。请重新连接。": "Pinterest authorization has expired. Reconnect to continue.",
-  "Pinterest 未允许读取此账号的内容。": "Pinterest did not allow access to this account’s content.",
+  "Pinterest 未允许读取此账号。个人账号需先转为企业账号。":
+    "Pinterest denied access to this account. Personal accounts need to be converted to business accounts first.",
   "Pinterest 请求过于频繁，请稍后重试。": "Too many Pinterest requests. Try again later.",
   "无法连接 Pinterest。本机服务所用的端口已被占用。":
     "Couldn’t connect to Pinterest. The port used by the local service is already in use.",

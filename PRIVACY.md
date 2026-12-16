@@ -165,9 +165,9 @@ These requests use your browser's own ChatGPT session and remain governed by Ope
 
 To stop this, turn off automatic capture in the extension, or disable or remove the extension; GravityPort then hands out no conversations. To stop GravityPort from reading the desktop app's state file at all, disable the Codex source with `GRAVITYPORT_DISABLE_BRIDGES=codex`, which also stops Codex image import. Deleting `.chatgpt-desktop-sync.json` resets the tracking; GravityPort recreates it and checks every listed conversation once more.
 
-## Pinterest connection (not yet available)
+## Pinterest connection
 
-GravityPort Desktop can optionally connect to your Pinterest account so you can browse your own boards and Pins inside the app. The feature is implemented but not yet available: the sidebar entry stays marked as unavailable until Pinterest approves production API access, and GravityPort does not access Pinterest at all until you connect.
+GravityPort Desktop can optionally connect to your Pinterest account so you can browse your own boards and Pins inside the app. Pinterest only lets this app read the boards and Pins of a business account, so a personal account has to be converted to a business account first, which is free in Pinterest settings. GravityPort does not access Pinterest at all until you connect.
 
 Once connected, the app reads the following through the official Pinterest API with read-only scopes: your Pinterest username; the name, description, Pin count, and cover of your boards, including secret boards; and the title, description, link, and image addresses of the Pins on those boards. This content is shown live on your computer only. It is not saved into the GravityPort library and is not uploaded to GravityPort-operated servers. To avoid repeated requests, the app keeps responses in an in-memory cache for at most 5 minutes and clears it when you disconnect or quit the app. Pin images load directly from Pinterest. When you choose Copy image on a Pin, the desktop app downloads that one image from Pinterest (`i.pinimg.com` only) into memory and puts it on your system clipboard, without writing it to disk or saving it to the library.
 

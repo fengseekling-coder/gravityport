@@ -4,7 +4,8 @@
 // 素材详情 with the Pin) -> double-click (shared viewer, "i / N") -> Esc/返回 back
 // to the Pin grid with its scroll position -> right-click menus on a Pin card
 // and in the viewer (open / link only, never store) -> ‹ back to the board list
-// -> a refused board list shows one steady message and asks again only on 重试.
+// -> a refused board list shows one steady message with a 转换方法 link and
+// asks again only on 重试.
 // Every Pinterest endpoint is faked inside the page: no real Pinterest call.
 export const name = "pinterest-browse";
 export const description = "Pinterest boards -> board Pins -> click: right column detail -> double-click: viewer -> back -> right-click Pin menus (card + viewer) -> board list, fake data only";
@@ -95,6 +96,8 @@ function pinterestBrowseSource() {
     // 1. Board list: gallery top bar without extra buttons, gallery-style cards.
     navButton('Pinterest').click();
     await waitFor(() => qa('.pinterest-board-card').length === 3, 'three board cards');
+    // A connected account carries no 企业账号 tag on the sidebar row.
+    if (navButton('Pinterest').querySelector('small')?.textContent?.trim()) throw new Error('connected Pinterest row still carries a tag: ' + navButton('Pinterest').querySelector('small').textContent);
     const boardNames = qa('.pinterest-board-card .pinterest-board-name').map((node) => node.textContent.trim());
     if (boardNames.includes('Quick saves') || !boardNames.includes('No cover yet')) throw new Error('board list should hide the empty coverless board only: ' + JSON.stringify(boardNames));
     if (q('.pinterest-board-header') || q('.pinterest-secondary')) throw new Error('board list still has the old in-page header/pill button');
@@ -247,7 +250,7 @@ function pinterestBrowseSource() {
     await waitFor(() => !q('.pinterest-view'), 'left Pinterest');
     const boardCallsBefore = pinterestCalls.filter((path) => path === '/api/pinterest/boards').length;
     const boardCalls = () => pinterestCalls.filter((path) => path === '/api/pinterest/boards').length - boardCallsBefore;
-    const refusal = () => /未允许读取此账号的内容/.test(q('.pinterest-error-text')?.textContent || '');
+    const refusal = () => /Pinterest 未允许读取此账号。个人账号需先转为企业账号。/.test(q('.pinterest-error-text')?.textContent || '');
     const watchRefusal = async () => {
       let missing = 0;
       for (let sample = 0; sample < 20; sample += 1) { await sleep(50); if (!refusal()) missing += 1; }
@@ -258,6 +261,16 @@ function pinterestBrowseSource() {
     const missingBefore = await watchRefusal();
     if (boardCalls() !== 1 || missingBefore) throw new Error('refused board list repeated itself: ' + boardCalls() + ' requests, message missing in ' + missingBefore + ' of 20 samples');
     const retryButton = () => qa('.pinterest-inline-state button').find((button) => button.textContent.trim() === '重试');
+    // The refusal points to the free conversion: a link beside 重试 that opens
+    // the help page in the system browser (here: window.open, stubbed).
+    const convertLink = () => qa('.pinterest-inline-state button').find((button) => button.textContent.trim() === '转换方法');
+    if (!convertLink()) throw new Error('refused board list has no 转换方法 link');
+    const realOpen = window.open;
+    const opened = [];
+    window.open = (url) => { opened.push(url); return {}; };
+    convertLink().click();
+    window.open = realOpen;
+    if (opened.length !== 1 || opened[0] !== 'https://help.pinterest.com/zh-hans/business/article/get-a-business-account') throw new Error('转换方法 opened ' + JSON.stringify(opened));
     retryButton().click();
     await waitFor(() => boardCalls() === 2 && refusal(), '重试 asks Pinterest once more');
     const missingAfter = await watchRefusal();
@@ -267,7 +280,7 @@ function pinterestBrowseSource() {
     await waitFor(() => qa('.pinterest-board-card').length === 3 && !q('.pinterest-error-text'), 'board list after the refusal clears');
 
     window.fetch = realFetch;
-    return { gutters, scrolledTo, scrollAfter, pinterestCalls: pinterestCalls.length, canCopyImage };
+    return { gutters, convertUrl: opened[0], scrolledTo, scrollAfter, pinterestCalls: pinterestCalls.length, canCopyImage };
   })()
   `;
 }
