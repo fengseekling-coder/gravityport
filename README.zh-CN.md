@@ -3,7 +3,7 @@
 [English](README.md) | 简体中文
 
 [![CI](https://github.com/fengseekling-coder/gravityport/actions/workflows/ci.yml/badge.svg)](https://github.com/fengseekling-coder/gravityport/actions/workflows/ci.yml)
-[![License: PolyForm Shield 1.0.0](https://img.shields.io/badge/license-PolyForm%20Shield%201.0.0-blue)](LICENSE)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache%202.0-blue)](LICENSE)
 [![Platforms: macOS arm64 | macOS x64 | Windows x64](https://img.shields.io/badge/platforms-macOS%20arm64%20%7C%20macOS%20x64%20%7C%20Windows%20x64-lightgrey)](#下载)
 [![GravityPort MCP on mcprush](https://mcprush.com/badge/gravityport-mcp/score.svg)](https://mcprush.com/to/gravityport-mcp?ref=badge)
 
@@ -210,12 +210,16 @@ npm run desktop:package:windows
 
 ## 许可
 
-GravityPort 采用 [PolyForm Shield License 1.0.0](LICENSE)，是 source-available（源码公开）软件。
+GravityPort 是开源软件，采用 [Apache License 2.0](LICENSE)。
 
-- 任何人都可以免费使用，包括工作中使用和接单使用。
-- 可以修改，也可以转发副本，但必须保留许可条款和要求的版权声明。
-- 不允许用 GravityPort 的代码做和它竞争的产品，包括改名或稍作修改后发布，免费提供也不行。拿不准自己的用法算不算竞争，见 [COMMERCIAL-LICENSE.md](COMMERCIAL-LICENSE.md)。
+- 任何人都可以为任何目的使用、修改和再分发 GravityPort，包括商业用途。
+- 分发副本或修改版时，须附上许可证和 [NOTICE](NOTICE) 文件，改过的文件须注明已修改。
+- 许可证包含每位贡献者授予的专利许可。
 
-GravityPort 是 source-available 软件，不是经 OSI 认可的开源软件。`v0.1.0` 是 MIT 许可下的最后一个公开发布快照；0.2.0 到 0.3.5 按 PolyForm Noncommercial License 1.0.0 发布，按当时条款取得的副本继续适用当时的条款。
+此前的版本采用其他许可发布，按当时条款取得的副本继续适用原条款：`v0.1.0` 为 MIT License，0.2.0 到 0.3.5 为 PolyForm Noncommercial License 1.0.0，0.3.6 到 0.3.21 为 PolyForm Shield License 1.0.0。
 
 第三方署名另行记录在 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)，不改变 GravityPort 自身的许可条款。
+
+### 商标
+
+许可证不授予 GravityPort 名称和图标的使用权。分发修改版时，须使用其他名称和图标，不得暗示其为官方版本或得到维护者认可；注明项目基于 GravityPort 不受此限。

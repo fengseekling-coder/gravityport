@@ -3,7 +3,7 @@
 English | [简体中文](README.zh-CN.md)
 
 [![CI](https://github.com/fengseekling-coder/gravityport/actions/workflows/ci.yml/badge.svg)](https://github.com/fengseekling-coder/gravityport/actions/workflows/ci.yml)
-[![License: PolyForm Shield 1.0.0](https://img.shields.io/badge/license-PolyForm%20Shield%201.0.0-blue)](LICENSE)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache%202.0-blue)](LICENSE)
 [![Platforms: macOS arm64 | macOS x64 | Windows x64](https://img.shields.io/badge/platforms-macOS%20arm64%20%7C%20macOS%20x64%20%7C%20Windows%20x64-lightgrey)](#downloads)
 [![GravityPort MCP on mcprush](https://mcprush.com/badge/gravityport-mcp/score.svg)](https://mcprush.com/to/gravityport-mcp?ref=badge)
 
@@ -210,12 +210,16 @@ Policies and history:
 
 ## License
 
-GravityPort is source-available under the [PolyForm Shield License 1.0.0](LICENSE).
+GravityPort is open source under the [Apache License 2.0](LICENSE).
 
-- Anyone can use GravityPort for free, including at work and for client projects.
-- You can modify it and share copies, as long as you keep the license terms and the required copyright notice.
-- You may not use GravityPort's code to provide a product that competes with GravityPort, including renamed or lightly modified copies, even when offered for free. If you are unsure whether your use competes, see [COMMERCIAL-LICENSE.md](COMMERCIAL-LICENSE.md).
+- Anyone can use, modify and redistribute GravityPort for any purpose, including commercial use.
+- Copies and modified versions you distribute must include the license and the [NOTICE](NOTICE) file, and modified files must state that they were changed.
+- The license includes a patent grant from every contributor.
 
-GravityPort is source-available software, not OSI-approved open-source software. `v0.1.0` is the final release published under the MIT License; versions 0.2.0 through 0.3.5 were published under the PolyForm Noncommercial License 1.0.0, and copies obtained under those terms keep them.
+Earlier releases were published under other licenses, and copies obtained under those terms keep them: `v0.1.0` under the MIT License, 0.2.0 through 0.3.5 under the PolyForm Noncommercial License 1.0.0, and 0.3.6 through 0.3.21 under the PolyForm Shield License 1.0.0.
 
 Third-party attribution is documented separately in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and does not change GravityPort's own license terms.
+
+### Trademarks
+
+The license does not grant rights to the GravityPort name or logo. A modified version you distribute must use a different name and logo and must not suggest that it is the official GravityPort or endorsed by its maintainer. Stating that a project is based on GravityPort is fine.

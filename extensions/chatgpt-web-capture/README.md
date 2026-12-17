@@ -2,7 +2,7 @@
 
 把 **ChatGPT、Gemini、Flow、Google AI Studio、即梦（Jimeng）、Midjourney 和 Lovart 网页**中用户可见的生成媒体归档到本机 GravityPort。ChatGPT 支持图片提示词关联；Flow、Google AI Studio、即梦与 Midjourney 同时支持已识别的视频，Gemini、Flow、Google AI Studio、即梦与 Midjourney 的页面可见 Prompt 均明确标为未验证。在 **Pinterest** 网页上可右键手动保存图片（不自动收录）。
 
-> 本扩展随 GravityPort 一同采用 [PolyForm Shield License 1.0.0](../../LICENSE)：可以免费使用、修改和转发（包括商业场景）；不允许用它的代码做和 GravityPort 竞争的产品。
+> 本扩展随 GravityPort 一同以 [Apache License 2.0](../../LICENSE) 开源：可以免费使用、修改和再分发，包括商业用途。GravityPort 名称和图标不在许可范围内，见[商标说明](../../README.zh-CN.md#商标)。
 
 ## 首次配置
 
@@ -112,4 +112,4 @@ ChatGPT 的 `Model caption` 只在实时推送中出现：它是 `commentary` �
 
 ## 许可
 
-本扩展是 GravityPort 的组成部分，受仓库根目录 [LICENSE](../../LICENSE) 约束。重新分发时必须保留许可证条款和 Required Notice。
+本扩展是 GravityPort 的组成部分，以仓库根目录的 [Apache License 2.0](../../LICENSE) 开源。重新分发时须附上许可证和 [NOTICE](../../NOTICE) 文件。

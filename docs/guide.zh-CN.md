@@ -4,11 +4,11 @@ GravityPort 是一个 AI 素材管理工具：把 ChatGPT、Gemini、Flow、Goog
 
 ## 许可与商用
 
-GravityPort 采用 [PolyForm Shield License 1.0.0](../LICENSE)，源码公开，但不是 OSI 认可的开源软件。
+GravityPort 是开源软件，采用 [Apache License 2.0](../LICENSE)。
 
-- 任何人都可以免费使用，包括工作中使用和接单使用。
-- 可以修改和转发；转发原版或修改版时，必须保留许可证条款和 Required Notice。
-- 不允许用 GravityPort 的代码做和它竞争的产品，包括改名或稍作修改后发布，免费提供也不行。拿不准时见 [商用说明](../COMMERCIAL-LICENSE.md)。
+- 任何人都可以免费使用，包括工作中使用、接单使用和其他商业用途。
+- 可以修改和再分发；分发原版或修改版时，须附上许可证和 [NOTICE](../NOTICE) 文件。
+- 许可证不授予 GravityPort 名称和图标的使用权，分发修改版须另起名称，见[商标说明](../README.zh-CN.md#商标)。
 
 ## 产品边界
 

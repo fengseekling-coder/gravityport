@@ -386,7 +386,7 @@ export function packageIgnorePatternsForTarget(
   // The shared UI ships from the built web/gravityport/dist/; /web itself must
   // stay allowed (the packager matches directory entries too) while everything
   // under /web outside that build output is ignored.
-  /^\/(?!web(?:\/|$)|desktop(?:\/|$)|lib(?:\/|$)|mcp(?:\/|$)|node_modules(?:\/|$)|LICENSE$|package\.json$).+/,
+  /^\/(?!web(?:\/|$)|desktop(?:\/|$)|lib(?:\/|$)|mcp(?:\/|$)|node_modules(?:\/|$)|LICENSE$|NOTICE$|package\.json$).+/,
   // The bundled MCP server: Settings → Connections hands AI clients a config
   // that runs it with the app's own executable in Node mode.
   /^\/mcp\/(?!server\.mjs$).+/,

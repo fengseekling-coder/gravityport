@@ -4,11 +4,17 @@
     "zh": {
       "new": [
         "开放 Pinterest 连接：用企业账号授权后即可浏览自己的画板和 Pin，个人账号可在 Pinterest 设置中免费转为企业账号。"
+      ],
+      "other": [
+        "改用 Apache License 2.0 开源许可，允许自由使用、修改和再分发，包括商业用途。"
       ]
     },
     "en": {
       "new": [
         "Opened Pinterest connections: a connected business account shows its boards and Pins in GravityPort. Personal accounts can be converted to business accounts for free in Pinterest settings."
+      ],
+      "other": [
+        "Adopted the open-source Apache License 2.0, which permits free use, modification and redistribution, including commercial use."
       ]
     }
   },

@@ -2,7 +2,7 @@
   "name": "mosa",
   "version": "0.3.21",
   "private": true,
-  "license": "PolyForm-Shield-1.0.0",
+  "license": "Apache-2.0",
   "type": "module",
   "main": "desktop/main.mjs",
   "config": {

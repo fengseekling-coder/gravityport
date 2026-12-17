@@ -556,7 +556,7 @@ test("desktop package excludes every non-runtime project surface", () => {
     "/assets/default/images/library-image.png",
     "/bin/mosa.mjs",
     "/CHANGELOG.md",
-    "/COMMERCIAL-LICENSE.md",
+    "/CONTRIBUTING.md",
     "/desktop/assets/mosa-app-icon.svg",
     "/desktop/licenses/GPL-3.0.txt",
     "/desktop/licenses/LGPL-3.0.txt",
@@ -592,6 +592,7 @@ test("desktop package excludes every non-runtime project surface", () => {
 test("desktop package keeps every required runtime surface", () => {
   for (const path of [
     "/LICENSE",
+    "/NOTICE",
     "/package.json",
     "/web/gravityport/dist/index.html",
     "/web/gravityport/dist/build-identity.json",
