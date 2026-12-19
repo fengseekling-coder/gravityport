@@ -656,15 +656,17 @@ OAuth 回调地址固定为 `http://localhost:43517/api/pinterest/callback`，�
 端口时连接返回 `PINTEREST_PORT_MISMATCH`。授权码与 refresh token 经
 `https://gravityport.azhuilab.com/api/pinterest/token` 中转换取 token（app secret 不在客户端），
 token 以 0600 权限原子写入 `userData`。画板与 Pin 通过 Pinterest API 实时读取，只在内存
-缓存最多 5 分钟，不写入素材库；Pin 图片直接从 `i.pinimg.com` 加载。服务端按 API 的五种
+缓存最多 5 分钟，不写入素材库；Pin 图片直接从 `i.pinimg.com` 加载（Pin 图片和视频与其他网页
+内容一样可能留在内置浏览器引擎的 HTTP 缓存里，App 不另存）。服务端按 API 的五种
 `media_type`（image、video、multiple_images、multiple_videos、multiple_mixed）归一：`image`
-与 `thumbnail` 取 Pin 首个条目的静图（视频取封面），`lead_media_type` 标出首个条目是图片还是
-视频；`video` 取第一个视频条目的可播放地址，`video_url`（720p MP4）优先、其次 `video_url_hls`，
-只认 `https://v1.pinimg.com`（地址规则与「复制图片」共用 `lib/remote-media-url.mjs`）。
-这两个字段属于 Pinterest 的受限字段，多数应用拿不到，此时 `video` 为 null，查看器显示封面并
-注明只能在 Pinterest 中播放；有地址时用原生 `<video>` 直接播放（pinimg 不发 CORS 头，所以不走
-fetch，也不放开 `connect-src`）。每取到一页含视频的 Pin，服务端打一行诊断日志：视频 Pin 总数、
-可播放数和被丢弃地址的主机名，不含 Pin id、地址和账号信息。
+与 `thumbnail` 取 Pin 首个条目的静图（图片缺一档时用同一张图的另一档，视频才取封面），
+`lead_media_type` 标出首个条目是图片还是视频；`video` 取第一个视频条目的可播放地址，
+`video_url`（720p MP4）优先、其次 `video_url_hls`，只认 `https://v1.pinimg.com`（地址规则与
+「复制图片」共用 `lib/remote-media-url.mjs`）。这两个字段属于 Pinterest 的受限字段，多数
+应用拿不到，此时 `video` 为 null，查看器显示封面并注明只能在 Pinterest 中播放；有地址时用原生
+`<video>` 直接播放（pinimg 不发 CORS 头，所以不走 fetch，也不放开 `connect-src`），播放前以
+卡片封面作海报，海报解码后即算已显示。每取到一页含视频的 Pin，服务端打一行诊断日志：视频 Pin 总数、可播放数
+和被丢弃地址的主机名，不含 Pin id、地址和账号信息。
 
 ### 7.7 设置反馈
 
