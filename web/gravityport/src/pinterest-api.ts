@@ -29,6 +29,15 @@ export type PinterestBoard = {
   cover_url: string;
 };
 
+/** A Pin video address the server let through (0 = unknown dimension or duration). */
+export type PinterestPinVideo = {
+  url: string;
+  kind: "mp4" | "hls";
+  width: number;
+  height: number;
+  duration_ms: number;
+};
+
 export type PinterestPin = {
   id: string;
   title: string;
@@ -38,8 +47,13 @@ export type PinterestPin = {
   board_id: string;
   created_at: string;
   media_type: string;
+  /** What the Pin shows first: a video for video and multiple_videos Pins, and for multiple_mixed Pins that open on a video. */
+  lead_media_type: "image" | "video";
+  /** Still of the lead item (a video's cover for a video lead). */
   image: { url: string; width: number; height: number } | null;
   thumbnail: { url: string; width: number; height: number } | null;
+  /** Playable address of the Pin's video, when Pinterest provides one. */
+  video: PinterestPinVideo | null;
   video_cover_url: string;
 };
 
@@ -444,6 +458,34 @@ function normalizeBoard(item: unknown): PinterestBoard {
   };
 }
 
+/** A positive finite number, else 0. */
+function finiteDimension(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+/**
+ * Structural checks only. Which hosts may serve a Pin video is decided by the
+ * server's allowlist and enforced by CSP media-src; the renderer does not
+ * repeat the host rule.
+ */
+function normalizePinVideo(value: unknown): PinterestPinVideo | null {
+  if (!value || typeof value !== "object") return null;
+  const obj = value as Record<string, unknown>;
+  if (typeof obj.url !== "string" || !obj.url) return null;
+  return {
+    url: obj.url,
+    kind: obj.kind === "hls" ? "hls" : "mp4",
+    width: finiteDimension(obj.width),
+    height: finiteDimension(obj.height),
+    duration_ms: finiteDimension(obj.duration_ms),
+  };
+}
+
+/** The Pin shows a video first (its grid card carries the video badge). */
+export function isPinterestVideoPin(pin: PinterestPin): boolean {
+  return pin.lead_media_type === "video";
+}
+
 function normalizePin(item: unknown): PinterestPin {
   const obj = item && typeof item === "object" ? (item as Record<string, unknown>) : {};
   const image = obj.image && typeof obj.image === "object" ? (obj.image as Record<string, unknown>) : null;
@@ -458,6 +500,7 @@ function normalizePin(item: unknown): PinterestPin {
     board_id: String(obj.board_id || ""),
     created_at: String(obj.created_at || ""),
     media_type: String(obj.media_type || ""),
+    lead_media_type: obj.lead_media_type === "video" ? "video" : "image",
     image: image
       ? {
           url: String(image.url || ""),
@@ -472,6 +515,7 @@ function normalizePin(item: unknown): PinterestPin {
           height: Number(thumbnail.height || 0),
         }
       : null,
+    video: normalizePinVideo(obj.video),
     video_cover_url: String(obj.video_cover_url || ""),
   };
 }

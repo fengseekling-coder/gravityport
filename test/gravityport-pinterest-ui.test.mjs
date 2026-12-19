@@ -23,6 +23,7 @@ let apiModule;
 let connection;
 let links;
 let view;
+let imageViewer;
 let card;
 let sidebar;
 let renderStatic;
@@ -120,6 +121,7 @@ before(async () => {
   connection = await import(join(compileRoot, "use-pinterest-connection.js"));
   links = await import(join(compileRoot, "pinterest-links.js"));
   view = await import(join(compileRoot, "PinterestView.js"));
+  imageViewer = await import(join(compileRoot, "ImageViewer.js"));
   card = await import(join(compileRoot, "PinterestConnectionCard.js"));
   sidebar = await import(join(compileRoot, "sidebar", "web", "gravityport", "src", "Sidebar.js"));
 });
@@ -142,11 +144,28 @@ function makePin(id, width = 100, height = 100, overrides = {}) {
     board_id: "1",
     created_at: "",
     media_type: "image",
+    lead_media_type: "image",
     image: null,
     thumbnail: { url: `https://i.pinimg.com/600x/${id}.jpg`, width, height },
+    video: null,
     video_cover_url: "",
     ...overrides,
   };
+}
+
+const PIN_VIDEO_URL = "https://v1.pinimg.com/videos/iht/expMp4/d5/22/21/d52221bda196fd4e95a4ea3da0a71672_720w.mp4";
+
+// A video Pin as the server normalizes it: the still is the cover.
+function makeVideoPin(id, { video = { url: PIN_VIDEO_URL, kind: "mp4", width: 720, height: 1280, duration_ms: 15400 }, ...overrides } = {}) {
+  return makePin(id, 600, 1067, {
+    media_type: "video",
+    lead_media_type: "video",
+    image: { url: `https://i.pinimg.com/1200x/${id}-cover.jpg`, width: 1200, height: 2133 },
+    thumbnail: { url: `https://i.pinimg.com/600x/${id}-cover.jpg`, width: 600, height: 1067 },
+    video_cover_url: `https://i.pinimg.com/videos/thumbnails/${id}.jpg`,
+    video,
+    ...overrides,
+  });
 }
 
 const zh = "zh";
@@ -182,6 +201,18 @@ describe("layoutPinColumns — shortest column first", () => {
       columns.map((column) => column.map((item) => item.id)),
       [["a", "d"], ["b", "e"], ["c", "f"]]
     );
+  });
+
+  it("sizes a card by its video when the thumbnail has no dimensions", () => {
+    const cover = makeVideoPin("vc", { thumbnail: { url: "https://i.pinimg.com/c.jpg", width: 0, height: 0 } });
+    assert.equal(layout.pinAspectRatio(cover), 1280 / 720);
+    assert.deepEqual(layout.pinCardDimensions(cover), { width: 720, height: 1280 });
+    const html = renderStatic(
+      React.createElement(view.PinterestPinGrid, { language: zh, loading: false, error: "", onOpenPin: noop, onRetry: noop, columns: [[cover]] })
+    );
+    assert.match(html, /aspect-ratio:720 \/ 1280/);
+    // The thumbnail's own size still wins when it has one.
+    assert.equal(layout.pinAspectRatio(makeVideoPin("vt")), 1067 / 600);
   });
 
   it("treats pins without dimensions as 1:1", () => {
@@ -596,6 +627,7 @@ describe("PinterestPinGrid", () => {
   it("renders video pins from video_cover_url with a video badge", () => {
     const videoPin = makePin("v1", 600, 600, {
       media_type: "video",
+      lead_media_type: "video",
       video_cover_url: "https://i.pinimg.com/videos/v1.jpg",
     });
     const html = renderStatic(
@@ -603,6 +635,26 @@ describe("PinterestPinGrid", () => {
     );
     assert.match(html, /视频/);
     assert.match(html, /src="https:\/\/i\.pinimg\.com\/videos\/v1\.jpg"/);
+  });
+
+  it("draws video Pins as a still cover with the badge, never a <video>", () => {
+    const html = renderStatic(
+      React.createElement(view.PinterestPinGrid, { ...gridBase, columns: [[makeVideoPin("g1"), makeVideoPin("g2", { video: null })]] })
+    );
+    assert.doesNotMatch(html, /<video/);
+    assert.doesNotMatch(html, /v1\.pinimg\.com/);
+    assert.equal((html.match(/class="video-mark"/g) || []).length, 2);
+    assert.match(html, /src="https:\/\/i\.pinimg\.com\/videos\/thumbnails\/g1\.jpg"/);
+  });
+
+  it("badges multiple_videos and video-first multiple_mixed Pins, not image-first ones", () => {
+    const badged = (pin) => /class="video-mark"/.test(renderStatic(
+      React.createElement(view.PinterestPinGrid, { ...gridBase, columns: [[pin]] })
+    ));
+    assert.equal(badged(makeVideoPin("mv", { media_type: "multiple_videos" })), true);
+    assert.equal(badged(makeVideoPin("mx", { media_type: "multiple_mixed" })), true);
+    // An image-first mixed Pin carries its first video, but shows (and is) an image.
+    assert.equal(badged(makePin("mi", 600, 400, { media_type: "multiple_mixed", video: { url: PIN_VIDEO_URL, kind: "mp4", width: 1, height: 1, duration_ms: 0 } })), false);
   });
 
   it("shows the empty state for a board without pins", () => {
@@ -634,6 +686,75 @@ describe("PinterestPinGrid", () => {
   });
 });
 
+// ---------------------------------------------------------------------------
+// The viewer for a Pin
+// ---------------------------------------------------------------------------
+
+describe("pinViewerMedia — what the viewer shows for a Pin", () => {
+  it("plays a video Pin with an address, the card cover as poster, sized by the video", () => {
+    assert.deepEqual(view.pinViewerMedia(makeVideoPin("p1")), {
+      mode: "video",
+      src: PIN_VIDEO_URL,
+      cover: "https://i.pinimg.com/videos/thumbnails/p1.jpg",
+      width: 720,
+      height: 1280,
+    });
+    // An HLS address plays the same way (native <video>); unknown video size falls back to the still.
+    const hls = view.pinViewerMedia(makeVideoPin("p2", { video: { url: "https://v1.pinimg.com/v.m3u8", kind: "hls", width: 0, height: 0, duration_ms: 0 } }));
+    assert.deepEqual([hls.mode, hls.src, hls.width, hls.height], ["video", "https://v1.pinimg.com/v.m3u8", 1200, 2133]);
+  });
+
+  it("shows a video Pin without an address as its cover", () => {
+    assert.deepEqual(view.pinViewerMedia(makeVideoPin("p3", { video: null })), {
+      mode: "video-cover",
+      src: "https://i.pinimg.com/1200x/p3-cover.jpg",
+      cover: "https://i.pinimg.com/videos/thumbnails/p3.jpg",
+      width: 1200,
+      height: 2133,
+    });
+    // Only a cover: that one address is both the picture and (no) underlay.
+    const coverOnly = view.pinViewerMedia(makeVideoPin("p4", { video: null, image: null, thumbnail: null, video_cover_url: "https://i.pinimg.com/c4.jpg" }));
+    assert.deepEqual(coverOnly, { mode: "video-cover", src: "https://i.pinimg.com/c4.jpg", cover: "", width: 1, height: 1 });
+  });
+
+  it("shows an image Pin at 1200x over the card's thumbnail", () => {
+    const pin = makePin("p5", 600, 900, { image: { url: "https://i.pinimg.com/1200x/p5.jpg", width: 1200, height: 1800 } });
+    assert.deepEqual(view.pinViewerMedia(pin), {
+      mode: "image",
+      src: "https://i.pinimg.com/1200x/p5.jpg",
+      cover: "https://i.pinimg.com/600x/p5.jpg",
+      width: 1200,
+      height: 1800,
+    });
+    // Without a 1200x rendition the thumbnail is the picture, sized by it, with no separate underlay.
+    assert.deepEqual(view.pinViewerMedia(makePin("p6", 600, 400)), { mode: "image", src: "https://i.pinimg.com/600x/p6.jpg", cover: "", width: 600, height: 400 });
+  });
+
+  it("keeps an image-first mixed Pin an image even when it carries a video", () => {
+    const pin = makePin("p7", 600, 400, { media_type: "multiple_mixed", video: { url: PIN_VIDEO_URL, kind: "mp4", width: 720, height: 1280, duration_ms: 1 } });
+    assert.equal(view.pinViewerMedia(pin).mode, "image");
+  });
+});
+
+describe("ViewerMissing — the viewer's failure state", () => {
+  it("draws one sentence and no button without both a label and an action", () => {
+    for (const props of [{ text: "无法播放此视频。" }, { text: "无法播放此视频。", actionLabel: "", onAction: noop }, { text: "无法播放此视频。", actionLabel: "打开" }]) {
+      const html = renderStatic(React.createElement(imageViewer.ViewerMissing, props));
+      assert.match(html, /<p>无法播放此视频。<\/p>/);
+      assert.doesNotMatch(html, /<button/, JSON.stringify(props));
+    }
+    const withAction = renderStatic(React.createElement(imageViewer.ViewerMissing, { text: "找不到原始文件", actionLabel: "在访达中显示", onAction: noop }));
+    assert.match(withAction, /<button>在访达中显示<\/button>/);
+  });
+
+  it("has English for the Pin viewer's own wording", () => {
+    for (const text of ["无法播放此视频。", "无法显示此图片。", "此视频只能在 Pinterest 中播放。"]) {
+      assert.notEqual(strings.pinterestText(text, en), text);
+      assert.doesNotMatch(strings.pinterestText(text, en), /[\u4e00-\u9fff]/);
+    }
+  });
+});
+
 // 任务 312：三处 <img>（画板封面、Pin 卡片、详情大图）都不带 referrer。
 describe("Pin images never leak a referrer", () => {
   const boardBase = { language: zh, loading: false, error: "", onOpenBoard: noop, onRetry: noop };
@@ -654,6 +775,28 @@ describe("Pin images never leak a referrer", () => {
       React.createElement(view.PinterestPinGrid, { ...gridBase, columns: [[makePin("r1")]] })
     );
     assert.match(html, /<img[^>]*referrerpolicy="no-referrer"/i);
+  });
+
+  it("the viewer's picture and underlay opt out of referrer", () => {
+    const html = renderStatic(
+      React.createElement(imageViewer.default, {
+        assetKey: "r3",
+        width: 1200,
+        height: 1800,
+        src: "https://i.pinimg.com/1200x/r3.jpg",
+        thumbSrc: "https://i.pinimg.com/600x/r3.jpg",
+        language: zh,
+        disabled: false,
+        fullscreen: false,
+        onNavigate: noop,
+        onToggleFullscreen: noop,
+        onContextMenu: noop,
+        message: "",
+      })
+    );
+    const images = html.match(/<img[^>]*>/g) || [];
+    assert.equal(images.length, 2);
+    for (const image of images) assert.match(image, /referrerpolicy="no-referrer"/i);
   });
 
   it("the detail image opts out of referrer", () => {

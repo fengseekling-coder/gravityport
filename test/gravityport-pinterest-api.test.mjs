@@ -303,6 +303,54 @@ describe("listPinterestBoardPins — defensive normalization for Pin", () => {
   });
 });
 
+describe("listPinterestBoardPins — Pin video and lead type", () => {
+  const pinsResponse = (items) => () => Promise.resolve(new Response(JSON.stringify({ items, bookmark: "" }), { status: 200 }));
+
+  it("copies the server's video through with structural checks only", async () => {
+    globalThis.fetch = pinsResponse([
+      {
+        id: "v1",
+        media_type: "video",
+        lead_media_type: "video",
+        video: { url: "https://v1.pinimg.com/videos/a_720w.mp4", kind: "mp4", width: 720, height: 1280, duration_ms: 15400, extra: "dropped" },
+      },
+      // The renderer does not repeat the host allowlist: CSP media-src is the gate,
+      // and the e2e plays a same-origin fixture through this path.
+      { id: "v2", lead_media_type: "video", video: { url: "/library/default/images/clip", kind: "hls", width: "720", height: Number.NaN, duration_ms: -5 } },
+    ]);
+    try {
+      const { items } = await pinterestApi.listPinterestBoardPins("12345");
+      assert.deepEqual(items[0].video, { url: "https://v1.pinimg.com/videos/a_720w.mp4", kind: "mp4", width: 720, height: 1280, duration_ms: 15400 });
+      assert.equal(items[0].lead_media_type, "video");
+      assert.equal(pinterestApi.isPinterestVideoPin(items[0]), true);
+      assert.deepEqual(items[1].video, { url: "/library/default/images/clip", kind: "hls", width: 0, height: 0, duration_ms: 0 });
+    } finally {
+      restoreGlobals();
+    }
+  });
+
+  it("drops a video without a string address and defaults the lead type to image", async () => {
+    globalThis.fetch = pinsResponse([
+      { id: "a", lead_media_type: "video", video: { url: 42, kind: "mp4" } },
+      { id: "b", video: "https://v1.pinimg.com/videos/a_720w.mp4" },
+      { id: "c", lead_media_type: "VIDEO", video: { url: "", kind: "mp4" } },
+      { id: "d", media_type: "video" },
+    ]);
+    try {
+      const { items } = await pinterestApi.listPinterestBoardPins("12345");
+      assert.deepEqual(items.map((pin) => [pin.video, pin.lead_media_type]), [
+        [null, "video"],
+        [null, "image"],
+        [null, "image"],
+        [null, "image"],
+      ]);
+      assert.equal(pinterestApi.isPinterestVideoPin(items[3]), false, "only the server's lead type marks a video Pin");
+    } finally {
+      restoreGlobals();
+    }
+  });
+});
+
 describe("Error response handling", () => {
   it("throws error with code PINTEREST_NOT_CONNECTED", async () => {
     globalThis.fetch = function () {

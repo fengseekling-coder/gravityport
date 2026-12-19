@@ -5,10 +5,19 @@
 // to the Pin grid with its scroll position -> right-click menus on a Pin card
 // and in the viewer (open / link only, never store) -> ‹ back to the board list
 // -> a refused board list shows one steady message with a 转换方法 link and
-// asks again only on 重试.
+// asks again only on 重试. Video Pins (a second board): static covers with the
+// video badge in the grid; in the viewer a Pin with a video address plays it
+// (native controls, loop, autoplay, the cover as poster), one without an
+// address shows its cover and the note that it plays only on Pinterest, and a
+// failing address says so without an empty button or the library's
+// "file not found" wording. The playable address is a same-origin fixture
+// imported into the temporary library (CSP media-src 'self').
 // Every Pinterest endpoint is faked inside the page: no real Pinterest call.
+import { copyFile } from "node:fs/promises";
+import { join } from "node:path";
+
 export const name = "pinterest-browse";
-export const description = "Pinterest boards -> board Pins -> click: right column detail -> double-click: viewer -> back -> right-click Pin menus (card + viewer) -> board list, fake data only";
+export const description = "Pinterest boards -> board Pins -> click: right column detail -> double-click: viewer -> back -> right-click Pin menus (card + viewer) -> board list -> video Pins: grid covers, viewer plays / cover + note / failure without button, fake data only";
 
 export async function run(ctx) {
   await ctx.prepare();
@@ -19,14 +28,24 @@ export async function run(ctx) {
         projectId: "default", imagePath: await ctx.makePng(file, color), prompt: "pinterest browse seed",
       });
     }
-    return await ctx.runInPage(server, pinterestBrowseSource());
+    const videoPath = join(ctx.fixturesDir, "pin-browse-video.mp4");
+    await copyFile(join(ctx.rootDir, "test", "fixtures", "viewer-video-controls", "portrait.mp4"), videoPath);
+    const videoAsset = (await ctx.api(server.origin, "POST", "/api/assets/create", {
+      projectId: "default", imagePath: videoPath, prompt: "pinterest browse video seed",
+    })).asset;
+    if (!videoAsset?.id || !videoAsset?.image_url) throw new Error("video fixture import returned no asset url: " + JSON.stringify(videoAsset));
+    const result = await ctx.runInPage(server, pinterestBrowseSource({ videoAssetId: videoAsset.id, videoUrl: videoAsset.image_url }));
+    if (result?.__pageError) throw new Error("pinterest-browse page error: " + result.__pageError);
+    return result;
   } finally {
     await server.stop();
   }
 }
 
-function pinterestBrowseSource() {
+function pinterestBrowseSource({ videoAssetId, videoUrl }) {
   return `(async () => {
+    const videoAssetId = ${JSON.stringify(videoAssetId)};
+    const videoUrl = ${JSON.stringify(videoUrl)};
     const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     async function waitFor(check, label, timeoutMs = 15000) {
       const deadline = Date.now() + timeoutMs;
@@ -45,9 +64,10 @@ function pinterestBrowseSource() {
     const key = (init) => window.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init }));
     const toolbarTitle = () => q('.toolbar .viewer-title')?.innerText.replace(/\\s+/g, ' ').trim() || '';
 
-    await waitFor(() => q('.app') && qa('.asset-card').length === 2, 'two seeded cards');
+    await waitFor(() => q('.app') && qa('.asset-card').length === 3, 'three seeded cards');
     const seeded = (await (await fetch('/api/assets?project=default&limit=10', { credentials: 'same-origin' })).json()).assets || [];
-    const image = seeded[0]?.thumbnail_url || seeded[0]?.image_url;
+    const seededImage = seeded.find((asset) => asset.id !== videoAssetId);
+    const image = seededImage?.thumbnail_url || seededImage?.image_url;
     if (!image) throw new Error('no seeded image url to stand in for Pin pictures');
 
     // Fake Pinterest API: connected, 4 boards (one private, one without cover, one empty
@@ -62,10 +82,27 @@ function pinterestBrowseSource() {
       board_id: '1001',
       created_at: '',
       media_type: 'image',
+      lead_media_type: 'image',
       image: { url: image, width: dims[i % dims.length][0], height: dims[i % dims.length][1] },
       thumbnail: { url: image, width: dims[i % dims.length][0], height: dims[i % dims.length][1] },
+      video: null,
       video_cover_url: '',
     }));
+    // The second board holds video Pins as the server normalizes them. The
+    // seeded image stands in for every cover; the playable address is the
+    // imported fixture (1080 x 1542), the failing one a library path that 404s.
+    const still = { url: image, width: 1080, height: 1542 };
+    const videoPin = (id, title, mediaType, video) => ({
+      id, title, description: '', link: '', pin_url: 'https://www.pinterest.com/pin/' + id + '/', board_id: '1002', created_at: '',
+      media_type: mediaType, lead_media_type: 'video', image: still, thumbnail: still, video, video_cover_url: image,
+    });
+    const missingVideoUrl = '/library/default/images/pinterest-browse-missing.mp4';
+    const videoPins = [
+      videoPin('v0', 'Video plays', 'video', { url: videoUrl, kind: 'mp4', width: 1080, height: 1542, duration_ms: 1000 }),
+      { ...videoPin('v1', 'Image between', 'image', null), lead_media_type: 'image', video_cover_url: '' },
+      videoPin('v2', 'Video elsewhere', 'video', null),
+      videoPin('v3', 'Video gone', 'multiple_videos', { url: missingVideoUrl, kind: 'mp4', width: 1080, height: 1542, duration_ms: 1000 }),
+    ];
     const boards = [
       { id: '1001', name: 'Inspiration', description: '', privacy: 'PUBLIC', pin_count: 12, cover_url: image },
       { id: '1002', name: 'Secret board', description: '', privacy: 'SECRET', pin_count: 4, cover_url: image },
@@ -90,6 +127,7 @@ function pinterestBrowseSource() {
       if (path === '/api/pinterest/boards' && refuseBoards) return json({ code: 'PINTEREST_ACCESS_DENIED', pinterestCode: 29 }, 403);
       if (path === '/api/pinterest/boards') return json({ items: boards, bookmark: '' });
       if (/^\\/api\\/pinterest\\/boards\\/1001\\/pins$/.test(path)) return json({ items: pins, bookmark: '' });
+      if (/^\\/api\\/pinterest\\/boards\\/1002\\/pins$/.test(path)) return json({ items: videoPins, bookmark: '' });
       return json({ items: [], bookmark: '' });
     };
 
@@ -241,6 +279,73 @@ function pinterestBrowseSource() {
     q('.toolbar-left button[aria-label="后退"]').click();
     await waitFor(() => qa('.pinterest-board-card').length === 3 && !q('.toolbar .viewer-title') && !q('.details'), 'board list back');
 
+    // 6b. Video Pins. Grid: static covers with the video badge, never a <video>.
+    qa('.pinterest-board-card')[1].click();
+    await waitFor(() => qa('.pinterest-pin-card').length === 4, 'four video-board Pin cards');
+    const cardByTitle = (title) => qa('.pinterest-pin-card').find((card) => card.getAttribute('title') === title);
+    const badgedTitles = qa('.pinterest-pin-card').filter((card) => card.querySelector('.video-mark')).map((card) => card.getAttribute('title')).sort();
+    if (badgedTitles.join('|') !== 'Video elsewhere|Video gone|Video plays') throw new Error('video badges on: ' + badgedTitles.join('|'));
+    if (q('.pinterest-view video')) throw new Error('the Pin grid plays video');
+    // A video Pin is never copied as an image.
+    contextAt(cardByTitle('Video plays'));
+    const videoCardMenu = await menuOf('video Pin card menu');
+    if (videoCardMenu.includes('复制图片') || videoCardMenu.join('|') !== '在查看器中打开|在 Pinterest 打开|复制 Pin 链接') throw new Error('video Pin card menu: ' + videoCardMenu.join('|'));
+    key({ key: 'Escape' });
+    await waitFor(() => !q('.context-menu'), 'video Pin card menu closed');
+
+    // Playable address: the shared viewer's video, as in the library viewer.
+    cardByTitle('Video plays').dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }));
+    const stageVideo = () => q('.image-viewer .viewer-stage video');
+    await waitFor(() => stageVideo()?.getAttribute('src') === videoUrl && /1 \\/ 4/.test(toolbarTitle()), 'viewer video for the playable Pin');
+    const played = stageVideo();
+    const videoAttrs = { controls: played.controls, loop: played.loop, autoplay: played.autoplay, poster: played.poster, pip: played.disablePictureInPicture };
+    if (!videoAttrs.controls || !videoAttrs.loop || !videoAttrs.autoplay || !videoAttrs.pip) throw new Error('viewer video attributes: ' + JSON.stringify(videoAttrs));
+    if (videoAttrs.poster !== new URL(image, location.href).href) throw new Error('viewer video poster is not the card cover: ' + videoAttrs.poster);
+    await waitFor(() => stageVideo() === played && played.readyState >= 2, 'viewer video has a frame (readyState >= 2)', 20000);
+    if (q('.viewer-notice') || q('.viewer-missing')) throw new Error('a playable video shows a notice or failure');
+    contextAt(q('.image-viewer .viewer-stage'));
+    const videoViewerMenu = await menuOf('video Pin viewer menu');
+    if (videoViewerMenu.join('|') !== '在 Pinterest 打开|复制 Pin 链接') throw new Error('video Pin viewer menu: ' + videoViewerMenu.join('|'));
+    key({ key: 'Escape' });
+    await waitFor(() => !q('.context-menu') && stageVideo() === played, 'Esc closes the video viewer menu only');
+
+    // ArrowRight to an image Pin: the video goes, the picture shows.
+    key({ key: 'ArrowRight' });
+    await waitFor(() => /2 \\/ 4/.test(toolbarTitle()) && !stageVideo() && q('.image-viewer .viewer-stage img.viewer-image'), 'image Pin replaces the video');
+    if (q('.image-viewer video')) throw new Error('a video element is left after paging to an image Pin');
+
+    // No address: the cover, and the note outside the picture.
+    key({ key: 'ArrowRight' });
+    const noticeText = () => q('.image-viewer .viewer-notice')?.textContent.trim() || '';
+    await waitFor(() => /3 \\/ 4/.test(toolbarTitle()) && noticeText() === '此视频只能在 Pinterest 中播放。', 'cover Pin shows the note');
+    if (stageVideo()) throw new Error('a Pin without a video address got a <video>');
+    const cover = q('.image-viewer .viewer-stage img.viewer-image');
+    if (!cover || cover.getAttribute('src') !== image) throw new Error('cover Pin does not show its cover: ' + cover?.getAttribute('src'));
+    await waitFor(() => getComputedStyle(cover).visibility === 'visible' && cover.getBoundingClientRect().height > 0, 'cover shown');
+    await waitFor(() => cover.getBoundingClientRect().bottom <= q('.image-viewer .viewer-notice').getBoundingClientRect().top, 'note sits below the fitted cover, not on it');
+    const noticeBox = q('.image-viewer .viewer-notice').getBoundingClientRect();
+    const zoomBar = q('.image-viewer .viewer-controls').getBoundingClientRect();
+    if (noticeBox.bottom > zoomBar.top) throw new Error('note overlaps the zoom bar');
+
+    // A failing address: one sentence, no button, never the library's wording.
+    key({ key: 'ArrowRight' });
+    const failureText = () => q('.image-viewer .viewer-missing p')?.textContent.trim() || '';
+    await waitFor(() => /4 \\/ 4/.test(toolbarTitle()) && failureText() === '无法播放此视频。', 'failing video says it cannot play');
+    let libraryWording = 0;
+    for (let sample = 0; sample < 10; sample += 1) {
+      await sleep(100);
+      if (/找不到原始文件|这个素材暂时显示不了|这个视频的编码/.test(q('.image-viewer')?.innerText || '')) libraryWording += 1;
+      if (q('.image-viewer .viewer-missing button')) throw new Error('failure state draws a button: ' + JSON.stringify(q('.image-viewer .viewer-missing button').outerHTML));
+    }
+    if (libraryWording || failureText() !== '无法播放此视频。') throw new Error('failure wording changed to the library wording (' + libraryWording + ' samples): ' + failureText());
+    if (q('.image-viewer .viewer-notice')) throw new Error('failing video also shows the note');
+    const videoChecks = { videoAttrs, readyState: played.readyState, noticeBottom: Math.round(noticeBox.bottom), zoomBarTop: Math.round(zoomBar.top) };
+
+    key({ key: 'Escape' });
+    await waitFor(() => !q('.image-viewer') && qa('.pinterest-pin-card').length === 4, 'video board grid back');
+    q('.toolbar-left button[aria-label="后退"]').click();
+    await waitFor(() => qa('.pinterest-board-card').length === 3 && !q('.toolbar .viewer-title') && !q('.details'), 'board list back from the video board');
+
     // 7. A refused board list (2026-12-09: Pinterest answered 403 for a
     // personal account) shows one steady message. The scroll sentinel must not
     // fetch the refused page again on its own, or the request repeats without
@@ -280,7 +385,7 @@ function pinterestBrowseSource() {
     await waitFor(() => qa('.pinterest-board-card').length === 3 && !q('.pinterest-error-text'), 'board list after the refusal clears');
 
     window.fetch = realFetch;
-    return { gutters, convertUrl: opened[0], scrolledTo, scrollAfter, pinterestCalls: pinterestCalls.length, canCopyImage };
+    return { gutters, convertUrl: opened[0], scrolledTo, scrollAfter, pinterestCalls: pinterestCalls.length, canCopyImage, videoChecks };
   })()
   `;
 }

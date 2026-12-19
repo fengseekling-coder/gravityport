@@ -5,6 +5,10 @@
       "new": [
         "开放 Pinterest 连接：用企业账号授权后即可浏览自己的画板和 Pin，个人账号可在 Pinterest 设置中免费转为企业账号。"
       ],
+      "fixed": [
+        "Pinterest 中含多个视频或图文混排的 Pin 显示封面，不再显示为空白卡片。",
+        "Pinterest 视频 Pin 在 Pinterest 提供视频时可在查看器中直接播放，否则显示封面并注明只能在 Pinterest 中播放。"
+      ],
       "other": [
         "改用 Apache License 2.0 开源许可，允许自由使用、修改和再分发，包括商业用途。"
       ]
@@ -12,6 +16,10 @@
     "en": {
       "new": [
         "Opened Pinterest connections: a connected business account shows its boards and Pins in GravityPort. Personal accounts can be converted to business accounts for free in Pinterest settings."
+      ],
+      "fixed": [
+        "Fixed blank cards for Pinterest Pins with several videos or with both images and videos; they now show their cover.",
+        "Fixed Pinterest video Pins opening as a still image: the viewer plays the video when Pinterest provides it, and otherwise shows the cover with a note that the video plays only on Pinterest."
       ],
       "other": [
         "Adopted the open-source Apache License 2.0, which permits free use, modification and redistribution, including commercial use."

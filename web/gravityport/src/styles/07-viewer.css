@@ -175,6 +175,28 @@
   box-shadow: var(--ui-shadow);
   pointer-events: none;
 }
+/* A standing note about what the viewer shows (a Pinterest video that plays
+   only on Pinterest): quiet text on the work surface, one step above the zoom
+   bar like the over-viewer toast. ImageViewer ends "fit" above it, so it never
+   lies on the media; it does not fade with the zoom bar. */
+.app .viewer-notice {
+  position: absolute;
+  z-index: 2;
+  left: 50%;
+  bottom: calc(var(--space-3) + var(--space-10) + var(--space-3));
+  transform: translateX(-50%);
+  max-width: calc(100% - var(--space-12));
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+  color: var(--ui-secondary-on-work);
+  font-size: 12px;
+  line-height: var(--space-4);
+  pointer-events: none;
+}
+.app .viewer-notice svg {
+  flex: none;
+}
 /* Task 177: in-app viewer fullscreen — sidebar, toolbar and Inspector collapse
    and the viewer fills the window. Deliberately not the OS fullscreen: the
    window itself, its macOS traffic lights and the menu bar stay untouched. The
