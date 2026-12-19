@@ -49,3 +49,18 @@ test("caps the address at 2048 characters", () => {
   assert.equal(remoteMediaUrl(atLimit, HOSTS).ok, true);
   assert.equal(remoteMediaUrl(atLimit + "a", HOSTS).ok, false);
 });
+
+test("caps the normalized address too: percent-encoding cannot stretch it past 2048", () => {
+  const prefix = "https://v1.pinimg.com/";
+  // 600 non-ASCII characters are 600 characters as given but 5400 once
+  // percent-encoded (three UTF-8 bytes each, "%XX" per byte).
+  const wide = prefix + "视".repeat(600);
+  assert.ok(wide.length <= REMOTE_MEDIA_URL_MAX_LENGTH);
+  assert.ok(new URL(wide).href.length > REMOTE_MEDIA_URL_MAX_LENGTH);
+  assert.deepEqual(remoteMediaUrl(wide, HOSTS), { ok: false });
+  // Encoded exactly up to the limit still passes, and the href it returns is within it.
+  const fits = prefix + "视".repeat(Math.floor((REMOTE_MEDIA_URL_MAX_LENGTH - prefix.length) / 9));
+  const checked = remoteMediaUrl(fits, HOSTS);
+  assert.equal(checked.ok, true);
+  assert.ok(checked.href.length <= REMOTE_MEDIA_URL_MAX_LENGTH);
+});
