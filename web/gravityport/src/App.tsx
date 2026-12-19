@@ -8,7 +8,7 @@ import { clearWarmedViewerPreviews, neighborPreviewSources, neighborThumbSources
 import { PINTEREST_CHROME_IDLE, PinterestPinDetail, PinterestView, type PinterestChrome, type PinterestViewHandle } from "./PinterestView"
 import { openExternalPinterestLink } from "./pinterest-links"
 import { pinterestFormat, pinterestText } from "./pinterest-strings"
-import { fetchPinterestStatus, isPinterestVideoPin, type PinterestPin, type PinterestStatus } from "./pinterest-api"
+import { canCopyPinterestImage, fetchPinterestStatus, type PinterestPin, type PinterestStatus } from "./pinterest-api"
 import { translate, type Language } from "./i18n"
 import { buildContextMenu, buildGroupMenu, buildLearningLibraryMenu, buildPinterestPinMenu, type MenuContext, type MenuEntry } from "./context-menus"
 import { createStack, renameStack, dissolveStack, removeAssetsFromStack, addAssetsToStack, reorderStack, assignStackToGroup, trashStack, restoreAssets, permanentlyDeleteAssets, emptyTrash, listStackMemberIds, listStackMemberPaths, dropAssetsOnCard } from "./library-actions"
@@ -5604,8 +5604,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   // Pinterest Pin（卡片或查看器里）的右键菜单：打开、复制图片和链接，不存内容。
   const openPinterestPinMenu = (pin: PinterestPin, x: number, y: number, inViewer: boolean) => {
     menuRequestRef.current += 1
-    const canCopyImage = !isPinterestVideoPin(pin) && Boolean(pin.image?.url || pin.thumbnail?.url)
-      && typeof desktopAPI()?.writeClipboardRemoteImage === "function"
+    const canCopyImage = canCopyPinterestImage(pin, typeof desktopAPI()?.writeClipboardRemoteImage === "function")
     const entries = translateMenuEntries(buildPinterestPinMenu({ inViewer, hasLink: Boolean(pin.link), canCopyImage }), 0)
     setMenu({ x, y, entries, target: "pinterest-pin", selectionCount: 0, stackId: "", stackName: "", stackCount: 0, pin })
   }

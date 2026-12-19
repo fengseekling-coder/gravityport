@@ -351,6 +351,32 @@ describe("listPinterestBoardPins — Pin video and lead type", () => {
   });
 });
 
+describe("canCopyPinterestImage — 复制图片 in the Pin menu", () => {
+  const still = { url: "https://i.pinimg.com/1200x/a.jpg", width: 1200, height: 900 };
+  const pin = (media_type, lead_media_type, overrides = {}) => ({
+    id: media_type + "-" + lead_media_type, title: "", description: "", link: "", pin_url: "", board_id: "", created_at: "",
+    media_type, lead_media_type, image: still, thumbnail: still, video: null, video_cover_url: "", ...overrides,
+  });
+
+  it("offers it for Pins that show an image first, with the desktop clipboard", () => {
+    for (const item of [pin("image", "image"), pin("multiple_images", "image"), pin("multiple_mixed", "image", { video_cover_url: "https://i.pinimg.com/c.jpg" })]) {
+      assert.equal(pinterestApi.canCopyPinterestImage(item, true), true, item.id);
+      assert.equal(pinterestApi.canCopyPinterestImage(item, false), false, item.id + " without the desktop clipboard");
+    }
+    // Either rendition is enough.
+    assert.equal(pinterestApi.canCopyPinterestImage(pin("image", "image", { image: null }), true), true);
+    assert.equal(pinterestApi.canCopyPinterestImage(pin("image", "image", { thumbnail: null }), true), true);
+  });
+
+  it("never offers it for Pins that show a video first, nor without a still", () => {
+    for (const item of [pin("video", "video"), pin("multiple_videos", "video"), pin("multiple_mixed", "video")]) {
+      assert.equal(pinterestApi.canCopyPinterestImage(item, true), false, item.id);
+    }
+    assert.equal(pinterestApi.canCopyPinterestImage(pin("image", "image", { image: null, thumbnail: null }), true), false);
+    assert.equal(pinterestApi.canCopyPinterestImage(pin("image", "image", { image: { ...still, url: "" }, thumbnail: null }), true), false);
+  });
+});
+
 describe("Error response handling", () => {
   it("throws error with code PINTEREST_NOT_CONNECTED", async () => {
     globalThis.fetch = function () {

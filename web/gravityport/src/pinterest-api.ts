@@ -486,6 +486,15 @@ export function isPinterestVideoPin(pin: PinterestPin): boolean {
   return pin.lead_media_type === "video";
 }
 
+/**
+ * The Pin menu offers 复制图片: the desktop clipboard bridge is there
+ * (`hasRemoteClipboard`), the Pin shows an image first (a video Pin's still
+ * is only its cover) and it has a still to copy.
+ */
+export function canCopyPinterestImage(pin: PinterestPin, hasRemoteClipboard: boolean): boolean {
+  return hasRemoteClipboard && !isPinterestVideoPin(pin) && Boolean(pin.image?.url || pin.thumbnail?.url);
+}
+
 function normalizePin(item: unknown): PinterestPin {
   const obj = item && typeof item === "object" ? (item as Record<string, unknown>) : {};
   const image = obj.image && typeof obj.image === "object" ? (obj.image as Record<string, unknown>) : null;
