@@ -177,8 +177,9 @@
 }
 /* A standing note about what the viewer shows (a Pinterest video that plays
    only on Pinterest): quiet text on the work surface, one step above the zoom
-   bar like the over-viewer toast. ImageViewer ends "fit" above it, so it never
-   lies on the media; it does not fade with the zoom bar. */
+   bar like the over-viewer toast. It shows only in fit, which ImageViewer ends
+   above it; any zoom fades it out (.is-hidden) so it never lies on the media.
+   It does not fade with an idle zoom bar. */
 .app .viewer-notice {
   position: absolute;
   z-index: 2;
@@ -193,9 +194,25 @@
   font-size: 12px;
   line-height: var(--space-4);
   pointer-events: none;
+  /* Visibility steps at the end of a fade out and at the start of a fade in. */
+  transition: opacity 200ms ease, visibility 200ms;
+}
+.app .viewer-notice.is-hidden {
+  opacity: 0;
+  visibility: hidden;
+}
+@media (prefers-reduced-motion: reduce) {
+  .app .viewer-notice {
+    transition: none;
+  }
 }
 .app .viewer-notice svg {
   flex: none;
+}
+/* A video over its poster underlay stays see-through until its first frame:
+   the decoded poster underneath is what shows (ImageViewer's "poster" layer). */
+.app video.viewer-image.over-poster {
+  background: transparent;
 }
 /* Task 177: in-app viewer fullscreen — sidebar, toolbar and Inspector collapse
    and the viewer fills the window. Deliberately not the OS fullscreen: the

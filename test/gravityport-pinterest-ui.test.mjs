@@ -747,6 +747,36 @@ describe("ViewerMissing — the viewer's failure state", () => {
     assert.match(withAction, /<button>在访达中显示<\/button>/);
   });
 
+  it("draws a video's poster as its own underlay under a see-through video, without a referrer", () => {
+    const viewer = (props) => renderStatic(React.createElement(imageViewer.default, {
+      assetKey: "pv", width: 720, height: 1280, src: "https://v1.pinimg.com/videos/pv_720w.mp4", isVideo: true,
+      language: zh, disabled: false, fullscreen: false, onNavigate: noop, onToggleFullscreen: noop, onContextMenu: noop, message: "",
+      ...props,
+    }));
+    const withPoster = viewer({ posterSrc: "https://i.pinimg.com/600x/pv.jpg" });
+    const images = withPoster.match(/<img[^>]*>/g) || [];
+    assert.equal(images.length, 1);
+    assert.match(images[0], /class="viewer-underlay"/);
+    assert.match(images[0], /src="https:\/\/i\.pinimg\.com\/600x\/pv\.jpg"/);
+    assert.match(images[0], /referrerpolicy="no-referrer"/i);
+    assert.match(images[0], /visibility:hidden/, "hidden until decoded");
+    assert.match(withPoster, /<video[^>]*class="viewer-image over-poster"[^>]*poster="https:\/\/i\.pinimg\.com\/600x\/pv\.jpg"/);
+    // A library video (no poster) keeps the plain black video box and no underlay.
+    const plain = viewer({});
+    assert.doesNotMatch(plain, /<img/);
+    assert.doesNotMatch(plain, /over-poster/);
+  });
+
+  it("shows the notice in fit only (no is-hidden at first render)", () => {
+    const html = renderStatic(React.createElement(imageViewer.default, {
+      assetKey: "nt", width: 720, height: 1280, src: "https://i.pinimg.com/1200x/nt.jpg",
+      notice: { text: "此视频只能在 Pinterest 中播放。" },
+      language: zh, disabled: false, fullscreen: false, onNavigate: noop, onToggleFullscreen: noop, onContextMenu: noop, message: "",
+    }));
+    assert.match(html, /<div class="viewer-notice" role="note">/);
+    assert.match(textOf(html), /此视频只能在 Pinterest 中播放。/);
+  });
+
   it("has English for the Pin viewer's own wording", () => {
     for (const text of ["无法播放此视频。", "无法显示此图片。", "此视频只能在 Pinterest 中播放。"]) {
       assert.notEqual(strings.pinterestText(text, en), text);

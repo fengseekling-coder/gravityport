@@ -7,17 +7,19 @@
 // -> a refused board list shows one steady message with a 转换方法 link and
 // asks again only on 重试. Video Pins (a second board): static covers with the
 // video badge in the grid; in the viewer a Pin with a video address plays it
-// (native controls, loop, autoplay, the cover as poster), one without an
-// address shows its cover and the note that it plays only on Pinterest, and a
-// failing address says so without an empty button or the library's
-// "file not found" wording. The playable address is a same-origin fixture
-// imported into the temporary library (CSP media-src 'self').
+// (native controls, loop, autoplay, the cover as poster), paging to it from an
+// image Pin lets the decoded poster take over before the first frame, one
+// without an address shows its cover and the note that it plays only on
+// Pinterest (fit only: any zoom hides the note), and a failing address says so
+// without an empty button, the library's "file not found" wording or its HEAD
+// probe. The playable address is a same-origin fixture imported into the
+// temporary library (CSP media-src 'self').
 // Every Pinterest endpoint is faked inside the page: no real Pinterest call.
 import { copyFile } from "node:fs/promises";
 import { join } from "node:path";
 
 export const name = "pinterest-browse";
-export const description = "Pinterest boards -> board Pins -> click: right column detail -> double-click: viewer -> back -> right-click Pin menus (card + viewer) -> board list -> video Pins: grid covers, viewer plays / cover + note / failure without button, fake data only";
+export const description = "Pinterest boards -> board Pins -> click: right column detail -> double-click: viewer -> back -> right-click Pin menus (card + viewer) -> board list -> video Pins: grid covers, viewer plays / poster takes over from an image Pin / cover + note hidden on zoom / failure without button or HEAD probe, fake data only";
 
 export async function run(ctx) {
   await ctx.prepare();
@@ -111,10 +113,16 @@ function pinterestBrowseSource({ videoAssetId, videoUrl }) {
     ];
     const realFetch = window.fetch.bind(window);
     const pinterestCalls = [];
+    // Every HEAD request the page makes: the library viewer probes a failed
+    // file with one, a Pin's own failure wording must not (its address is not
+    // a library file; a real Pinterest address would also hit CSP connect-src).
+    const headRequests = [];
     let refuseBoards = false;
     window.fetch = async (input, init) => {
       const url = typeof input === 'string' ? input : input.url;
       const path = new URL(url, location.href).pathname;
+      const method = String(init?.method || (typeof input === 'object' && input?.method) || 'GET').toUpperCase();
+      if (method === 'HEAD') headRequests.push(path);
       if (!path.startsWith('/api/pinterest/')) return realFetch(input, init);
       pinterestCalls.push(path);
       const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
@@ -286,10 +294,12 @@ function pinterestBrowseSource({ videoAssetId, videoUrl }) {
     const badgedTitles = qa('.pinterest-pin-card').filter((card) => card.querySelector('.video-mark')).map((card) => card.getAttribute('title')).sort();
     if (badgedTitles.join('|') !== 'Video elsewhere|Video gone|Video plays') throw new Error('video badges on: ' + badgedTitles.join('|'));
     if (q('.pinterest-view video')) throw new Error('the Pin grid plays video');
-    // A video Pin is never copied as an image.
+    // The video Pin's card menu. 复制图片 needs the desktop clipboard bridge,
+    // which this web window lacks for every Pin, so whether a video Pin offers
+    // it is covered by canCopyPinterestImage's unit tests instead.
     contextAt(cardByTitle('Video plays'));
     const videoCardMenu = await menuOf('video Pin card menu');
-    if (videoCardMenu.includes('复制图片') || videoCardMenu.join('|') !== '在查看器中打开|在 Pinterest 打开|复制 Pin 链接') throw new Error('video Pin card menu: ' + videoCardMenu.join('|'));
+    if (videoCardMenu.join('|') !== '在查看器中打开|在 Pinterest 打开|复制 Pin 链接') throw new Error('video Pin card menu: ' + videoCardMenu.join('|'));
     key({ key: 'Escape' });
     await waitFor(() => !q('.context-menu'), 'video Pin card menu closed');
 
@@ -311,8 +321,38 @@ function pinterestBrowseSource({ videoAssetId, videoUrl }) {
 
     // ArrowRight to an image Pin: the video goes, the picture shows.
     key({ key: 'ArrowRight' });
-    await waitFor(() => /2 \\/ 4/.test(toolbarTitle()) && !stageVideo() && q('.image-viewer .viewer-stage img.viewer-image'), 'image Pin replaces the video');
+    const imagePinShown = () => /2 \\/ 4/.test(toolbarTitle()) && !stageVideo() && q('.image-viewer .viewer-stage img.viewer-image') && getComputedStyle(q('.image-viewer .viewer-stage img.viewer-image')).visibility === 'visible';
+    await waitFor(imagePinShown, 'image Pin replaces the video');
     if (q('.image-viewer video')) throw new Error('a video element is left after paging to an image Pin');
+
+    // Back to the playable video while its first frame never reaches the
+    // viewer (loadeddata is stopped at the window's capture phase, before the
+    // element hears it: a stalled remote video, without timing): the decoded
+    // poster alone takes over, so the image Pin's held frame goes while the
+    // top bar already says 1 / 4.
+    let swallowedLoadedData = 0;
+    const swallowLoadedData = (event) => {
+      if (!(event.target instanceof HTMLVideoElement) || !event.target.closest('.image-viewer')) return;
+      swallowedLoadedData += 1;
+      event.stopImmediatePropagation();
+    };
+    window.addEventListener('loadeddata', swallowLoadedData, true);
+    const posterUnderlay = () => q('.image-viewer .viewer-stage img.viewer-underlay');
+    const heldChildren = () => q('.image-viewer .viewer-held-slot')?.children.length ?? -1;
+    key({ key: 'ArrowLeft' });
+    await waitFor(() => /1 \\/ 4/.test(toolbarTitle()) && stageVideo() && posterUnderlay(), 'poster underlay for the playable Pin');
+    await waitFor(() => heldChildren() === 0 && getComputedStyle(posterUnderlay()).visibility === 'visible', 'the decoded poster takes over from the image Pin before the first frame (held children ' + heldChildren() + ')');
+    if (posterUnderlay().getAttribute('src') !== image) throw new Error('poster underlay is not the card cover: ' + posterUnderlay().getAttribute('src'));
+    if (posterUnderlay().getAttribute('referrerpolicy') !== 'no-referrer') throw new Error('poster underlay sends a referrer');
+    const videoBoxOverPoster = getComputedStyle(stageVideo()).backgroundColor;
+    if (videoBoxOverPoster !== 'rgba(0, 0, 0, 0)') throw new Error('video box is not see-through over its poster: ' + videoBoxOverPoster);
+    window.removeEventListener('loadeddata', swallowLoadedData, true);
+    // The first frame, announced now, replaces the poster layer and the video gets its black box back.
+    stageVideo().dispatchEvent(new Event('loadeddata'));
+    await waitFor(() => !posterUnderlay() && getComputedStyle(stageVideo()).backgroundColor === 'rgb(0, 0, 0)' && heldChildren() === 0, 'first frame replaces the poster layer');
+    const posterTakeover = { swallowedLoadedData, videoBoxOverPoster };
+    key({ key: 'ArrowRight' });
+    await waitFor(imagePinShown, 'image Pin again after the poster check');
 
     // No address: the cover, and the note outside the picture.
     key({ key: 'ArrowRight' });
@@ -326,6 +366,19 @@ function pinterestBrowseSource({ videoAssetId, videoUrl }) {
     const noticeBox = q('.image-viewer .viewer-notice').getBoundingClientRect();
     const zoomBar = q('.image-viewer .viewer-controls').getBoundingClientRect();
     if (noticeBox.bottom > zoomBar.top) throw new Error('note overlaps the zoom bar');
+    // Zooming lets the cover reach under the note: it fades out until fit returns.
+    const notice = () => q('.image-viewer .viewer-notice');
+    const noticeShown = () => getComputedStyle(notice()).visibility !== 'hidden' && Number(getComputedStyle(notice()).opacity) > 0;
+    const overlaps = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+    key({ key: '+' });
+    await waitFor(() => /%/.test(q('.image-viewer .viewer-controls output')?.textContent || '') && notice() && (!noticeShown() || !overlaps(notice().getBoundingClientRect(), cover.getBoundingClientRect())), 'zoomed cover never lies under a visible note');
+    await waitFor(() => !noticeShown(), 'note hidden once zoomed');
+    key({ key: '1' });
+    await waitFor(() => !noticeShown() && q('.image-viewer .viewer-controls output')?.textContent.trim() === '100%', 'note stays hidden at 1:1');
+    const zoomedOverlap = overlaps(notice().getBoundingClientRect(), cover.getBoundingClientRect());
+    key({ key: '0' });
+    await waitFor(() => noticeShown() && cover.getBoundingClientRect().bottom <= notice().getBoundingClientRect().top, 'note back below the cover in fit');
+    const noticeZoom = { hiddenWhenZoomed: true, wouldOverlapAt1to1: zoomedOverlap };
 
     // A failing address: one sentence, no button, never the library's wording.
     key({ key: 'ArrowRight' });
@@ -339,7 +392,9 @@ function pinterestBrowseSource({ videoAssetId, videoUrl }) {
     }
     if (libraryWording || failureText() !== '无法播放此视频。') throw new Error('failure wording changed to the library wording (' + libraryWording + ' samples): ' + failureText());
     if (q('.image-viewer .viewer-notice')) throw new Error('failing video also shows the note');
-    const videoChecks = { videoAttrs, readyState: played.readyState, noticeBottom: Math.round(noticeBox.bottom), zoomBarTop: Math.round(zoomBar.top) };
+    const missingHeads = headRequests.filter((path) => path === missingVideoUrl).length;
+    if (missingHeads) throw new Error('the Pin failure sent ' + missingHeads + ' HEAD probe(s) to the failing video address');
+    const videoChecks = { videoAttrs, readyState: played.readyState, noticeBottom: Math.round(noticeBox.bottom), zoomBarTop: Math.round(zoomBar.top), posterTakeover, noticeZoom, headRequests: headRequests.length, missingHeads };
 
     key({ key: 'Escape' });
     await waitFor(() => !q('.image-viewer') && qa('.pinterest-pin-card').length === 4, 'video board grid back');
