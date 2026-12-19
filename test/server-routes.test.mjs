@@ -79,10 +79,13 @@ test("returns 404 for a missing library image without stopping the server", asyn
   await waitForServer(port, server);
   const home = await fetch(`http://127.0.0.1:${port}/`);
   assert.equal(home.status, 200);
-  assert.equal(home.headers.get("content-security-policy"), "default-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: https://i.pinimg.com; media-src 'self' blob:; connect-src 'self'");
+  assert.equal(home.headers.get("content-security-policy"), "default-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: https://i.pinimg.com; media-src 'self' blob: https://v1.pinimg.com; connect-src 'self'");
+  // Pin images and videos load from Pinterest's CDNs without a Referer (no local port leaves the machine).
+  assert.equal(home.headers.get("referrer-policy"), "no-referrer");
 
   const unknownApi = await fetch(`http://127.0.0.1:${port}/api/not-a-route`);
   assert.equal(unknownApi.status, 404);
+  assert.equal(unknownApi.headers.get("referrer-policy"), "no-referrer", "every response carries the policy");
   assert.deepEqual(await unknownApi.json(), { error: "Not found", code: "NOT_FOUND" });
 
   for (const retiredPath of [
