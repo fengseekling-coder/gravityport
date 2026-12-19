@@ -725,6 +725,30 @@ test("Pinterest pins: multiple_mixed opening on an image shows that image and ke
   assert.equal(pin.video_cover_url, VIDEO_COVER);
 });
 
+test("Pinterest pins: an image lead missing a rendition uses its other one, never a video cover", () => {
+  const only = (name, size) => ({ item_type: "image", images: { [size]: { url: `https://i.pinimg.com/${size}/${name}.jpg`, width: 1200, height: 900 } } });
+  // The reviewer's case: the first image has only 1200x, a video follows.
+  const no600 = normalizePinterestPin({ id: "mx4", media: { media_type: "multiple_mixed", items: [only("first", "1200x"), videoItem({ width: 720, height: 1280 })] } });
+  assert.equal(no600.lead_media_type, "image");
+  assert.deepEqual(no600.image, { url: "https://i.pinimg.com/1200x/first.jpg", width: 1200, height: 900 });
+  assert.deepEqual(no600.thumbnail, { url: "https://i.pinimg.com/1200x/first.jpg", width: 1200, height: 900 });
+  assert.equal(no600.video.url, VIDEO_MP4, "the video is still carried");
+  const no1200 = normalizePinterestPin({ id: "mx5", media: { media_type: "multiple_mixed", items: [only("first", "600x"), videoItem()] } });
+  assert.deepEqual([no1200.image.url, no1200.thumbnail.url], ["https://i.pinimg.com/600x/first.jpg", "https://i.pinimg.com/600x/first.jpg"]);
+  // An image lead with no renditions at all stays without a still rather than borrowing the video's cover.
+  const bareImage = normalizePinterestPin({ id: "mx6", media: { media_type: "multiple_mixed", items: [{ item_type: "image", images: {} }, videoItem()] } });
+  assert.deepEqual([bareImage.lead_media_type, bareImage.image, bareImage.thumbnail], ["image", null, null]);
+  // The same rule holds for single images and multiple_images.
+  const single = normalizePinterestPin({ id: "i5", media: { media_type: "image", images: only("solo", "1200x").images } });
+  assert.equal(single.thumbnail.url, "https://i.pinimg.com/1200x/solo.jpg");
+  const multi = normalizePinterestPin({ id: "i6", media: { media_type: "multiple_images", items: [only("a", "600x"), imageItem("b")] } });
+  assert.equal(multi.image.url, "https://i.pinimg.com/600x/a.jpg");
+  // A video lead still fills a missing rendition with its cover, sized by the video.
+  const videoLead = normalizePinterestPin({ id: "v6", media: videoMedia({ images: { "600x": { url: "https://i.pinimg.com/600x/d5/cover.jpg", width: 600, height: 1067 } } }) });
+  assert.deepEqual(videoLead.image, { url: VIDEO_COVER, width: 720, height: 1280 });
+  assert.equal(videoLead.thumbnail.url, "https://i.pinimg.com/600x/d5/cover.jpg");
+});
+
 test("Pinterest pins: multiple_mixed opening on a video shows that video's cover", () => {
   const pin = normalizePinterestPin({
     id: "mx2",
