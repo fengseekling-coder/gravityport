@@ -1163,7 +1163,13 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         const keepUnselectedForLearn = Boolean(learnFilterKey) || suppressLearnAutoFocusRef.current
         suppressLearnAutoFocusRef.current = false
         const firstCardFallback = keepUnselectedForLearn ? "" : collected[0]?.id
-        if (!selectAllBusy && (pruned.changed || (!keepUnselectedForLearn && !pruned.selectedIds.length && !pruned.selected))) {
+        // An incomplete journal takes the full-load path. Use the same
+        // neighbor as a membership commit if the viewed member disappeared.
+        const neighbor = stackId && !isViewSwitch && previewRef.current && !pruned.selected
+          ? focusAfterRemoval([...previousIds], [...validIds], kept.selected) : ""
+        if (neighbor) {
+          applySelection(pruned.selectedIds.includes(neighbor) ? pruned.selectedIds : [], neighbor)
+        } else if (!selectAllBusy && (pruned.changed || (!keepUnselectedForLearn && !pruned.selectedIds.length && !pruned.selected))) {
           const fallback = pruned.selected
             || (pruned.selectedIds.length ? pruned.selectedIds[0] : firstCardFallback)
             || ""

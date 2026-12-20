@@ -361,3 +361,20 @@ test("one change in a large manual stack performs exactly one bounded page read"
     assert.equal(commits[0].nextCursor, count >= 10000 ? "more" : null);
   }
 });
+
+test("a same-stack full reload also keeps the viewer adjacent when the journal is incomplete", () => {
+  const previousIds = new Set(["A", "B", "C", "D"]);
+  const focused = [];
+  for (const selected of ["B", "D"]) {
+    appFragment("const validIds = new Set(collected.map", "lastGoodProjectRef.current = project", {
+      previousIds, collected: [...previousIds].filter(id => id !== selected).map(id => ({ id })),
+      stackId: "s", isViewSwitch: false, previewRef: { current: true },
+      selectionRef: { current: { selected, selectedIds: [] } }, implicitFocusRef: {},
+      selectAllInFlightRef: {}, pendingSelectAllRef: { current: null },
+      learnFilterKey: "", suppressLearnAutoFocusRef: {},
+      pruneSelection: selection.pruneSelection, focusAfterRemoval: gallery.focusAfterRemoval,
+      applySelection: (_, id) => focused.push(id),
+    }, "null");
+  }
+  assert.deepEqual(focused, ["C", "C"]);
+});
