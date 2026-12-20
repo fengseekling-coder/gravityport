@@ -588,12 +588,10 @@ function cardDragSource(config) {
         if (url.pathname === path + '/assets' && url.searchParams.get('sort') === 'manual') manualPage = true;
         if (url.pathname === path + '/order' && init?.method === 'PATCH') snapshots.push(JSON.parse(init.body).expectedIds);
         const response = await fetchPage(input, init);
-        if (snapshots.length === 1 && url.pathname === '/api/gallery-rows') {
-          const query = JSON.parse(init.body).request;
-          if (query.stackId === config.orderStackId && query.sort === 'manual') {
-            held = true;
-            await gate;
-          }
+        if (snapshots.length === 1 && url.pathname === path + '/assets'
+          && url.searchParams.get('fields') === 'card' && url.searchParams.get('sort') === 'manual') {
+          held = true;
+          await gate;
         }
         return response;
       };
@@ -603,7 +601,7 @@ function cardDragSource(config) {
         if (!manualPage) throw new Error('stack did not request manual sorting');
         await rotateStack([c,a,b]);
         // Neither the first repaint nor the second PATCH can rely on the
-        // first sync. Release its stale rows only after both writes land.
+        // first sync. Release its stale window only after both writes land.
         await waitFor(() => held, 'first stack reconciliation held');
         await rotateStack([b,c,a]);
         if (JSON.stringify(snapshots) !== JSON.stringify([[a,b,c],[c,a,b]])) {

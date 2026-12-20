@@ -566,3 +566,96 @@ test("reveal-managed-extension-folder fails closed when the manifest is missing"
   assert.deepEqual(await ipc.handlers.get("reveal-managed-extension-folder")(trustedEvent), { ok: false });
   assert.deepEqual(shown, []);
 });
+
+// Hold a writer *after* the OS handoff. It can no longer be cancelled.
+// These tests never touch either PowerShell or the system clipboard.
+function racingClipboard() {
+  const ipcMain = makeFakeIpcMain();
+  const writes = [];
+  const started = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  const image = Promise.withResolvers();
+  const signals = [];
+  registerClipboardIpc({
+    ipcMain,
+    trustedRendererEvent: trustByMarker,
+    clipboard: {
+      writeImage: value => writes.push(value.id),
+      writeText: text => writes.push(text),
+    },
+    nativeImage: {
+      createFromBuffer: bytes => ({ id: String(bytes), isEmpty: () => false }),
+      createFromPath: path => ({ id: path, isEmpty: () => false }),
+    },
+    clipboardImageTarget: path => ({ ok: true, path }),
+    remoteImageFetch: (_, { signal }) => {
+      signals.push(signal);
+      return image.promise;
+    },
+    MAX_CLIPBOARD_TEXT_LENGTH: 100,
+    MAX_NATIVE_DRAG_FILES: 2,
+    resolveAllowedFolderPath: path => path,
+    existsSync: () => true,
+    statSync: () => ({ isFile: () => true }),
+    getLibraryDir: () => "fixture",
+    writeClipboardFiles: async paths => {
+      started.resolve();
+      await finish.promise;
+      writes.push(...paths);
+      return true;
+    },
+  });
+  return {
+    invoke: (kind, value) => ipcMain.handlers.get("write-clipboard-" + kind)(trustedEvent, value),
+    native: async (trusted = true) => {
+      const event = { trusted };
+      await ipcMain.listeners?.get("begin-clipboard-write")?.(event);
+      if (trusted && event.returnValue !== false) writes.push("selected text");
+      return event.returnValue;
+    },
+    writes, signals, started, finish,
+    respond: () => image.resolve(new Response("Pin", { headers: { "content-type": "image/jpeg" } })),
+  };
+}
+
+for (const kind of ["text", "image", "remote-image", "files", "native"]) {
+  test("an already running Windows file writer cannot finish after a newer " + kind + " copy", async () => {
+    const { invoke, started, finish, writes, respond, native } = racingClipboard();
+    const old = invoke("files", ["first"]);
+    await started.promise;
+    const latest = kind === "native" ? native()
+      : invoke(kind, kind === "remote-image" ? "https://i.pinimg.com/p.jpg" : kind === "files" ? ["last"] : "last");
+    respond();
+    await new Promise(resolve => setImmediate(resolve));
+    finish.resolve();
+    const [stale, result] = await Promise.all([old, latest]);
+    assert.deepEqual(writes, ["first", kind === "native" ? "selected text" : kind === "remote-image" ? "Pin" : "last"]);
+    assert.deepEqual(stale, { ok: false, reason: "superseded" });
+    assert.equal(kind === "native" ? result : result.ok, true);
+  });
+}
+
+test("native text takes the main-process turn before default copy or cut, even when Pin fetch ignores abort", async () => {
+  const { invoke, native, signals, respond, writes } = racingClipboard();
+  const pin = invoke("remote-image", "https://i.pinimg.com/p.jpg");
+  await native(false);
+  assert.equal(signals[0].aborted, false);
+  await native();
+  respond();
+  const stale = await pin;
+  assert.deepEqual(writes, ["selected text"]);
+  assert.equal(signals[0].aborted, true);
+  assert.deepEqual(stale, { ok: false, reason: "superseded" });
+});
+
+test("a copy waiting on a Windows writer checks its turn again when the writer exits", async () => {
+  const { invoke, started, finish, writes } = racingClipboard();
+  const old = invoke("files", ["first"]);
+  await started.promise;
+  const middle = invoke("text", "skip");
+  const last = invoke("image", "latest");
+  finish.resolve();
+  await Promise.all([old, last]);
+  assert.deepEqual(await middle, { ok: false, reason: "superseded" });
+  assert.deepEqual(writes, ["first", "latest"]);
+});

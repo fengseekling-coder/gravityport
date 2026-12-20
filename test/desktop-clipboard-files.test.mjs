@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 
-import { macFilenamesPlist, WINDOWS_SET_CLIPBOARD_SCRIPT, writeClipboardFiles } from "../desktop/clipboard-files.mjs";
+import { macFilenamesPlist, WINDOWS_SET_CLIPBOARD_SCRIPT, writeClipboardFiles, runClipboardScript } from "../desktop/clipboard-files.mjs";
 
 test("macOS plist lists every path in order and escapes XML", () => {
   const plist = macFilenamesPlist(["/lib/一 a.png", "/lib/b&<c>.png"]);
@@ -50,4 +50,41 @@ test("other platforms and empty lists write nothing", async () => {
   const clipboard = { clear: () => assert.fail("no write"), writeBuffer: () => assert.fail("no write") };
   assert.equal(await writeClipboardFiles(["/lib/a.png"], { platform: "linux", clipboard }), false);
   assert.equal(await writeClipboardFiles([], { platform: "darwin", clipboard }), false);
+});
+
+test("Windows skips a stale file list before launching PowerShell", async () => {
+  let launches = 0;
+  let current = true;
+  const pending = writeClipboardFiles(["C:\\lib\\a.png"], {
+    platform: "win32",
+    isCurrent: () => current,
+    run: async () => { launches++; },
+  });
+  current = false;
+  const written = await pending;
+  assert.equal(launches, 0);
+  assert.equal(written, false);
+});
+
+test("Windows waits for a final grant after PowerShell has parsed the list", async () => {
+  const { PassThrough } = await import("node:stream");
+  for (const stale of [false, true]) {
+    let current = true;
+    let reply = "";
+    const exec = (_file, _args, _options, callback) => {
+      const stdin = new PassThrough();
+      const stdout = new PassThrough();
+      stdin.on("data", bytes => { reply += bytes; });
+      stdin.on("end", () => callback(null));
+      setImmediate(() => {
+        current = !stale;
+        stdout.write("ready\r\n");
+      });
+      return { stdin, stdout };
+    };
+    const written = await runClipboardScript("fixture", [], {}, () => current, exec);
+    assert.equal(reply.trim(), stale ? "skip" : "write");
+    assert.equal(written, !stale);
+  }
+  assert.match(WINDOWS_SET_CLIPBOARD_SCRIPT, /ConvertFrom-Json.*WriteLine\('ready'\).*ReadLine\(\) -eq 'write'.*Set-Clipboard -LiteralPath/);
 });

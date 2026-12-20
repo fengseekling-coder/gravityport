@@ -377,6 +377,38 @@ describe("library-sync controller", () => {
     assert.deepEqual(h.fallbacks, ["too-many-ids"]);
   });
 
+  it("rechecks a failed journal read without a push and restores dragging only after success", async () => {
+    const h = createHarness();
+    h.currentView.viewerOpen = false;
+    h.currentView.query = { ...h.currentView.query, sort: "manual", stackId: "s" };
+    await h.sync.ensureBaseline("default");
+    const read = h.library.fetchChanges;
+    let attempts = 0;
+    h.library.fetchChanges = async (...args) => {
+      if (++attempts === 1) throw new Error("offline");
+      return read(...args);
+    };
+    h.sync.schedule();
+    await h.settle();
+    assert.equal(h.sync.canReorderStack(), false);
+    h.flushTimers();
+    await h.settle();
+    assert.equal(attempts, 2);
+    assert.equal(h.sync.canReorderStack(), true);
+
+    h.library.fetchChanges = async () => { throw new Error("still offline"); };
+    h.sync.schedule();
+    await h.settle();
+    h.flushTimers();
+    await h.settle();
+    assert.equal(h.timers.length, 0, "no unbounded retries");
+    assert.equal(h.sync.canReorderStack(), false);
+    h.library.fetchChanges = read;
+    h.sync.schedule();
+    await h.settle();
+    assert.equal(h.sync.canReorderStack(), true);
+  });
+
   it("retries a failing gallery-rows once, then falls back", async () => {
     const h = createHarness();
     h.library.addAsset("a1");

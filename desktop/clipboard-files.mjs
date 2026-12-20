@@ -29,19 +29,39 @@ export const WINDOWS_SET_CLIPBOARD_SCRIPT = [
   // Windows PowerShell 5.1 emits a JSON array as one object: @(...) around it
   // would nest the list, so cast the output to a string array instead.
   "[string[]]$paths = Get-Content -LiteralPath $env:GRAVITYPORT_CLIPBOARD_FILES -Raw -Encoding UTF8 | ConvertFrom-Json",
-  "Set-Clipboard -LiteralPath $paths",
+  "[Console]::WriteLine('ready')",
+  "if ([Console]::ReadLine() -eq 'write') { Set-Clipboard -LiteralPath $paths }",
 ].join("; ");
 
-const runFile = (file, args, options) => new Promise((resolve, reject) => {
-  execFile(file, args, options, (error) => (error ? reject(error) : resolve()));
+// Starting PowerShell can take longer than the next copy. Ask the main
+// process for permission *after* startup and parsing, immediately before
+// Set-Clipboard. An EOF or a timeout never grants permission.
+export const runClipboardScript = (file, args, options, isCurrent, exec = execFile) => new Promise((resolve, reject) => {
+  let granted;
+  const child = exec(file, args, options, error => {
+    if (error) reject(error);
+    else if (granted === undefined) reject(new Error("Clipboard writer did not become ready"));
+    else resolve(granted);
+  });
+  // Keep the writer serialized until the child exits even on a broken pipe.
+  child.stdin.on("error", () => { granted = undefined; });
+  let response = "";
+  child.stdout.on("data", bytes => {
+    response += bytes;
+    if (granted !== undefined || !response.includes("\n")) return;
+    granted = response.trim() === "ready" && isCurrent();
+    child.stdin.end(granted ? "write\n" : "skip\n");
+  });
 });
 
 /**
  * Writes `paths` to the clipboard as files. Returns true when written, false
  * on a platform without a file clipboard; throws when the write fails.
  */
-export async function writeClipboardFiles(paths, { platform = process.platform, clipboard, run = runFile } = {}) {
-  if (!paths.length) return false;
+export async function writeClipboardFiles(paths, {
+  platform = process.platform, clipboard, run = runClipboardScript, isCurrent = () => true,
+} = {}) {
+  if (!paths.length || !isCurrent()) return false;
   if (platform === "darwin") {
     clipboard.clear();
     clipboard.writeBuffer("NSFilenamesPboardType", Buffer.from(macFilenamesPlist(paths), "utf8"));
@@ -52,15 +72,16 @@ export async function writeClipboardFiles(paths, { platform = process.platform, 
     const listFile = join(dir, "files.json");
     try {
       await writeFile(listFile, JSON.stringify(paths), "utf8");
-      await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-STA", "-Command", WINDOWS_SET_CLIPBOARD_SCRIPT], {
+      if (!isCurrent()) return false;
+      const granted = await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-STA", "-Command", WINDOWS_SET_CLIPBOARD_SCRIPT], {
         env: { ...process.env, GRAVITYPORT_CLIPBOARD_FILES: listFile },
         timeout: 10_000,
         windowsHide: true,
-      });
+      }, isCurrent);
+      return granted !== false;
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
-    return true;
   }
   return false;
 }

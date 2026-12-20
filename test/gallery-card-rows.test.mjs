@@ -348,6 +348,42 @@ test("show in library opens the stack of a filtered viewer representative even w
   assert.equal(destination.assetType, "all");
 });
 
+test("show in library keeps the menu asset but follows its membership at click time", async t => {
+  const { store, stackId } = await seededStore(t);
+  await store.addAssetsToStack(PROJECT, stackId, ["plain-3"]);
+  await store.assignAssetsToGroup(PROJECT, ["stack-b"], "subset");
+  const group = { projectId: PROJECT, group: "subset", collapseStacks: true, cardRows: true };
+  const [frozen] = (await store.listAssetPage(group)).assets;
+  assert.equal(frozen.id, "stack-b");
+  assert.equal(frozen.stack.id, stackId);
+
+  await store.removeAssetsFromStack(PROJECT, stackId, [frozen.id]);
+  const [live] = (await store.listAssetPage(group)).assets;
+  assert.equal(live.id, frozen.id);
+  assert.ok(!live.stack);
+  const options = { active: "group:subset" };
+  const loose = await reveal(store, frozen, options);
+  assert.equal(loose.stackId, "");
+  assert.equal(loose.pending, "stack-b");
+
+  const next = await store.createAssetStack(PROJECT, ["short-2", frozen.id]);
+  for (const hit of [frozen, live]) {
+    const moved = await reveal(store, hit, options);
+    assert.equal(moved.stackId, next.id);
+    assert.equal(moved.pending, "stack-b");
+  }
+});
+
+test("show in library avoids pruning the newly loose asset against a stale collapsed gallery", () => {
+  const returning = { revision: 4, assets: [{ id: "stack-a", stack: { id: "S" } }] };
+  const reuse = (revealId, baselineAtStart) => appFragment("const reuse = returning", "let page: AssetPage =", {
+    revealId, returning, baselineAtStart,
+  }, "reuse");
+  assert.equal(reuse("stack-b", 5), null, "a newer library may have moved B out of S");
+  assert.equal(reuse("", 5), returning, "ordinary navigation still replays changes");
+  assert.equal(reuse("stack-a", 4), returning, "a current snapshot is reusable");
+});
+
 test("reconciliation rows are card rows when the gallery asks for cards", async (t) => {
   const { store, stackId } = await seededStore(t);
   const ids = ["long-1", "short-2", "stack-a", "stack-b", "plain-3"];
