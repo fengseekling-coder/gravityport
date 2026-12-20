@@ -923,6 +923,10 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   // window that reloaded under an in-flight page discards that page.
   const loadGenerationRef = useRef(0)
   useEffect(() => {
+    const sync = librarySyncRef.current
+    return () => sync?.dispose()
+  }, [])
+  useEffect(() => {
     const controller = new AbortController()
     // Ordinary refreshes preserve the scrolled pages. A manual stack change
     // invalidates their positions and starts over from the first page.
@@ -1016,10 +1020,13 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     galleryLoadingRef.current = true
     setLoadError(null)
     const run = async () => {
+      let retryStack = false
       try {
         // Review 2-6 D.1: a view with no baseline yet pins one from the
         // server's revision counter before the first page is requested.
-        const baselineAtStart = await librarySyncRef.current?.ensureBaseline(project) ?? null
+        // A failed stack reload leaves the previous list on screen. Publish
+        // its replacement's revision only when those cards actually commit.
+        const baselineAtStart = stackReload ? null : await librarySyncRef.current?.ensureBaseline(project) ?? null
         if (controller.signal.aborted) return
         // Back to a kept view: its list is exactly the library at the revision
         // it was left at, so it commits at once without fetching a page. When
@@ -1085,6 +1092,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         }
         if (stackReload) {
           if (viewedMember()) await followUpPages(GALLERY_PAGE_SIZE)
+          if (parseRevisionCounter(page.revision) == null) throw new Error("Unstable stack revision")
         } else if (windowRefresh || viewedMember()) {
           await followUpPages(Math.max(assetsRef.current.length, GALLERY_PAGE_SIZE))
         } else if (isViewSwitch && !reuse) {
@@ -1216,13 +1224,15 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
           exitStackReplace()
           return
         }
+        retryStack = stackReload
         setLoadError({ kind: "load", error })
       } finally {
         if (!controller.signal.aborted) {
           setLoading(false)
           galleryLoadingRef.current = false
           // Syncs were paused behind this load; whatever queued up runs now.
-          librarySyncRef.current?.schedule()
+          if (retryStack) librarySyncRef.current?.stackReloadFailed()
+          else librarySyncRef.current?.schedule()
         }
       }
     }
@@ -2210,6 +2220,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     const requestCursor = nextCursorRef.current
     if (!requestCursor) return { status: "end" }
     if (loadingMoreRef.current || galleryLoadingRef.current) return { status: "busy" }
+    if (stackReloadRef.current) return { status: "stale" }
     // The request is pinned to the view it was issued for: a project, search,
     // filter or sort change (or a same-view window reload) aborts it outright
     // and the post-await checks discard anything that still slipped through,
