@@ -25,6 +25,7 @@ export async function run(ctx) {
   await ctx.prepare();
   const server = await ctx.startServer();
   try {
+    await ctx.api(server.origin, "POST", "/api/groups", { projectId: "default", name: "Pin shortcuts" });
     for (const [file, color] of [["pin-browse-a.png", [74, 127, 181]], ["pin-browse-b.png", [181, 68, 74]]]) {
       await ctx.api(server.origin, "POST", "/api/assets/create", {
         projectId: "default", imagePath: await ctx.makePng(file, color), prompt: "pinterest browse seed",
@@ -297,6 +298,23 @@ function pinterestBrowseSource({ videoAssetId, videoUrl }) {
     };
     const menuItems = () => qa('.context-menu > .menu-row > button').map((node) => (node.getAttribute('aria-label') || '').trim()).filter(Boolean);
     const menuOf = async (label) => { await waitFor(() => q('.context-menu') && menuItems().length > 0, label); return menuItems(); };
+    q('.pinterest-pin-card[data-asset-id="p0"]').click();
+    await waitFor(() => selectedCard()?.dataset.assetId === 'p0', 'start at a Pin with a known right neighbour');
+    const beforeStats = selectedCard().dataset.assetId;
+    contextAt(q('.sidebar [data-drop-group="Pin shortcuts"]'));
+    await menuOf('sidebar group menu');
+    q('.context-menu button[aria-label="分组统计"]').click();
+    await waitFor(() => q('.group-stats-data') && !q('.context-menu'), 'group stats over the Pin grid');
+    window.electronAPI = fakeBridge;
+    key(copyKey);
+    window.dispatchEvent(new ClipboardEvent('copy', { bubbles: true, cancelable: true }));
+    key({ key: 'ArrowRight' });
+    key({ key: 'Enter' });
+    window.electronAPI = originalBridge;
+    await sleep(150);
+    if (copies.length !== 2 || selectedCard()?.dataset.assetId !== beforeStats || q('.image-viewer')) throw new Error('Pin shortcuts ran behind group stats');
+    key({ key: 'Escape' });
+    await waitFor(() => !q('.group-stats-data') && selectedCard()?.dataset.assetId === beforeStats, 'Esc closes only group stats');
     contextAt(qa('.pinterest-pin-card')[0]);
     const cardMenu = await menuOf('Pin card menu');
     if (cardMenu.join('|') !== '在查看器中打开|在 Pinterest 打开|打开来源网页|' + copyEntry + '复制 Pin 链接') throw new Error('Pin card menu: ' + cardMenu.join('|'));

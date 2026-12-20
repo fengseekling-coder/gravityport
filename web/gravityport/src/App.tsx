@@ -4146,7 +4146,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     // the viewer stay live.
     const overlaysUp = Boolean(menu || deleting || renameNoticeOpen || schemaNoticeOpen || authorizationActive || settings
       || announcementAlertRef.current
-      || groupRename || stackRename || groupMerge || groupCreateWithSelection || groupDeleteConfirm
+      || groupRename || stackRename || groupMerge || groupCreateWithSelection || groupDeleteConfirm || groupStats
       || learningLibraryCreate || learningLibraryRename || learningLibraryDeleteConfirm
       || stackDissolveConfirm || stackTrashConfirm || emptyTrashConfirm || permanentDeleteIds)
     // Back inside Pinterest (⌘[ / Alt+← / mouse side button) mirrors the
@@ -4206,6 +4206,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         else if (groupCreateWithSelection) setGroupCreateWithSelection(null)
         else if (groupMerge) setGroupMerge(null)
         else if (groupDeleteConfirm) setGroupDeleteConfirm(null)
+        else if (groupStats) setGroupStats(null)
         // 任务 459：学习库的三个小框加入同一条 Esc 链，每个 Esc 等于点「取消」。
         else if (learningLibraryRename) setLearningLibraryRename(null)
         else if (learningLibraryCreate) setLearningLibraryCreate(null)
@@ -4455,7 +4456,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [settings, deleting, menu, viewerFullscreen, assets, asset, stackId, active, language, selectedIds, selected, selectionIds, preview, skipConfirm, renameNoticeOpen, schemaNoticeOpen, authorizationActive,
-    groupRename, stackRename, groupMerge, groupCreateWithSelection, groupDeleteConfirm, stackDissolveConfirm, stackTrashConfirm, emptyTrashConfirm, permanentDeleteIds, canvasOpen,
+    groupRename, stackRename, groupMerge, groupCreateWithSelection, groupDeleteConfirm, groupStats, stackDissolveConfirm, stackTrashConfirm, emptyTrashConfirm, permanentDeleteIds, canvasOpen,
     learningLibraryCreate, learningLibraryRename, learningLibraryDeleteConfirm])
   // Fullscreen belongs to the open viewer, never outlives it: the back button,
   // Esc, a view switch, a project switch or a deleted asset all close the
