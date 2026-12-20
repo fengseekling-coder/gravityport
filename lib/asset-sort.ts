@@ -2,7 +2,6 @@ export interface SortableAsset {
   id?: string;
   theme?: string;
   asset?: string;
-  original_file_name?: string;
   created_at?: string;
 }
 
@@ -15,7 +14,7 @@ export function normalizeAssetSort(value: unknown): string {
 }
 
 export function assetSortName(asset: SortableAsset = {}): string {
-  return String(asset.theme || asset.original_file_name || asset.asset || asset.id || "").trim().toLocaleLowerCase();
+  return String(asset.theme || asset.asset || asset.id || "").trim().toLocaleLowerCase();
 }
 
 export function compareAssets(sort: string, left: SortableAsset, right: SortableAsset): number {

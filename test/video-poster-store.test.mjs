@@ -563,7 +563,7 @@ test("replacement rejects both in-flight and late posters for the old original",
   assert.equal(saved.business_fields.duration_seconds, 3);
 });
 
-test("a reused ID cannot accept the previous video's frame", async (t) => {
+test("a reused ID and identical path cannot accept the previous video's frame", async (t) => {
   const { store, generated } = await createStore(t, "mosa-poster-id-reuse-");
   const first = await createVideoAsset(store, generated, "reused");
   await store.deleteAsset("default", first.id);
@@ -571,6 +571,7 @@ test("a reused ID cannot accept the previous video's frame", async (t) => {
   const imagePath = join(generated, "reused.mp4");
   await copyFile(join(import.meta.dirname, "fixtures", "video-metadata", "capture-72x128.mp4"), imagePath);
   const next = await store.createAsset({ imagePath, assetId: first.id });
+  assert.equal(next.image_path, first.image_path);
   assert.notEqual(versionOf(first), versionOf(next));
   assert.notEqual(next.thumbnail_url, first.thumbnail_url);
   const jpeg = await makePosterJpeg();
