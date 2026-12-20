@@ -1379,3 +1379,33 @@ test("updateMetadata merges business_fields key-by-key and never drops recorded 
   assert.equal(arrayPatch.business_fields.width, 1024);
   assert.equal(Object.hasOwn(arrayPatch.business_fields, "some_key"), false);
 });
+
+test("the fresh SQLite favorite index contains only explicitly favorited assets", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "mosa-favorite-index-"));
+  deferTestPathRemoval(root, { recursive: true, force: true });
+  const libraryDir = join(root, "library");
+  const store = createSqliteAssetStore({
+    projectRoot: root, managerDir: join(root, "manager"), libraryDir, initializeFreshLibrary: true,
+  });
+  t.after(() => store.close());
+  const imagePath = join(root, "fixture.png");
+  await writeFile(imagePath, ONE_PIXEL_PNG);
+  for (const id of ["rated", "hearted", "plain"]) {
+    await store.createAsset({ imagePath, assetId: id, prompt: id });
+  }
+  await store.updateMetadata("default", "rated", { rating: 5 });
+  await store.toggleFavorite("default", "hearted");
+  assert.equal((await store.getAsset("default", "rated")).rating, 5);
+  assert.deepEqual((await store.listAssets({ projectId: "default", favorite: true })).map((a) => a.id), ["hearted"]);
+
+  // EXPLAIN can select the same index even with the old, wider predicate.
+  // ANALYZE counts physical entries, so a rating-only row makes this fail.
+  const db = new Database(sqliteDatabasePath(libraryDir));
+  try {
+    db.exec("ANALYZE assets_project_favorite_created_idx");
+    const { stat } = db.prepare("SELECT stat FROM sqlite_stat1 WHERE idx = 'assets_project_favorite_created_idx'").get();
+    assert.equal(Number(stat.split(" ")[0]), 1);
+  } finally {
+    db.close();
+  }
+});
