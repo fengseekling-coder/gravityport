@@ -114,6 +114,8 @@ export interface LibrarySyncController {
   /** A page arrived. `requestedAtBaseline` stands in for a null revision
    * (the server could not serve a stable snapshot). */
   notePageRevision(revision: string | null, requestedAtBaseline: number | null): void
+  /** A manual stack still shows its old cards. Only a full reload can recover it. */
+  stackReloadFailed(): void
   /** SSE library-changed / ready payload. Reuses the pushed changes when they
    * cover the baseline gap; otherwise the sync fetches /api/library-changes. */
   notePush(payload: {
@@ -146,6 +148,7 @@ export interface LibrarySyncController {
 const MAX_FETCH_IDS = 2000
 const DATA_VERSION_FALLBACK_THROTTLE_MS = 10_000
 const DEFAULT_SETTLE_INTERVAL_MS = 250
+const STACK_RETRY_DELAYS = [250, 500, 1000]
 const SETTLE_POLL_CAP = 120
 
 /** Let React commit pending renders before reading the view snapshot: the
@@ -197,6 +200,14 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
   const settleIntervalMs = deps.settleIntervalMs ?? DEFAULT_SETTLE_INTERVAL_MS
 
   let baseline: number | null = null
+  let stackRetry: unknown = null
+  let stackRetryCount = 0
+  let needsStackReload = false
+  const cancelStackRetry = () => {
+    if (stackRetry != null) clearTimeoutImpl(stackRetry)
+    stackRetry = null
+    needsStackReload = false
+  }
   let running = false
   let changeReadFailed = false
   let changeRetry: unknown = null
@@ -575,6 +586,14 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
       pendingAfterPause = true
       return
     }
+    // Pushes and reconnects also wake a failed reload, even after the
+    // automatic retries ran out and there is no journal baseline to replay.
+    if (needsStackReload) {
+      cancelStackRetry()
+      pendingAfterPause = false
+      fallback("stack-changed")
+      return
+    }
     if (baseline == null) return
     void run()
   }
@@ -598,7 +617,25 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
       }
       return baseline
     },
+    stackReloadFailed() {
+      cancelStackRetry()
+      noteBaseline(null)
+      needsStackReload = true
+      if (pendingAfterPause) {
+        schedule()
+        return
+      }
+      const delay = STACK_RETRY_DELAYS[stackRetryCount]
+      if (delay == null) return
+      stackRetry = setTimeoutImpl(() => {
+        stackRetry = null
+        stackRetryCount += 1
+        schedule()
+      }, delay)
+    },
     notePageRevision(revision, requestedAtBaseline) {
+      cancelStackRetry()
+      stackRetryCount = 0
       noteToken(revision)
       const counter = parseRevisionCounter(revision)
       const candidate = counter == null ? requestedAtBaseline : counter
@@ -636,6 +673,8 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
       schedule()
     },
     reset() {
+      cancelStackRetry()
+      stackRetryCount = 0
       cancelChangeRetry()
       noteBaseline(null)
       changeReadFailed = false
@@ -674,6 +713,7 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
       return snapshot
     },
     dispose() {
+      cancelStackRetry()
       cancelChangeRetry()
       if (settleTimer != null) {
         clearTimeoutImpl(settleTimer)

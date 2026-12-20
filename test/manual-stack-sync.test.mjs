@@ -7,6 +7,7 @@ import { Readable } from "node:stream";
 import test, { before } from "node:test";
 import Database from "better-sqlite3";
 import { handleAssetRoute } from "../lib/api/asset-routes.mjs";
+import { handleLibraryRoute } from "../lib/api/library-routes.mjs";
 import { createSqliteAssetStore } from "../lib/sqlite-asset-store.mjs";
 import { deferTestPathRemoval } from "./test-cleanup.mjs";
 import { appFragment } from "./helpers/app-fragment.mjs";
@@ -63,16 +64,38 @@ async function fixture(t, members, auto = false, limit = 100, assetType = "all")
     ...scope.syncViewProviderRef.current(), viewedId: selectionRef.current.selected, viewerOpen: previewRef.current,
   });
   const requests = [];
+  const membership = [];
+  const delays = {};
   t.mock.method(globalThis, "fetch", async (input, init) => {
     const url = new URL(input, "http://test.invalid");
+    let result;
+    const res = { setHeader() {}, end(body) { result = body; } };
+    if (url.pathname === "/api/gallery-rows" || url.pathname === "/api/library-revision") {
+      const req = Object.assign(Readable.from(init?.body ? [Buffer.from(init.body)] : []), {
+        method: init?.method ?? "GET", headers: { "content-type": "application/json" },
+      });
+      if (url.pathname === "/api/gallery-rows") {
+        const { request, assetIds } = JSON.parse(init.body);
+        assert.equal(request.stackId, stackId);
+        assert.equal(request.boundaryCursor, undefined);
+        assert.equal(assetIds.length, 1);
+        membership.push(assetIds[0]);
+        if (delays.failMembership) return new Response("{}", { status: 503 });
+      }
+      await handleLibraryRoute({ req, res, url, context: { store } });
+      if (url.pathname === "/api/gallery-rows") await delays.afterMembership?.();
+      return new Response(result, { status: res.statusCode });
+    }
     assert.equal(url.pathname, `/api/asset-stacks/${stackId}/assets`);
     assert.equal(url.searchParams.get("sort"), gallerySort);
     assert.equal(url.searchParams.get("mediaKind") || "all", scope.mediaKind);
     assert.equal(init?.method ?? "GET", "GET");
     assert.equal(init?.body, undefined);
     requests.push(url);
-    let result;
-    const res = { setHeader() {}, end(body) { result = body; } };
+    if (delays.failPages) {
+      delays.failPages--;
+      return new Response(JSON.stringify({ error: "Temporarily unavailable" }), { status: 503 });
+    }
     await handleAssetRoute({ req: { method: "GET" }, res, url, context: { store } });
     return new Response(result, { status: res.statusCode });
   });
@@ -89,7 +112,7 @@ async function fixture(t, members, auto = false, limit = 100, assetType = "all")
     keepLoadedTexts: (_, cards) => cards, paginationAbortRef, removedLocallyRef: { current: new Set() },
   };
   requests.length = 0;
-  const delays = {};
+  const timers = new Set();
   const fallbacks = [];
   const commits = [];
   const galleryLoadingRef = { current: false };
@@ -114,6 +137,12 @@ async function fixture(t, members, auto = false, limit = 100, assetType = "all")
     ...shared, syncHooksRef, applySyncCommit, reloadWithFreshTexts: () => { loading = reload(); },
   }, "null");
   const sync = createLibrarySync({
+    setTimeoutImpl: (fn, ms) => {
+      const timer = { ms, fire() { timers.delete(timer); fn(); } };
+      timers.add(timer);
+      return timer;
+    },
+    clearTimeoutImpl: timer => timers.delete(timer),
     readView, readMutationState: () => ({ pending: 0, epoch: 0 }), isPaused: () => galleryLoadingRef.current,
     fetchRevision: () => store.libraryRevision(),
     fetchChanges: (p, since) => store.listLibraryChangesSince(p, since),
@@ -133,13 +162,15 @@ async function fixture(t, members, auto = false, limit = 100, assetType = "all")
   await sync.ensureBaseline(project);
   // Run the actual same-view load effect, including the selection and revision commit.
   const reload = () => appFragment("const viewKey = galleryViewKey(", "    void run()", {
-    ...shared, controller: new AbortController(), GALLERY_PAGE_SIZE: limit, galleryViewKey: () => "stack", learnFilterKey: "",
+    ...shared, parseRevisionCounter, controller: new AbortController(), GALLERY_PAGE_SIZE: limit, galleryViewKey: () => "stack", learnFilterKey: "",
     selectionViewKeyRef: { current: "stack" }, committedViewKeyRef: {}, lastGoodProjectRef: { current: project },
     suppressLearnAutoFocusRef: {}, firstPageOkRef: { current: true },
     setLoading() {}, setLoadError: value => { loadError = value; }, setCardsViewKey() {},
+    fetchGalleryRows: api.fetchGalleryRows, fetchLibraryRevision: api.fetchLibraryRevision,
     fetchAssetPage: async (...args) => {
       const result = await fetchAssetPage(...args);
       await delays.reload;
+      await delays.afterPage?.(result);
       return result;
     },
   }, "run()");
@@ -150,19 +181,23 @@ async function fixture(t, members, auto = false, limit = 100, assetType = "all")
     readMutationState: () => ({ epoch: 0 }), loadingMoreRef: {}, setLoadingMore() {},
     notify: assert.fail, errorMessage: error => error.message, language: "zh",
   }, "loadNextPage");
-  const reconcile = async () => {
-    sync.schedule();
+  const settle = async (expectFailure = false) => {
     for (let i = 0; i < 500 && (sync.stats().inFlight || loading); i++) {
       if (loading) {
         await loading;
         loading = null;
-        assert.ifError(loadError?.error);
       }
       await new Promise(resolve => setTimeout(resolve, 4));
     }
     assert.equal(sync.stats().inFlight, undefined);
     assert.equal(sync.stats().lastError, undefined);
     assert.equal(galleryLoadingRef.current, false);
+    if (expectFailure) assert.ok(loadError?.error);
+    else assert.ifError(loadError?.error);
+  };
+  const reconcile = async () => {
+    sync.schedule();
+    await settle();
   };
   const view = id => {
     if (id) selectionRef.current.selected = id;
@@ -183,7 +218,7 @@ async function fixture(t, members, auto = false, limit = 100, assetType = "all")
     reorderStack: (...args) => store.reorderAssetStack(...args), scheduleSync: sync.schedule,
   }, "runReorderDrop");
   return { store, stackId, add, imagePath, reconcile, readView, page, sync, requests, commits, fallbacks, delays,
-    view, drag, next, drop, reload, total: () => total };
+    view, drag, next, drop, reload, settle, timers, membership, total: () => total };
 }
 
 test("A2: lock through reload, then base the next drag on the saved order and retain it on refresh", async t => {
@@ -217,6 +252,73 @@ async function waitForReload(h) {
   assert.equal(h.requests.length, 1);
   assert.equal(h.sync.stats().paused, 1);
 }
+
+test("M-R5-2: a single 503 leaves no baseline, then retries and unlocks without another sync signal", async t => {
+  const h = await fixture(t, ["A", "B", "C"]);
+  await h.store.removeAssetsFromStack(project, h.stackId, ["C"]);
+  h.delays.failPages = 1;
+  h.sync.schedule();
+  await h.settle(true);
+  assert.deepEqual(ids(h.readView().cards), ["A", "B", "C"]);
+  assert.equal(h.sync.getBaseline(), null);
+  assert.equal(h.sync.quiescent(), false);
+  assert.equal(h.drag(), false);
+  assert.equal(h.timers.size, 1);
+  let release;
+  h.delays.reload = new Promise(resolve => { release = resolve; });
+  [...h.timers][0].fire();
+  assert.equal(h.drag(), false);
+  release();
+  await h.settle();
+  assert.equal(h.requests.length, 2);
+  assert.deepEqual(ids(h.readView().cards), ["A", "B"]);
+  assert.equal(h.sync.getBaseline(), parseRevisionCounter(await h.store.libraryRevision()));
+  assert.equal(h.drag(), true);
+  assert.equal(h.timers.size, 0);
+});
+
+for (const trigger of ["reconnect", "push"]) {
+  test(`M-R5-2: bounded backoff still permits a fresh reload on ${trigger}`, async t => {
+    const h = await fixture(t, ["A", "B", "C"]);
+    await h.store.removeAssetsFromStack(project, h.stackId, ["C"]);
+    h.delays.failPages = 4;
+    h.sync.schedule();
+    for (const ms of [250, 500, 1000]) {
+      await h.settle(true);
+      assert.equal(h.drag(), false);
+      assert.deepEqual([...h.timers].map(timer => timer.ms), [ms]);
+      [...h.timers][0].fire();
+    }
+    await h.settle(true);
+    assert.equal(h.timers.size, 0);
+    assert.equal(h.requests.length, 4);
+    assert.equal(h.sync.getBaseline(), null);
+    assert.equal(h.drag(), false);
+    if (trigger === "push") {
+      await h.store.reorderAssetStack(project, h.stackId, ["B", "A"], ["A", "B"]);
+      h.sync.notePush({ revision: await h.store.libraryRevision() });
+    }
+    await h.reconcile();
+    assert.equal(h.requests.length, 5);
+    assert.deepEqual(ids(h.readView().cards), trigger === "push" ? ["B", "A"] : ["A", "B"]);
+    assert.equal(h.drag(), true);
+  });
+}
+
+test("M-R5-2: reset cancels retries and old cursors cannot establish a baseline while waiting", async t => {
+  const h = await fixture(t, ["A", "B", "C", "D"], false, 3);
+  await h.store.removeAssetsFromStack(project, h.stackId, ["C"]);
+  h.delays.failPages = 1;
+  h.sync.schedule();
+  await h.settle(true);
+  assert.equal((await h.page()).status, "stale");
+  assert.equal(h.sync.getBaseline(), null);
+  assert.equal(h.timers.size, 1);
+  h.sync.reset();
+  assert.equal(h.timers.size, 0);
+  h.sync.schedule();
+  assert.equal(h.requests.length, 1);
+});
 
 test("manual stack re-reads compacted positions before a later metadata update", async t => {
   const { store, stackId, reconcile, readView } = await fixture(t, ["A", "M", "Z", "B"]);
@@ -459,6 +561,90 @@ async function largeStack(t, count, filtered = false) {
   if (filtered) cards.sort((a, b) => Number(b.id.slice(2)) - Number(a.id.slice(2)));
   return h;
 }
+
+test("M-R5-1: discard the entire reload when id101 trades places with id50 between pages", async t => {
+  const h = await largeStack(t, 102);
+  h.view("id101");
+  await h.store.removeAssetsFromStack(project, h.stackId, ["id102"]);
+  const before = ids(h.readView().cards).slice(0, 101);
+  const after = [...before];
+  [after[49], after[100]] = [after[100], after[49]];
+  h.delays.afterPage = async () => {
+    if (h.requests.length === 1) await h.store.reorderAssetStack(project, h.stackId, after, before);
+  };
+  await h.reconcile();
+  assert.equal(h.readView().viewedId, "id101");
+  assert.equal(h.readView().cards[49].id, "id101");
+  assert.equal(h.readView().generation, 2, "only the fresh snapshot committed");
+  assert.deepEqual(h.requests.map(url => url.searchParams.has("cursor")), [false, true, false]);
+  assert.equal((await h.page()).status, "merged");
+  await h.reconcile();
+  assert.deepEqual(ids(h.readView().cards), after);
+  assert.equal(h.readView().viewedId, "id101");
+});
+
+test("M-R5-1: even a same-revision omission needs direct proof before changing focus", async t => {
+  const h = await fixture(t, ["A", "B", "C", "D"]);
+  h.view("B");
+  await h.store.removeAssetsFromStack(project, h.stackId, ["D"]);
+  h.delays.afterPage = page => {
+    if (h.requests.length === 1) page.assets = page.assets.filter(item => item.id !== "B");
+  };
+  await h.reconcile();
+  assert.deepEqual(h.membership, ["B"]);
+  assert.equal(h.readView().viewedId, "B");
+  assert.deepEqual(ids(h.readView().cards), ["A", "B", "C"]);
+  assert.equal(h.readView().generation, 2);
+});
+
+test("M-R5-1: a failed membership check keeps the viewer until removal is confirmed", async t => {
+  const h = await fixture(t, ["A", "B", "C", "D"]);
+  h.view("B");
+  await h.store.removeAssetsFromStack(project, h.stackId, ["B"]);
+  h.delays.failMembership = true;
+  h.sync.schedule();
+  await h.settle(true);
+  assert.equal(h.readView().viewedId, "B");
+  assert.equal(h.readView().generation, 1);
+  h.delays.failMembership = false;
+  [...h.timers][0].fire();
+  await h.settle();
+  assert.deepEqual(h.membership, ["B", "B"]);
+  assert.equal(h.readView().viewedId, "C");
+});
+
+test("M-R5-1: rejoining during membership verification invalidates an empty answer", async t => {
+  const h = await fixture(t, ["A", "B", "C", "D"]);
+  h.view("B");
+  await h.store.removeAssetsFromStack(project, h.stackId, ["B"]);
+  h.delays.afterMembership = () => h.store.addAssetsToStack(project, h.stackId, ["B"]);
+  await h.reconcile();
+  assert.deepEqual(h.membership, ["B"]);
+  assert.equal(h.readView().viewedId, "B");
+  assert.deepEqual(ids(h.readView().cards), ["A", "C", "D", "B"]);
+  assert.equal(h.readView().generation, 2);
+});
+
+test("M-R5-1: unstable revisions are bounded, with no partial commit or viewer jump", async t => {
+  const h = await fixture(t, ["A", "B", "C", "D"], false, 2);
+  h.view("B");
+  await h.store.reorderAssetStack(project, h.stackId, ["A", "C", "D", "B"], ["A", "B", "C", "D"]);
+  h.delays.afterPage = page => {
+    if (h.requests.length > 6) throw new Error("too many reads");
+    if (!page.nextCursor) page.revision = parseRevisionCounter(page.revision) + ":changed";
+  };
+  h.sync.schedule();
+  await h.settle(true);
+  assert.equal(h.requests.length, 6);
+  assert.equal(h.readView().generation, 1);
+  assert.equal(h.readView().viewedId, "B");
+  assert.equal(h.sync.getBaseline(), null);
+  assert.equal(h.timers.size, 1);
+  h.delays.afterPage = undefined;
+  [...h.timers][0].fire();
+  await h.settle();
+  assert.deepEqual(ids(h.readView().cards), ["A", "C", "D", "B"]);
+});
 
 for (const count of [999, 1000, 1999, 2000, 10000]) {
   test(`M-R2-3: appending to ${count} loaded cards starts just one ordinary first page`, async t => {
