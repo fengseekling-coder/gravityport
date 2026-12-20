@@ -4162,6 +4162,8 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       if (viewing || !pin || window.getSelection()?.toString()) return
       if (!canCopyPinterestImage(pin, typeof desktopAPI()?.writeClipboardRemoteImage === "function")) return
       event.preventDefault()
+      // Suppress the native copy event too when the shortcut is held down.
+      if ("repeat" in event && event.repeat) return
       runPinterestPinMenuAction(pin, "pinterest-copy-image")
     }
     const key = (e: KeyboardEvent) => {
@@ -5667,8 +5669,11 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       const copy = desktopAPI()?.writeClipboardRemoteImage
       if (!url || !copy) return
       cutIdsRef.current = []
-      takeClipboardTurn()
-      copy(url).then(result => notify(result?.ok ? "已复制图片" : "无法复制图片")).catch(() => notify("无法复制图片"))
+      const turn = takeClipboardTurn()
+      const report = (ok?: boolean) => {
+        if (isClipboardTurn(turn)) notify(ok ? "已复制图片" : "无法复制图片")
+      }
+      copy(url).then(result => report(result?.ok), () => report(false))
     }
     else if (id === "pinterest-copy-pin-link") {
       cutIdsRef.current = []

@@ -274,6 +274,7 @@ function pinterestBrowseSource({ videoAssetId, videoUrl }) {
     q('.pinterest-pin-card[data-asset-id="p3"]').click();
     await waitFor(() => selectedCard()?.dataset.assetId === 'p3', 'select a non-first Pin to copy');
     key(copyKey);
+    if (key({ ...copyKey, repeat: true }) || copies.length !== 1) throw new Error('held Pin shortcut can issue another copy');
     q('.pinterest-pin-card[data-asset-id="p6"]').click();
     await waitFor(() => selectedCard()?.dataset.assetId === 'p6', 'change the selection before menu copy');
     window.dispatchEvent(new ClipboardEvent('copy', { bubbles: true, cancelable: true }));
