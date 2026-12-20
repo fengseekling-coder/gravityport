@@ -364,6 +364,20 @@ test("close hands queued and running reads to the writer, is idempotent, and giv
   assert.equal(workers.length, 1, "a closed reader never spawns");
 });
 
+test("calls merge only when the worker would receive the same argument values", async () => {
+  const { reader, workers } = fakeReader();
+  reader.start();
+  workers[0].ready();
+  const blocker = settle(reader.call("listGroups", ["busy"]));
+  // JSON.stringify writes all three as [null]; the store reads them apart.
+  const calls = [[null], [Infinity], [undefined], [null]].map((projectId) => settle(reader.call("listGalleryRowsForAssets", [{ projectId }, ["a2"]])));
+  await tick();
+  assert.equal(reader.stats.queued, 3, "the two [null] calls merge, the others do not");
+  await reader.close();
+  for (const { error } of await Promise.all(calls)) assert.equal(error.code, "READ_WORKER_CLOSED");
+  await blocker;
+});
+
 // ── The revision contract of readStableSnapshot (scripted revisions) ───────
 
 function scriptedSnapshot({ revisions, workerCounters, page = { assets: [{ id: "x" }], page: { total: 1 } } }) {
@@ -525,6 +539,30 @@ test("a search page cache entry never answers a search in another learning libra
   assert.deepEqual(await search({ learningLibrary: second.id }), ["a3", "a4"]);
   assert.deepEqual(await search({}), ["a2", "a3", "a4"]);
   assert.deepEqual(await search({ learningLibrary: first.id }), ["a2"]);
+});
+
+test("reverting a learning run drops its guide entry's sources from a cached search", async (t) => {
+  const { store, raw } = await libraryFixture(t, 6);
+  raw.prepare("UPDATE assets SET original_path = asset").run();
+  for (const id of ["a2", "a3"]) await store.updateMetadata("default", id, { prompt: `needle ${id}` });
+  const library = await store.createLearningLibrary({ projectId: "default", name: "Guide" });
+  await store.addToLearningLibrary("default", library.id, { assetIds: ["a2", "a3"] });
+  // A run without images goes straight to the summary.
+  const run = await store.createLearningRun({
+    projectId: "default", libraryId: library.id, assetIds: [], serviceId: "claude",
+    analysisModel: "analysis", summaryModel: "summary", language: "zh", estimateUsd: 0.1, capUsd: 0.5,
+  });
+  await store.applyGeneratedGuide({
+    projectId: "default", runId: run.id, language: "zh", inputTokens: 1, outputTokens: 1, costUsd: 0, droppedNoSource: 0,
+    entries: [{ section: "palette", text: "deep blue", swatches: [], sourceAssetIds: ["a2"] }],
+  });
+  const entryId = raw.prepare("SELECT id FROM learning_guide_entries WHERE library_id = ?").get(library.id).id;
+  const fromEntry = () => store.listAssetPage({ projectId: "default", query: "needle", learningLibrary: library.id, learningEntry: entryId, limit: 20 })
+    .then((page) => page.assets.map((asset) => asset.id));
+  assert.deepEqual(await fromEntry(), ["a2"]);
+  await store.revertLearningRun("default", run.id);
+  assert.equal(raw.prepare("SELECT COUNT(*) AS n FROM learning_guide_entry_sources").get().n, 0);
+  assert.deepEqual(await fromEntry(), [], "the writer's own change clears its search cache");
 });
 
 test("a cached recent search expires when the recent window moves past an asset", async (t) => {
@@ -731,6 +769,41 @@ test("a copy taken before the writer's binding is refused even where its file id
   assert.throws(() => createSqliteAssetStore({ ...copyOptions, readBinding: binding }), { code: "READ_ONLY_LIBRARY_MISMATCH" });
   // Only the binding tells them apart: with the copy's own token it opens.
   createSqliteAssetStore({ ...copyOptions, readBinding: earlierBinding }).close();
+});
+
+test("a worker start binds to the writer after its open, so a copy carrying the current token is refused", { skip: process.platform === "win32" }, async (t) => {
+  const { store, storeOptions, projectRoot, libraryDir, startReader } = await libraryFixture(t, 4);
+  // A copy taken while this runtime runs carries its current token, and here
+  // its file identity is taken as the writer's (as if the path had pointed
+  // at it only while the worker opened, or the volume reused an inode).
+  const copyDir = join(projectRoot, "library-copy");
+  cpSync(libraryDir, copyDir, { recursive: true });
+  const stat = statSync(join(copyDir, "mosa.db"), { bigint: true });
+  const onCopy = {
+    ...storeOptions,
+    libraryDir: copyDir,
+    expectedDatabaseIdentity: { dev: String(stat.dev), ino: String(stat.ino) },
+  };
+  createSqliteAssetStore({ ...onCopy, readOnly: true }).close(); // every check before the open passes
+  let issued = 0;
+  const issueBinding = () => { issued += 1; return store.issueReadBinding(); };
+  const fooled = startReader({ storeOptions: { ...onCopy, readBinding: undefined }, issueBinding });
+  const { error } = await settle(fooled.call("listGroups", ["default"]));
+  assert.equal(isReadWorkerFallback(error), true);
+  assert.equal(fooled.state, "disabled", "the copy never sees the token committed after its open");
+  assert.equal(issued, 1);
+  // On the writer's own file the same handshake succeeds, once per start.
+  const bound = startReader({ storeOptions: { ...storeOptions, readBinding: undefined }, issueBinding });
+  assert.equal(text((await bound.call("listGroups", ["default"])).bytes), JSON.stringify(await store.listGroups("default")));
+  assert.equal(issued, 2);
+  // A binding the writer cannot issue (its write lock taken) is a failed
+  // start: reads stay on the writer, and the next read tries again.
+  const blocked = startReader({ storeOptions: { ...storeOptions, readBinding: undefined }, issueBinding: () => { throw new Error("database is locked"); } });
+  const refused = await settle(blocked.call("listGroups", ["default"]));
+  assert.equal(isReadWorkerFallback(refused.error), true);
+  assert.equal(blocked.state, "down");
+  // The token is runtime state: the library's migration status leaves it out.
+  assert.equal(Object.hasOwn(await store.migrationStatus(), "read_worker_binding"), false);
 });
 
 test("a real worker killed mid-task fails over, restarts on the next read, and closes cleanly", async (t) => {
