@@ -1,6 +1,16 @@
 export function groupExportFilename(name: string): string {
   const stem = name.replace(/[<>:"/\\|?*\u0000-\u001f]/g, "")
-  return `gravityport-group-${stem || "group"}.json`
+  const prefix = "gravityport-group-"
+  const suffix = ".json"
+  const encoder = new TextEncoder()
+  let remaining = 255 - encoder.encode(prefix + suffix).length
+  let safe = ""
+  for (const { segment } of new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(stem)) {
+    remaining -= encoder.encode(segment).length
+    if (remaining < 0) break
+    safe += segment
+  }
+  return `${prefix}${safe || "group"}${suffix}`
 }
 
 /** Group manifests may leave the local machine. Recursively remove runtime
