@@ -936,7 +936,8 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     // committed view key, not this one: until the new data commits, the grid
     // still shows the outgoing view.
     const isViewSwitch = viewKeyRef.current !== viewKey
-    const revealMember = isViewSwitch && stackId ? pendingInspectRef.current : ""
+    const revealId = isViewSwitch ? pendingInspectRef.current : ""
+    const revealMember = stackId ? revealId : ""
     if (isViewSwitch) {
       const leavingKey = committedViewKeyRef.current
       // Return cache — before reset(), while the baseline still belongs to
@@ -984,7 +985,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         })
       }
       liveScrollRef.current = null
-      if (leavingKey) pendingScrollRestoreRef.current = { viewKey, reveal: Boolean(revealMember) }
+      if (leavingKey) pendingScrollRestoreRef.current = { viewKey, reveal: Boolean(revealId) }
     }
     viewKeyRef.current = viewKey
     // Selection is bound to the view it was made in. A project, search,
@@ -1028,6 +1029,9 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         const returning = isViewSwitch ? viewReturnCacheRef.current.get(viewKey) : undefined
         const reuse = returning && returning.revision !== null && baselineAtStart !== null
           && returning.revision <= baselineAtStart
+          // A freshly detached asset can still be folded into a cached
+          // stack. Pruning against that snapshot would drop the reveal.
+          && (!revealId || returning.revision === baselineAtStart)
           ? returning : null
         let page: AssetPage = reuse
           ? { assets: reuse.assets, nextCursor: reuse.nextCursor, total: reuse.total, revision: null, stack: null }
@@ -6101,31 +6105,25 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   }
   const showInLibrary = async (target: MosaAsset | undefined) => {
     if (!target) return
-    // A filtered gallery can represent a stack by a matching non-cover.
-    // Its viewer still knows the stack even when there is no search term.
-    let destination = stackId || target.stack?.id || ""
-    let name = stackId ? stackName : target.stack ? target.stack.name || target.name : ""
-    // Search and learning libraries flatten stacks, including their cover.
-    // Resolve just this card against the unfiltered, collapsed library.
-    if (!destination && (debouncedQuery.trim() || learningLibraryId)) {
-      const moment = currentMenuMoment()
-      const request = ++menuRequestRef.current
-      const current = () => request === menuRequestRef.current && menuTargetStillValid(moment, currentMenuMoment())
-      try {
-        const { rows, rowByAssetId } = await fetchGalleryRows({
-          project, scope: "all", query: "", sort: sortOrder, mediaKind: "all",
-        }, [target.id], null)
-        if (!current()) return
-        const card = rows.find(row => row.id === rowByAssetId[target.id])
-        if (card?.stack) {
-          destination = card.stack.id
-          name = card.stack.name || card.name
-        }
-      } catch (error) {
-        if (current()) notify(errorMessage(error, language))
-        return
-      }
+    // Only the clicked id is frozen. A filtered representative can change
+    // stacks without a change to either the view or the selection.
+    const moment = currentMenuMoment()
+    const request = ++menuRequestRef.current
+    const current = () => request === menuRequestRef.current && menuTargetStillValid(moment, currentMenuMoment())
+    let card: MosaAsset | undefined
+    try {
+      const { rows, rowByAssetId } = await fetchGalleryRows({
+        project, scope: "all", query: "", sort: sortOrder, mediaKind: "all",
+      }, [target.id], null)
+      if (!current()) return
+      card = rows.find(row => row.id === rowByAssetId[target.id])
+    } catch (error) {
+      if (current()) notify(errorMessage(error, language))
+      return
     }
+    if (!card) return
+    const destination = card.stack?.id || ""
+    const name = card.stack ? card.stack.name || card.name : ""
     const type = destination ? "all" : assetType
     const switching = active !== "所有素材" || stackId !== destination || Boolean(debouncedQuery) || type !== assetType
     pendingInspectRef.current = switching ? target.id : ""
