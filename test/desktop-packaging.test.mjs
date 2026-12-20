@@ -837,7 +837,8 @@ test("keeps the desktop window single-instance and sandboxed", async () => {
   // inside .viewer-stage as .viewer-image elements instead of external windows.
   const viewerSource = await readFile(resolve(import.meta.dirname, "..", "web", "gravityport", "src", "ImageViewer.tsx"), "utf8");
   assert.match(viewerSource, /<img\b[^>]*className="viewer-image"/);
-  assert.match(viewerSource, /<video\b[^>]*className="viewer-image"/);
+  // The video may add "over-poster" while a poster covers it; it is always a .viewer-image.
+  assert.match(viewerSource, /<video\b[^>]*className=(?:"viewer-image"|\{[^}]*"viewer-image[" ])/);
   const appSource = (await Promise.all([
     readFile(resolve(import.meta.dirname, "..", "web", "gravityport", "src", "App.tsx"), "utf8"),
     readFile(resolve(import.meta.dirname, "..", "web", "gravityport", "src", "InspectorDetails.tsx"), "utf8"),
