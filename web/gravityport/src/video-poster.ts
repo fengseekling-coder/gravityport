@@ -151,7 +151,7 @@ function waitForMetadata(video: HTMLVideoElement, timeoutMs: number): Promise<nu
 
 export type ExtractedVideoPoster = {
   blob: Blob;
-  originalName: string;
+  contentVersion: string;
   videoWidth: number | null;
   videoHeight: number | null;
   duration: number | null;
@@ -164,6 +164,10 @@ export type ExtractedVideoPoster = {
  * that case, so null is a normal outcome, not an error.
  */
 export async function extractVideoPoster(videoUrl: string, durationHint: number | null): Promise<ExtractedVideoPoster | null> {
+  // Capture the exact version being decoded, even if the card reloads
+  // while the video seeks or the canvas is being encoded.
+  const contentVersion = new URL(videoUrl, "http://localhost").searchParams.get("v");
+  if (!contentVersion) return null;
   const deadline = Date.now() + EXTRACT_TIMEOUT_MS;
   const video = document.createElement("video");
   video.muted = true;
@@ -216,9 +220,7 @@ export async function extractVideoPoster(videoUrl: string, durationHint: number 
     const edge = (value: number) => Number.isInteger(value) && value > 0 && value <= 65535 ? value : null;
     return blob && {
       blob,
-      // Replacing media assigns a unique new file name, even under the
-      // same asset ID. Bind the upload to the URL actually decoded.
-      originalName: decodeURIComponent(videoUrl.split(/[?#]/, 1)[0].split("/").pop() || ""),
+      contentVersion,
       videoWidth: edge(video.videoWidth),
       videoHeight: edge(video.videoHeight),
       duration: Number.isFinite(video.duration) && video.duration > 0 && video.duration <= 7 * 86400 ? video.duration : null,
@@ -231,8 +233,8 @@ export async function extractVideoPoster(videoUrl: string, durationHint: number 
   }
 }
 
-export function posterParams({ originalName, videoWidth, videoHeight, duration }: ExtractedVideoPoster): URLSearchParams {
-  const params = new URLSearchParams({ originalName });
+export function posterParams({ contentVersion, videoWidth, videoHeight, duration }: ExtractedVideoPoster): URLSearchParams {
+  const params = new URLSearchParams({ contentVersion });
   if (videoWidth !== null) params.set("videoWidth", String(videoWidth));
   if (videoHeight !== null) params.set("videoHeight", String(videoHeight));
   if (duration !== null) params.set("duration", String(duration));

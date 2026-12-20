@@ -494,9 +494,11 @@ test("restoring to the recorded location refuses a missing video cover even if i
   const { root, libraryDir, store } = library;
   const videoSource = join(library.projectRoot, "generated-images", "video.mp4");
   await copyFile(join(import.meta.dirname, "fixtures", "video-poster", "black-intro.mp4"), videoSource);
-  await store.createAsset({ assetId: "video", imagePath: videoSource });
+  const created = await store.createAsset({ assetId: "video", imagePath: videoSource });
   const poster = await sharp({ create: { width: 10, height: 10, channels: 3, background: "#127ac0" } }).png().toBuffer();
-  const video = await store.saveVideoPoster("default", "video", poster);
+  const video = await store.saveVideoPoster("default", "video", poster, {
+    contentVersion: new URL(created.image_url, "http://localhost").searchParams.get("v"),
+  });
   const backupDir = join(root, "backup");
   await createLibraryBackup({ ...library, destinationDir: backupDir });
   const moved = join(root, "moved");
