@@ -213,11 +213,10 @@ export async function reorderStack(
   project: string,
   stackId: string,
   orderedIds: string[],
-  expectedIds?: string[],
 ): Promise<StackInfo> {
   const result = await requestJson<{ stack?: Record<string, unknown> }>(
     `/api/asset-stacks/${e(stackId)}/order`,
-    { method: "PATCH", body: { projectId: project, assetIds: orderedIds, ...(expectedIds ? { expectedIds } : {}) } },
+    { method: "PATCH", body: { projectId: project, assetIds: orderedIds } },
   );
   const stack = result.stack;
   if (!stack || typeof stack !== "object") throw new Error("Server returned no stack");

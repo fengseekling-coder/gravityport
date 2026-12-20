@@ -577,58 +577,11 @@ function cardDragSource(config) {
       await expectVisible(order);
     };
     await step('two drags preserve the grid and saved stack order', async () => {
+      await enterStack();
       const [a,b,c] = config.memberIds;
-      const fetchPage = window.fetch;
-      const path = '/api/asset-stacks/' + config.orderStackId;
-      const snapshots = [];
-      const pages = [];
-      let release;
-      const gate = new Promise(resolve => { release = resolve; });
-      window.fetch = async (input, init) => {
-        const url = new URL(typeof input === 'string' ? input : input.url, location.href);
-        if (url.pathname === path + '/order' && init?.method === 'PATCH') snapshots.push(JSON.parse(init.body).expectedIds);
-        const afterWrites = snapshots.length;
-        const response = await fetchPage(input, init);
-        if (url.pathname === path + '/assets' && !url.searchParams.has('cursor')
-          && url.searchParams.get('fields') === 'card' && url.searchParams.get('sort') === 'manual') {
-          pages.push(afterWrites);
-          if (afterWrites === 1) await gate;
-        }
-        return response;
-      };
-      const waitForReload = writes => waitFor(() => {
-        const sync = window.__mosaLibrarySync;
-        const stats = sync.stats();
-        return pages.includes(writes) && sync.baseline() != null && !stats.paused && !stats.inFlight;
-      }, 'stack reloaded after drag ' + writes);
-      try {
-        await enterStack();
-        await expectVisible([a,b,c]);
-        if (!pages.includes(0)) throw new Error('stack did not request manual sorting');
-        await rotateStack([c,a,b]);
-        // The saved order paints immediately, but a drag cannot replace the
-        // stack while the first reload is still waiting for its page.
-        await waitFor(() => pages.includes(1), 'first stack reload held');
-        await dragTo(cardFor(b), centerOf(cardFor(c)), {
-          trackEl: () => cardFor(c),
-          beforeRelease: async () => {
-            if (dropHighlights().reorder) throw new Error('reorder line shown during stack reload');
-          },
-        });
-        if (snapshots.length !== 1) throw new Error('reorder submitted during stack reload');
-        release();
-        await waitForReload(1);
-        await expectVisible([c,a,b]);
-        await rotateStack([b,c,a]);
-        await waitForReload(2);
-        if (JSON.stringify(snapshots) !== JSON.stringify([[a,b,c],[c,a,b]])) {
-          throw new Error('wrong drag snapshots: ' + JSON.stringify(snapshots));
-        }
-      } finally {
-        release();
-        window.fetch = fetchPage;
-      }
-      await expectVisible([b,c,a]);
+      await expectVisible([a,b,c]);
+      await rotateStack([c,a,b]);
+      await rotateStack([b,c,a]);
       await leaveStack(b);
     });
 

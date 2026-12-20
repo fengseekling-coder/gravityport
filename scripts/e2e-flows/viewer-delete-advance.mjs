@@ -22,9 +22,9 @@
 //   trash       restore and permanent delete inside the trash view step on
 //   undo        the toast's undo is reachable over the viewer and leaves the
 //               viewer on the picture it shows
-//   leave-view  mark organized, unfavorite, leave group and remove the
-//               searched tag keep the picture. A surviving stack
-//               steps to the adjacent member when its picture leaves.
+//   leave-view  five operations that only take a picture out of the current
+//               view (mark organized, unfavorite, leave group, leave stack,
+//               remove the searched tag) keep the viewer on that picture
 //   slow-image  previews and thumbnails are held back (Fetch.enable) while Delete
 //               is held down: every picture the delete request names was
 //               already drawn in the viewer (an underlay or the picture, never
@@ -605,13 +605,10 @@ export async function run(ctx) {
         .then((ids) => ids.map((id) => created.find((item) => item.id === id)).filter(Boolean));
       await openViewerOn(order[1]);
       await viewerMenu("移出堆叠");
-      await waitForValue(titleHas(order[2].stem), "next stack member after removal");
-      const state = await viewerState();
-      check("leave-stack: viewer steps to the adjacent member", state.open && state.counter === "2 / 3", JSON.stringify(state));
+      await stays("leave-stack", order, order[1], "2 / 4");
       await closeViewer();
       await waitUntil(`document.querySelectorAll('.asset-card[data-asset-id]').length === 3`, 3000);
-      const remaining = await evaluate(`Array.from(document.querySelectorAll('.asset-card[data-asset-id]'), card => card.dataset.assetId)`);
-      check("leave-stack: exact surviving order", JSON.stringify(remaining) === JSON.stringify([order[0].id, order[2].id, order[3].id]), JSON.stringify(remaining));
+      check("leave-stack: the card leaves the stack once the viewer is closed", (await evaluate(`document.querySelectorAll('.asset-card[data-asset-id]').length`)) === 3);
     });
     await scenario("leave-tag", async () => {
       const created = await seed("tag", 4, { tags: ["删前进标签"] });

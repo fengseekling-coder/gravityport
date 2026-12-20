@@ -78,7 +78,6 @@ export type LibrarySyncFallbackReason =
   | "library-changed-detail"
   | "too-many-ids"
   | "rows-failed"
-  | "stack-changed"
   | "data-version-only"
 
 export type LibrarySyncStats = Record<string, number | string>
@@ -114,8 +113,6 @@ export interface LibrarySyncController {
   /** A page arrived. `requestedAtBaseline` stands in for a null revision
    * (the server could not serve a stable snapshot). */
   notePageRevision(revision: string | null, requestedAtBaseline: number | null): void
-  /** A manual stack still shows its old cards. Only a full reload can recover it. */
-  stackReloadFailed(): void
   /** SSE library-changed / ready payload. Reuses the pushed changes when they
    * cover the baseline gap; otherwise the sync fetches /api/library-changes. */
   notePush(payload: {
@@ -139,8 +136,6 @@ export interface LibrarySyncController {
    * A view left in this state can be shown again as-is on return while the
    * server revision still equals that baseline (App's view return cache). */
   quiescent(): boolean
-  /** A reorder replaces the entire stack and requires a settled view. */
-  canReorderStack(): boolean
   stats(): LibrarySyncStats
   dispose(): void
 }
@@ -148,7 +143,6 @@ export interface LibrarySyncController {
 const MAX_FETCH_IDS = 2000
 const DATA_VERSION_FALLBACK_THROTTLE_MS = 10_000
 const DEFAULT_SETTLE_INTERVAL_MS = 250
-const STACK_RETRY_DELAYS = [250, 500, 1000]
 const SETTLE_POLL_CAP = 120
 
 /** Let React commit pending renders before reading the view snapshot: the
@@ -200,21 +194,7 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
   const settleIntervalMs = deps.settleIntervalMs ?? DEFAULT_SETTLE_INTERVAL_MS
 
   let baseline: number | null = null
-  let stackRetry: unknown = null
-  let stackRetryCount = 0
-  let needsStackReload = false
-  const cancelStackRetry = () => {
-    if (stackRetry != null) clearTimeoutImpl(stackRetry)
-    stackRetry = null
-    needsStackReload = false
-  }
   let running = false
-  let changeReadFailed = false
-  let changeRetry: unknown = null
-  const cancelChangeRetry = () => {
-    if (changeRetry != null) clearTimeoutImpl(changeRetry)
-    changeRetry = null
-  }
   let pendingRerun = false
   let pendingAfterPause = false
   let rowsFailures = 0
@@ -241,7 +221,6 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
   }
 
   const fallback = (reason: LibrarySyncFallbackReason, changes?: readonly LibraryChange[]) => {
-    cancelChangeRetry()
     count(reason)
     pushBuffer = null
     rowsFailures = 0
@@ -382,21 +361,12 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
           try {
             envelope = await deps.fetchChanges(view.project, baseline)
           } catch {
-            // One transient failure must not disable dragging until an
-            // unrelated change. Retry once, then wait for a normal trigger.
+            // The connection itself is unhappy; a full reload would fail the
+            // same way. Wait for the next trigger (push, reconnect, mutation).
             count("change-request-errors")
-            if (!changeReadFailed) {
-              changeRetry = setTimeoutImpl(() => {
-                changeRetry = null
-                schedule()
-              }, settleIntervalMs)
-            }
-            changeReadFailed = true
             break
           }
         }
-        cancelChangeRetry()
-        changeReadFailed = false
         if (!envelope.complete) {
           fallback("incomplete", envelope.changes)
           break
@@ -418,13 +388,7 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
         }
         const dropped = new Set(classify.droppedDerivativeIds)
         const fetchIds = classify.affectedAssetIds.filter(id => !dropped.has(id))
-        // Manual cursors and every member's position can change together.
-        // Reload once for the batch after checking that this view is still live.
-        const stackId = view.query.stackId
-        const reloadStack = view.query.sort === "manual" && stackId && !classify.dissolvedStacks.includes(stackId)
-          && envelope.changes.some(change => change.entityType === "stack" && change.entityId === stackId
-            && (change.kind === "stack-members-changed" || change.kind === "stack-cover-changed" || change.kind === "stack-order-changed"))
-        if (!reloadStack && fetchIds.length > MAX_FETCH_IDS) {
+        if (fetchIds.length > MAX_FETCH_IDS) {
           fallback("too-many-ids", envelope.changes)
           break
         }
@@ -433,7 +397,7 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
         // Affected stacks ride along: a cover swap changes the node's identity
         // without the new cover id appearing in any journaled assetIds list.
         const affectedStacks = classify.affectedStackIds.filter(stackId => stackId !== view.query.stackId)
-        if (!reloadStack && (fetchIds.length || affectedStacks.length)) {
+        if (fetchIds.length || affectedStacks.length) {
           try {
             rows = await deps.fetchRows(view.query, fetchIds, view.nextCursor, affectedStacks)
           } catch {
@@ -479,10 +443,6 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
           break
         }
 
-        if (reloadStack) {
-          fallback("stack-changed", envelope.changes)
-          break
-        }
         const previousIds = view.cards.map(card => card.id)
         // Pins expire when the card really left the library; the viewer
         // decision below re-pins the viewed card if it merely left the view.
@@ -586,14 +546,6 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
       pendingAfterPause = true
       return
     }
-    // Pushes and reconnects also wake a failed reload, even after the
-    // automatic retries ran out and there is no journal baseline to replay.
-    if (needsStackReload) {
-      cancelStackRetry()
-      pendingAfterPause = false
-      fallback("stack-changed")
-      return
-    }
     if (baseline == null) return
     void run()
   }
@@ -617,25 +569,7 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
       }
       return baseline
     },
-    stackReloadFailed() {
-      cancelStackRetry()
-      noteBaseline(null)
-      needsStackReload = true
-      if (pendingAfterPause) {
-        schedule()
-        return
-      }
-      const delay = STACK_RETRY_DELAYS[stackRetryCount]
-      if (delay == null) return
-      stackRetry = setTimeoutImpl(() => {
-        stackRetry = null
-        stackRetryCount += 1
-        schedule()
-      }, delay)
-    },
     notePageRevision(revision, requestedAtBaseline) {
-      cancelStackRetry()
-      stackRetryCount = 0
       noteToken(revision)
       const counter = parseRevisionCounter(revision)
       const candidate = counter == null ? requestedAtBaseline : counter
@@ -673,11 +607,7 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
       schedule()
     },
     reset() {
-      cancelStackRetry()
-      stackRetryCount = 0
-      cancelChangeRetry()
       noteBaseline(null)
-      changeReadFailed = false
       pushBuffer = null
       rowsFailures = 0
       pendingRerun = false
@@ -696,11 +626,8 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
       return pinned.has(id)
     },
     quiescent() {
-      return baseline != null && !changeReadFailed && pinned.size === 0 && !running && settleTimer == null
+      return baseline != null && pinned.size === 0 && !running && settleTimer == null
         && !pendingRerun && !pendingAfterPause && pushBuffer == null
-    },
-    canReorderStack() {
-      return this.quiescent() && !deps.isPaused() && deps.readMutationState().pending === 0
     },
     stats() {
       const snapshot: LibrarySyncStats = { ...stats }
@@ -713,8 +640,6 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
       return snapshot
     },
     dispose() {
-      cancelStackRetry()
-      cancelChangeRetry()
       if (settleTimer != null) {
         clearTimeoutImpl(settleTimer)
         settleTimer = null

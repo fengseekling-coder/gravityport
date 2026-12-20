@@ -68,32 +68,6 @@ export function resolveRestoredScrollTop(
   return clampScrollTop(raw, model, viewportHeight, maxScrollTop)
 }
 
-/** A stack reload can move the top card or remove it entirely. In the
- * latter case keep the nearest surviving neighbor at its own old offset,
- * preferring the preceding card on ties (deletion leaves it in place).
- * The caller clamps against the real scroller as its spacer commits. */
-export function stackScrollTarget(
-  previous: MasonryModel, previousIds: string[], model: MasonryModel, ids: string[], scrollTop: number,
-): number {
-  if (previous.placements.length !== previousIds.length || model.placements.length !== ids.length) return scrollTop
-  const record = buildScrollRecord(previous, previousIds, scrollTop, previousIds.length, "")
-  if (!record) return scrollTop
-  if (!ids.includes(record.anchorId)) {
-    const remaining = new Set(ids)
-    const index = previousIds.indexOf(record.anchorId)
-    for (let distance = 1; distance < previousIds.length; distance++) {
-      for (const neighbor of [index - distance, index + distance]) {
-        if (neighbor < 0 || neighbor >= previousIds.length || !remaining.has(previousIds[neighbor])) continue
-        record.anchorId = previousIds[neighbor]
-        record.anchorOffset = previous.placements[neighbor].top - scrollTop
-        return resolveRestoredScrollTop(model, ids, record, 0)
-      }
-    }
-    return scrollTop
-  }
-  return resolveRestoredScrollTop(model, ids, record, 0)
-}
-
 /** Minimal scroll that fits card `index` fully into the viewport: no movement
  * when it is already fully visible, its bottom edge just inside the bottom
  * edge (plus margin) when it hangs below, its top edge just inside the top

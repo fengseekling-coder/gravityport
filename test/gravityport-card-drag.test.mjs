@@ -10,17 +10,15 @@ const repositoryRoot = resolve(import.meta.dirname, "..");
 const srcRoot = join(repositoryRoot, "web", "gravityport", "src");
 
 let cardDragModule;
-let operationTarget;
 let tempRoot;
 before(async () => {
   tempRoot = await mkdtemp(join(tmpdir(), "mosa-gp-card-drag-"));
   const entry = join(srcRoot, "card-drag.ts");
   execFileSync(join(repositoryRoot, "node_modules", ".bin", "tsc"), [
-    entry, join(srcRoot, "operation-target.ts"), "--outDir", tempRoot, "--module", "esnext", "--target", "es2022",
+    entry, "--outDir", tempRoot, "--module", "esnext", "--target", "es2022",
     "--moduleResolution", "bundler", "--skipLibCheck",
   ], { stdio: "pipe" });
   cardDragModule = await import(join(tempRoot, "card-drag.js"));
-  operationTarget = await import(join(tempRoot, "operation-target.js"));
 });
 after(async () => {
   await rm(tempRoot, { recursive: true, force: true });
@@ -393,78 +391,15 @@ describe("planStackMerge", () => {
   });
 });
 
-describe("App manual stack gestures", () => {
-  const view = {
-    project: "default", active: "所有素材", stackId: "stack", debouncedQuery: "", query: "",
-    assetType: "all", sortOrder: "newest", learnFilterKey: "", scope: "all", mediaKind: "all",
-    source: "", group: "", learningLibraryId: "",
-  };
-
-  it("does not prepend an import batch to a manual stack but still prepends to newest at root", () => {
-    for (const stackId of ["stack", ""]) {
-      const scope = { ...view, stackId, galleryViewKey: operationTarget.galleryViewKey };
-      const gallerySort = appFragment("const manualStack =", "// ── Review 2-6:", scope, "gallerySort");
-      const key = appFragment("const viewKey = galleryViewKey(", "const windowRefresh =", { ...scope, gallerySort }, "viewKey");
-      const requested = appFragment("const requestedViewKey = galleryViewKey(", "const viewState =", { ...scope, gallerySort }, "requestedViewKey");
-      assert.equal(key, requested);
-      const insert = appFragment("const importLiveInsertView =", "// Only a viewport-top", {
-        ...scope, viewKeyRef: { current: key },
-      }, "importLiveInsertView");
-      assert.equal(insert([{ id: "D", mediaKind: "image" }]), !stackId);
-    }
-  });
-
-  it("blocks reorder through import and its outstanding sync, then accepts the settled view", () => {
-    const importingRef = { current: true };
-    const previewRef = { current: false };
-    const stackReloadRef = { current: false };
-    let ready = true;
-    const allowed = appFragment("const stackReorderAllowed =", "const flushCardDragMove =", {
-      manualStack: true, cardsLiveNow: () => true, query: "", nextCursor: null,
-      assets: [{ id: "A" }, { id: "B" }], pageTotal: 2, importingRef, previewRef, stackReloadRef,
-      galleryLoadingRef: { current: false }, librarySyncRef: { current: { canReorderStack: () => ready } },
-    }, "stackReorderAllowed");
-    assert.equal(allowed(), false, "import still running");
-    importingRef.current = false;
-    ready = false;
-    assert.equal(allowed(), false, "import finished, membership still pending");
-    ready = true;
-    stackReloadRef.current = true;
-    assert.equal(allowed(), false, "waiting for the new stack page");
-    stackReloadRef.current = false;
-    assert.equal(allowed(), true);
-    previewRef.current = true;
-    assert.equal(allowed(), false, "viewer still open");
-  });
-});
-
-it("Shift selects from the dragged card in its saved position", async () => {
-  const assetsRef = { current: ["A", "B", "C", "D"].map((id, stack_position) => ({ id, stack_position })) };
+it("Shift selects from the same asset after a newer card appears at the front", () => {
   const selectionRef = { current: { selected: "", selectedIds: [] } };
-  const anchor = { current: -1 };
-  const scope = {
-    anchorIndexRef: anchor, anchorIdRef: anchor, selectionRef, assetsRef,
+  const anchorIdRef = { current: "" };
+  const select = (ids, id, shiftKey) => appFragment("const selectCard =", "// Select-all takes", {
+    assets: ids.map(id => ({ id })), anchorIdRef, selectionRef,
     applySelection: (selectedIds, selected) => { selectionRef.current = { selectedIds, selected }; },
     replaceSelection: ids => ids[0], setDetail: () => {},
-  };
-  const select = (id, shiftKey) => appFragment("const selectCard =", "// Select-all takes", {
-    ...scope, assets: assetsRef.current,
   }, "selectCard")(id, { shiftKey });
-  select("C", false);
-  const writes = [];
-  const drop = appFragment("const runReorderDrop =", "cardDragFinishRef.current =", {
-    ...scope, ...cardDragModule, project: "default", stackId: "stack", stackReorderAllowed: () => true,
-    cardDragMutationRef: {}, viewKeyRef: { current: "stack" }, cardsLiveNow: () => true,
-    setAssets: update => { assetsRef.current = update(assetsRef.current); },
-    reorderStack: async (_project, _stack, ordered, expected) => { writes.push({ ordered, expected }); },
-    scheduleSync: () => {},
-  }, "runReorderDrop");
-  await drop({ cardId: "A", placement: "before" }, { dragIds: ["C"] });
-  select("B", true);
-  assert.deepEqual(selectionRef.current.selectedIds, ["C", "A", "B"]);
-  await drop({ cardId: "C", placement: "before" }, { dragIds: ["D"] });
-  assert.deepEqual(writes, [
-    { expected: ["A", "B", "C", "D"], ordered: ["C", "A", "B", "D"] },
-    { expected: ["C", "A", "B", "D"], ordered: ["D", "C", "A", "B"] },
-  ]);
+  select(["A", "B", "C"], "B", false);
+  select(["D", "A", "B", "C"], "C", true);
+  assert.deepEqual(selectionRef.current.selectedIds, ["B", "C"]);
 });

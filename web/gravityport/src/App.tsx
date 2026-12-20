@@ -49,7 +49,7 @@ import {
 import { readStoredColumns, resolveInitialColumns, writeStoredColumns } from "./gallery-columns"
 import {
   buildScrollRecord, GalleryScrollMemory, listAppended, listChangedInPlace, pickLayoutAnchor, resolveLayoutAnchorScrollTop,
-  resolveRestoredScrollTop, revealCardScrollTop, shouldSmoothScrollToTop, stackScrollTarget,
+  resolveRestoredScrollTop, revealCardScrollTop, shouldSmoothScrollToTop,
   type GalleryScrollRecord, type LayoutAnchor,
 } from "./gallery-scroll-memory"
 import { deriveEmptyState } from "./empty-state"
@@ -887,7 +887,6 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   // stays open while syncs run, and its card is pinned/stepped per commit.
   const importingRef = useRef(false)
   const galleryLoadingRef = useRef(false)
-  const stackReloadRef = useRef(false)
   const librarySyncRef = useRef<LibrarySyncController | null>(null)
   if (!librarySyncRef.current) {
     librarySyncRef.current = createLibrarySync({
@@ -923,14 +922,11 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   // window that reloaded under an in-flight page discards that page.
   const loadGenerationRef = useRef(0)
   useEffect(() => {
-    const sync = librarySyncRef.current
-    return () => sync?.dispose()
-  }, [])
-  useEffect(() => {
     const controller = new AbortController()
-    // A manual stack change invalidates the old cursors, not the size of
-    // the window the reader was looking at.
-    const viewKey = galleryViewKey({ project, active, query: debouncedQuery, sortOrder: gallerySort, assetType, stackId, learnFilterKey })
+    // A same-view refresh (a sync fallback, the 刷新 menu) must re-fetch the
+    // WHOLE loaded window: collapsing back to the first page would throw away
+    // the user's scrolled pages. Incremental syncs never come through here.
+    const viewKey = galleryViewKey({ project, active, query: debouncedQuery, sortOrder, assetType, stackId, learnFilterKey })
     const windowRefresh = viewKeyRef.current === viewKey && assetsRef.current.length > GALLERY_PAGE_SIZE
     // Task 152 scroll restore: a real view switch owes the next committed load
     // a restore (recorded position, or the top when the view was never
@@ -940,10 +936,6 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     // committed view key, not this one: until the new data commits, the grid
     // still shows the outgoing view.
     const isViewSwitch = viewKeyRef.current !== viewKey
-    if (isViewSwitch) stackReloadRef.current = false
-    const stackReload = manualStack && stackReloadRef.current
-    const refreshManualStack = manualStack && !isViewSwitch
-    const viewedMember = () => refreshManualStack && previewRef.current ? selectionRef.current.selected : ""
     const revealId = isViewSwitch ? pendingInspectRef.current : ""
     const revealMember = stackId ? revealId : ""
     if (isViewSwitch) {
@@ -1021,13 +1013,10 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     galleryLoadingRef.current = true
     setLoadError(null)
     const run = async () => {
-      let retryStack = false
       try {
         // Review 2-6 D.1: a view with no baseline yet pins one from the
         // server's revision counter before the first page is requested.
-        // A failed stack reload leaves the previous list on screen. Publish
-        // its replacement's revision only when those cards actually commit.
-        const baselineAtStart = stackReload ? null : await librarySyncRef.current?.ensureBaseline(project) ?? null
+        const baselineAtStart = await librarySyncRef.current?.ensureBaseline(project) ?? null
         if (controller.signal.aborted) return
         // Back to a kept view: its list is exactly the library at the revision
         // it was left at, so it commits at once without fetching a page. When
@@ -1052,23 +1041,19 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         // same-view window refresh and the scroll restore (a remembered view
         // must come back with at least the window it was left with, or the
         // remembered anchor card would not exist yet).
-        const followUpPages = async (target: number, stackRevision?: string) => {
+        const followUpPages = async (target: number) => {
           // A fixed 30-page ceiling silently truncated a 4,249-item loaded
           // gallery to 3,100 items on every same-view SSE refresh. Derive the
           // work budget from the previously loaded window instead, allowing
           // partial/duplicate pages without permitting an unbounded loop.
-          const budget = revealMember || viewedMember() ? Math.max(target, page.stack?.count ?? 0) : target
+          const budget = revealMember ? Math.max(target, page.stack?.count ?? 0) : target
           const maxFollowupPages = Math.max(30, Math.ceil(budget / GALLERY_PAGE_SIZE) * 2)
           const seenIds = new Set(collected.map(item => item.id))
           const seenCursors = new Set<string>()
           let cursor: string | undefined = page.nextCursor ?? undefined
           let followupPages = 0
-          // The viewer can move or close while pages arrive.
-          const needsMember = () => {
-            const id = revealMember || viewedMember()
-            return id && !seenIds.has(id)
-          }
-          while (cursor && (collected.length < target || needsMember())) {
+          // A search result can point past the first page of its stack.
+          while (cursor && (collected.length < target || (revealMember && !seenIds.has(revealMember)))) {
             if (followupPages >= maxFollowupPages || seenCursors.has(cursor)) {
               throw new Error("Gallery refresh pagination could not restore the previously loaded window")
             }
@@ -1082,7 +1067,6 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
               signal: controller.signal,
             })
             if (controller.signal.aborted) return
-            if (stackRevision !== undefined && page.revision !== stackRevision) return
             for (const item of page.assets) {
               if (seenIds.has(item.id)) continue
               seenIds.add(item.id)
@@ -1091,49 +1075,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
             cursor = page.nextCursor ?? undefined
           }
         }
-        let confirmedRemoved = ""
-        if (refreshManualStack) {
-          // Position cursors cannot cross revisions. Discard the entire
-          // attempt, including its cursor, before trying again from page one.
-          for (let attempt = 0; ; attempt++) {
-            if (controller.signal.aborted) return
-            if (attempt >= 3) throw new Error("Unstable stack revision")
-            if (attempt > 0) {
-              page = await fetchAssetPage(buildQuery(), { signal: controller.signal })
-              if (controller.signal.aborted) return
-              collected = page.assets
-            }
-            const revision = page.revision
-            if (!revision || parseRevisionCounter(revision) == null) continue
-            if (viewedMember() || windowRefresh) {
-              // With the grid unmounted and no scroll position to restore,
-              // the viewer only needs pages through its current member.
-              const target = stackReload && viewedMember() && !liveScrollRef.current
-                ? GALLERY_PAGE_SIZE : Math.max(assetsRef.current.length, GALLERY_PAGE_SIZE)
-              await followUpPages(target, revision)
-              if (controller.signal.aborted) return
-              if (page.revision !== revision) continue
-            }
-            // A missing card is only a reason to ask. Check the active
-            // membership directly, without pagination or a cursor boundary.
-            const viewed = viewedMember()
-            const missing = viewed && !collected.some(item => item.id === viewed)
-            if (missing) {
-              const result = await fetchGalleryRows({
-                project, stackId, scope: "all", query: "", sort: "manual", mediaKind: "all",
-              }, [viewed], null)
-              if (controller.signal.aborted) return
-              if (result.stack?.id !== stackId || result.rows.length) continue
-            }
-            // The membership response has no revision. Fence it and the
-            // last page with the same full counter:data_version pair.
-            const current = await fetchLibraryRevision(project)
-            if (controller.signal.aborted) return
-            if (current !== revision || viewed !== viewedMember()) continue
-            if (missing) confirmedRemoved = viewed
-            break
-          }
-        } else if (windowRefresh) {
+        if (windowRefresh) {
           await followUpPages(Math.max(assetsRef.current.length, GALLERY_PAGE_SIZE))
         } else if (isViewSwitch && !reuse) {
           const remembered = scrollMemoryRef.current.get(viewKey)
@@ -1187,7 +1129,6 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         setAssets(old => keepLoadedTexts(old, collected, stale))
         setNextCursor(page.nextCursor)
         setPageTotal(page.total)
-        stackReloadRef.current = false
         loadGenerationRef.current += 1
         // The list now comes straight from the server: nothing this client
         // removed earlier can reappear in it, so the page filter starts over.
@@ -1215,11 +1156,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         const keepUnselectedForLearn = Boolean(learnFilterKey) || suppressLearnAutoFocusRef.current
         suppressLearnAutoFocusRef.current = false
         const firstCardFallback = keepUnselectedForLearn ? "" : collected[0]?.id
-        const neighbor = confirmedRemoved && confirmedRemoved === kept.selected
-          ? focusAfterRemoval([...previousIds], [...validIds], kept.selected) : ""
-        if (neighbor) {
-          applySelection(pruned.selectedIds.includes(neighbor) ? pruned.selectedIds : [], neighbor)
-        } else if (!selectAllBusy && (pruned.changed || (!keepUnselectedForLearn && !pruned.selectedIds.length && !pruned.selected))) {
+        if (!selectAllBusy && (pruned.changed || (!keepUnselectedForLearn && !pruned.selectedIds.length && !pruned.selected))) {
           const fallback = pruned.selected
             || (pruned.selectedIds.length ? pruned.selectedIds[0] : firstCardFallback)
             || ""
@@ -1264,16 +1201,13 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
           exitStackReplace()
           return
         }
-        retryStack = refreshManualStack
-        if (retryStack) stackReloadRef.current = true
         setLoadError({ kind: "load", error })
       } finally {
         if (!controller.signal.aborted) {
           setLoading(false)
           galleryLoadingRef.current = false
           // Syncs were paused behind this load; whatever queued up runs now.
-          if (retryStack) librarySyncRef.current?.stackReloadFailed()
-          else librarySyncRef.current?.schedule()
+          librarySyncRef.current?.schedule()
         }
       }
     }
@@ -1768,7 +1702,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   // that has not returned yet, or one whose read failed, leaves the previous
   // view's cards in the grid: they stay visible (so the wait does not flash)
   // but take no gesture, and the loading or error state sits over them.
-  const requestedViewKey = galleryViewKey({ project, active, query: debouncedQuery, sortOrder: gallerySort, assetType, stackId, learnFilterKey })
+  const requestedViewKey = galleryViewKey({ project, active, query: debouncedQuery, sortOrder, assetType, stackId, learnFilterKey })
   const viewState = galleryViewState({ cardsViewKey, requestedViewKey, loadFailed: !loading && loadError !== null })
   const cardsStale = viewState !== "live"
   // A wait that ends within a beat should not flash anything: the dimming and
@@ -2261,7 +2195,6 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     const requestCursor = nextCursorRef.current
     if (!requestCursor) return { status: "end" }
     if (loadingMoreRef.current || galleryLoadingRef.current) return { status: "busy" }
-    if (stackReloadRef.current) return { status: "stale" }
     // The request is pinned to the view it was issued for: a project, search,
     // filter or sort change (or a same-view window reload) aborts it outright
     // and the post-await checks discard anything that still slipped through,
@@ -2382,7 +2315,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     rowModelRef.current = { key: signature, model }
     return model
   }
-  const updateGalleryWindow = (targetScrollTop?: number) => {
+  const updateGalleryWindow = () => {
     const grid = gridRef.current
     if (!grid) return
     const model = galleryRowModel()
@@ -2406,7 +2339,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     // window of placeholders. Derive for the clamped position the browser is
     // about to land on instead.
     const maxScroll = Math.max(0, model.totalHeight - grid.clientHeight)
-    const scrollTop = Math.min(targetScrollTop ?? grid.scrollTop, maxScroll)
+    const scrollTop = Math.min(grid.scrollTop, maxScroll)
     // The card keyboard focus is being handed back to stays mounted wherever it is.
     const pinned = focusPinRef.current && focusPinRef.current === selectionRef.current.selected
       ? assets.findIndex(item => item.id === focusPinRef.current) : -1
@@ -2524,19 +2457,17 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     setShowToTop(grid.scrollTop > grid.clientHeight)
   }
   // The ids the last layout pass laid out, with the view they belonged to.
-  const laidOutListRef = useRef<{ viewKey: string; ids: string[]; generation: number }>({ viewKey: "", ids: [], generation: 0 })
+  const laidOutListRef = useRef<{ viewKey: string; ids: string[] }>({ viewKey: "", ids: [] })
   useLayoutEffect(() => {
     const viewKey = committedViewKeyRef.current
     const ids = assets.map(item => item.id)
     const previous = laidOutListRef.current
-    const generation = loadGenerationRef.current
-    laidOutListRef.current = { viewKey, ids, generation }
+    laidOutListRef.current = { viewKey, ids }
     const owed = pendingScrollRestoreRef.current
     const before = scrollBeforeListRef.current?.scrollTop ?? 0
     // A restore owed to the viewer closing (reveal) keeps priority; at the
     // top there is nothing to hold.
-    const stackRefresh = manualStack && previous.generation !== generation
-    const hold = viewKey && previous.viewKey === viewKey && (stackRefresh || listChangedInPlace(previous.ids, ids))
+    const hold = viewKey && previous.viewKey === viewKey && listChangedInPlace(previous.ids, ids)
       && !owed?.reveal && before > 0
     // A page appended at the end leaves every earlier card where it was, so
     // the reader's place is the same scrollTop. On the macOS runners the
@@ -2548,20 +2479,13 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     // A restore owed to the view decides the place itself.
     const holdAppend = !hold && viewKey && previous.viewKey === viewKey && listAppended(previous.ids, ids)
       && !owed && before > 0
-    let targetScrollTop: number | undefined
     if (hold || holdAppend) {
       // A plain restore still owed to this view is stale: the user has
       // scrolled here since, and it would land on an anchor the change moved.
       if (owed?.viewKey === viewKey) pendingScrollRestoreRef.current = null
-      // Local trash can remove the row before the server reload lands.
-      // Anchor both commits, but leave an immediate drag reorder alone.
-      const oldModel = shownModelRef.current
-      const model = hold && (stackRefresh || (manualStack && ids.length < previous.ids.length)) ? galleryRowModel() : null
-      if (oldModel && model) targetScrollTop = stackScrollTarget(oldModel, previous.ids, model, ids, before)
-      pendingHoldRef.current = { viewKey, scrollTop: targetScrollTop ?? before }
+      pendingHoldRef.current = { viewKey, scrollTop: before }
     }
-    // Mount the destination cards even if the old spacer cannot reach them yet.
-    updateGalleryWindow(targetScrollTop)
+    updateGalleryWindow()
     consumeGalleryScrollRestore()
     if (hold) {
       applyGalleryHold()
@@ -2867,7 +2791,10 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         project, navHistory, stackId, stackName, active, query, debouncedQuery,
         sortOrder, assetType, selected, selectedIds, preview,
       }
-      projectRevertKeyRef.current = requestedViewKey
+      projectRevertKeyRef.current = JSON.stringify([
+        snapshot.project, snapshot.active, snapshot.debouncedQuery,
+        snapshot.sortOrder, snapshot.assetType, snapshot.stackId,
+      ])
       projectRevertRef.current = () => {
         setNavHistory(snapshot.navHistory)
         setStackId(snapshot.stackId); setStackName(snapshot.stackName)
@@ -3309,10 +3236,6 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     // the fresh-stats liveness check would then exit to 所有素材, losing the
     // follow the incremental path keeps. Jump to the new name, then reload.
     onFallback: (reason, changes) => {
-      if (manualStack) {
-        stackReloadRef.current = true
-        paginationAbortRef.current?.abort()
-      }
       if (changes && !stackId && active.startsWith("group:")) {
         const target = followedGroupRename(changes, active.slice("group:".length))
         if (target) goTo({ active: `group:${target}` }, { replace: true })
@@ -3837,10 +3760,9 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   // its canonical order (no search term, "all" types, no pending page): the
   // PATCH replaces the whole order, and a partial view would drop the tail.
   const stackReorderAllowed = () => {
-    if (!manualStack || query.trim() || previewRef.current || stackReloadRef.current || !cardsLiveNow()) return false
-    if (importingRef.current || galleryLoadingRef.current || !librarySyncRef.current?.canReorderStack()) return false
+    if (!manualStack || query.trim() || !cardsLiveNow()) return false
     if (nextCursor) return false
-    return assets.length === (pageTotal ?? assets.length)
+    return assets.length >= (pageTotal ?? assets.length)
   }
   const flushCardDragMove = (drag: CardDragGesture) => {
     if (!drag.dragging || drag.awaitingPaths || cardDragRef.current !== drag) return
@@ -4161,7 +4083,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     cardDragMutationRef.current = true
     try {
       const view = viewKeyRef.current
-      await reorderStack(project, stackId, nextIds, currentIds)
+      await reorderStack(project, stackId, nextIds)
       // A second drag can start before the change feed arrives. Publish the
       // saved order now, unless another view or a newer list already landed.
       if (view === viewKeyRef.current && cardsLiveNow()) {
@@ -4174,7 +4096,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       // instead of leaking the server's validation prose.
       if ((error as { code?: string })?.code === "STACK_ORDER_MISMATCH") {
         notify("堆叠内容已变化，列表已刷新。请重新排序。")
-        refreshNavigation()
+        scheduleSync()
       } else notify(errorMessage(error, language))
     } finally { cardDragMutationRef.current = false }
   }
