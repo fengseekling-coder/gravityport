@@ -19,3 +19,10 @@ export function browserCanDisplayOriginal(url: string | null | undefined): boole
 export function needsImagePlaceholder(url: string | null | undefined): boolean {
   return !!url && ORIGINAL_UNDISPLAYABLE_PATTERN.test(url)
 }
+
+/** Once the preview loads, scalable and animated originals always replace it. */
+export function shouldSwapViewerOriginal(url: string, animated: boolean | undefined, originalEdge: number, previewEdge: number, deviceScale: number): boolean {
+  return previewEdge > 0 && browserCanDisplayOriginal(url)
+    && (animated === true || /\.svg(?:[?#]|$)/i.test(url)
+      || (originalEdge > previewEdge && originalEdge * deviceScale > previewEdge * 1.05))
+}

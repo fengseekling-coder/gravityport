@@ -1,6 +1,6 @@
 import { mkdir, open, unlink } from "node:fs/promises";
 import { basename, dirname, extname, join } from "node:path";
-import sharp from "./sharp-runtime.js";
+import sharp, { svgDecodeInput } from "./sharp-runtime.js";
 import { orientedImageDimensions } from "./image-dimensions.js";
 import { extractImagePalette, type PaletteColor } from "./image-palette.js";
 import { computePerceptualHash } from "./perceptual-hash.js";
@@ -184,7 +184,8 @@ async function generateDerivatives(job: DerivativeProcessorJob) {
   }
   try {
     const sharpInputOptions = { animated: false, limitInputPixels: MAX_DERIVATIVE_INPUT_PIXELS, sequentialRead: true } as const;
-    const metadata = await sharp(decodePath, sharpInputOptions).metadata();
+    const input = await svgDecodeInput(decodePath);
+    const metadata = await sharp(input, sharpInputOptions).metadata();
     // Task 292: createAsset reads the same dimensions at import time through
     // this shared helper; both write-backs must agree or each card would jump
     // between ratios twice.
@@ -199,8 +200,14 @@ async function generateDerivatives(job: DerivativeProcessorJob) {
       tempPath: join(dirname(target.finalPath), derivativeTempFileName(basename(target.finalPath))),
     }));
     try {
+      // sharp reloads SVG at the scale calculated by resize, rasterizing at
+      // the target edge (at most 1600px). Keep its 72dpi baseline: raising
+      // density also changes the layout of pt/mm units and can exceed the
+      // input pixel cap. Bitmap sources still never upscale.
       const encodeTier = (target: (typeof staged)[number]) =>
-        sharp(decodePath, sharpInputOptions).rotate().resize({ width: target.size, height: target.size, fit: "inside", withoutEnlargement: true }).webp({ quality: target.quality }).toFile(target.tempPath);
+        sharp(input, sharpInputOptions).rotate()
+          .resize({ width: target.size, height: target.size, fit: "inside", withoutEnlargement: metadata.format !== "svg" })
+          .webp({ quality: target.quality }).toFile(target.tempPath);
       if (derivativeTiersRunInParallel(Number(metadata.width), Number(metadata.height))) {
         // Task 453: typical images encode all three tiers concurrently (each
         // tier decodes the original itself). A failing tier must not rush the
