@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdtemp, open, readFile, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { deflateSync } from "node:zlib";
+import zlib, { deflateSync } from "node:zlib";
 import { assertMediaSignature, classifyMediaSignature } from "../lib/media-signature.mjs";
 import {
   inspectMovie, readVideoMetadataFromBuffer, readVideoMetadataFromFile, readVideoMetadataFromFileSync,
@@ -150,6 +151,24 @@ function compressedIndex(index, size = index.length) {
   length.writeUInt32BE(size);
   return atom("moov", atom("cmov", atom("dcom", Buffer.from("zlib")), atom("cmvd", length, deflateSync(index))));
 }
+
+test("cmov bounds the actual inflate output before checking its final length", (t) => {
+  // A post-inflate length check alone also returns null. Observe zlib itself
+  // rejecting the excess output and keep the unbounded control tiny.
+  const inflate = t.mock.method(zlib, "inflateSync");
+  syncBuiltinESMExports();
+  try {
+    const bytes = compressedIndex(Buffer.alloc(128), 32);
+    assert.equal(readVideoMetadataFromBuffer(bytes), null);
+    assert.equal(inflate.mock.callCount(), 1);
+    const [call] = inflate.mock.calls;
+    assert.equal(call.arguments[1]?.maxOutputLength, 32);
+    assert.equal(call.error?.code, "ERR_BUFFER_TOO_LARGE");
+  } finally {
+    inflate.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
 
 test("legacy QuickTime reads a zlib cmov while preserving real media data and chunk offsets", async () => {
   const path = await scratch("compressed.mov");
