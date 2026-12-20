@@ -13,9 +13,7 @@
 
 import {
   classifyChanges,
-  focusAfterRemoval,
   reconcileGalleryList,
-  restoreStackWindow,
   viewerAfterReconcile,
   type ClassifyResult,
   type LibraryChange,
@@ -34,7 +32,7 @@ const EMPTY_CLASSIFY: ClassifyResult = {
   needsNavigation: false,
   fullRefreshReason: null,
 }
-import type { AssetPage, AssetQuery, fetchAssetPage, MosaAsset, MosaGalleryRows, MosaGalleryRowsQuery, MosaLibraryChangesEnvelope } from "./mosa-api"
+import type { MosaAsset, MosaGalleryRows, MosaGalleryRowsQuery, MosaLibraryChangesEnvelope } from "./mosa-api"
 
 /** One gallery view's live snapshot, read at request and again at commit time
  * so a result computed for an older view never lands. */
@@ -45,7 +43,7 @@ export type LibrarySyncView = {
   project: string
   cards: MosaAsset[]
   loadedCardIds: string[]
-  query: MosaGalleryRowsQuery & { sort: AssetQuery["sort"] }
+  query: MosaGalleryRowsQuery
   viewedId: string
   /** The fullscreen viewer is open. Pinning a card that left the view is a
    * viewer-only behavior: the inspector's plain selection must NOT pin —
@@ -60,8 +58,6 @@ export type LibrarySyncViewerAction =
 
 export type LibrarySyncCommit = {
   cards: MosaAsset[]
-  /** Present only when replacing the entire window, including its boundary. */
-  nextCursor?: string | null
   removedIds: string[]
   replacedStackCards: Record<string, string>
   /** The view total as of this merge; undefined when no rows were fetched. */
@@ -82,6 +78,7 @@ export type LibrarySyncFallbackReason =
   | "library-changed-detail"
   | "too-many-ids"
   | "rows-failed"
+  | "stack-changed"
   | "data-version-only"
 
 export type LibrarySyncStats = Record<string, number | string>
@@ -99,7 +96,6 @@ export interface LibrarySyncDeps {
   hooks: () => LibrarySyncHooks
   fetchRevision(project: string): Promise<string>
   fetchChanges(project: string, since: number): Promise<MosaLibraryChangesEnvelope>
-  fetchStackWindow: typeof fetchAssetPage
   fetchRows(query: MosaGalleryRowsQuery, assetIds: string[], boundaryCursor: string | null, stackIds: string[]): Promise<MosaGalleryRows>
   readMutationState(): { epoch: number; pending: number }
   readView(): LibrarySyncView
@@ -127,8 +123,6 @@ export interface LibrarySyncController {
     changes?: LibraryChange[]
   }): void
   schedule(): void
-  /** Commit a bounded stack read, including a same-view fallback reload. */
-  restoreStackWindow(page: AssetPage): MosaAsset[]
   /** The viewer closed: a pinned card must reconcile against the view it was
    * kept alive in (it leaves the list if it no longer matches). */
   releaseViewer(): void
@@ -143,15 +137,13 @@ export interface LibrarySyncController {
    * A view left in this state can be shown again as-is on return while the
    * server revision still equals that baseline (App's view return cache). */
   quiescent(): boolean
-  /** The only safe in-flight exception is a re-read of an already saved order. */
+  /** A reorder replaces the entire stack and requires a settled view. */
   canReorderStack(): boolean
-  readingStackWindow(): boolean
   stats(): LibrarySyncStats
   dispose(): void
 }
 
 const MAX_FETCH_IDS = 2000
-export const STACK_WINDOW_LIMIT = 10_000
 const DATA_VERSION_FALLBACK_THROTTLE_MS = 10_000
 const DEFAULT_SETTLE_INTERVAL_MS = 250
 const SETTLE_POLL_CAP = 120
@@ -179,7 +171,7 @@ const snapshotIsStale = (view: LibrarySyncView, fresh: LibrarySyncView, mutation
   // The picture the viewer is on decides where a merge may move it: when the
   // user paged on while the rows were being read, the answer was computed for
   // a place the viewer has already left.
-  if (view.viewerOpen !== fresh.viewerOpen || (view.viewerOpen && fresh.viewedId !== view.viewedId)) return true
+  if ((view.viewerOpen || fresh.viewerOpen) && fresh.viewedId !== view.viewedId) return true
   if (fresh.cards.length !== view.cards.length) return true
   for (let index = 0; index < view.cards.length; index += 1) {
     if (fresh.cards[index] !== view.cards[index]) return true
@@ -206,8 +198,6 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
 
   let baseline: number | null = null
   let running = false
-  let readingStackWindow = false
-  let checkingOrder: { stackId: string; revision: number; ids: string[] } | null = null
   let changeReadFailed = false
   let changeRetry: unknown = null
   const cancelChangeRetry = () => {
@@ -229,13 +219,6 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
   // Ids waiting for their post-viewer-close re-reconciliation (the journal
   // delta for them is already merged; only their own rows need a re-check).
   let pendingRelease: string[] = []
-  const restoreWindow = (page: AssetPage, view = deps.readView()) => {
-    pinned.clear()
-    pendingRelease = []
-    const pin = view.viewerOpen && page.window?.filteredIds.includes(view.viewedId) ? view.viewedId : ""
-    if (pin) pinned.add(pin)
-    return restoreStackWindow(view.cards, page, pin)
-  }
   const stats: LibrarySyncStats = { syncs: 0 }
   let lastError = ""
   const noteBaseline = (value: number | null) => {
@@ -298,8 +281,6 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
       await yieldToRender()
       for (;;) {
         pendingRerun = false
-        readingStackWindow = false
-        checkingOrder = null
         let view = deps.readView()
         let mutation = deps.readMutationState()
         if (mutation.pending > 0) {
@@ -426,52 +407,24 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
         }
         const dropped = new Set(classify.droppedDerivativeIds)
         const fetchIds = classify.affectedAssetIds.filter(id => !dropped.has(id))
-        // Compaction and unlocked auto-stack insertion can move every member.
-        // The journal names the changed members and covers, not the shifted rows.
+        // Manual cursors and every member's position can change together.
+        // Reload once for the batch after checking that this view is still live.
         const stackId = view.query.stackId
-        const stackChanges = stackId ? envelope.changes.filter(change =>
-          change.entityType === "stack" && change.entityId === stackId) : []
-        const rebuild = stackId && !classify.dissolvedStacks.includes(stackId) && stackChanges.some(change =>
-          change.kind === "stack-members-changed" || change.kind === "stack-cover-changed" || change.kind === "stack-order-changed")
-        if (!rebuild && fetchIds.length > MAX_FETCH_IDS) {
+        const reloadStack = view.query.sort === "manual" && stackId && !classify.dissolvedStacks.includes(stackId)
+          && envelope.changes.some(change => change.entityType === "stack" && change.entityId === stackId
+            && (change.kind === "stack-members-changed" || change.kind === "stack-cover-changed" || change.kind === "stack-order-changed"))
+        if (!reloadStack && fetchIds.length > MAX_FETCH_IDS) {
           fallback("too-many-ids", envelope.changes)
           break
         }
 
         let rows: MosaGalleryRows | null = null
-        let page: AssetPage | undefined
         // Affected stacks ride along: a cover swap changes the node's identity
         // without the new cover id appearing in any journaled assetIds list.
         const affectedStacks = classify.affectedStackIds.filter(stackId => stackId !== view.query.stackId)
-        if (rebuild || fetchIds.length || affectedStacks.length) {
-          // The PATCH has already published this exact order locally. Waiting
-          // for its redundant row read would swallow a quick second drag.
-          const order = stackChanges.length === 1 ? stackChanges[0] : null
-          if (order?.kind === "stack-order-changed" && order.assetIds && view.query.stackId) {
-            checkingOrder = { stackId: view.query.stackId, revision: envelope.currentRevision, ids: order.assetIds }
-          }
+        if (!reloadStack && (fetchIds.length || affectedStacks.length)) {
           try {
-            if (rebuild) {
-              // A page may have landed during fetchChanges, even exhausting a
-              // stale cursor. Replace that prefix, never query the known ids.
-              const current = deps.readView()
-              if (current.viewKey !== view.viewKey || current.generation !== view.generation
-                || mutation.epoch !== deps.readMutationState().epoch || deps.isPaused()) {
-                pendingRerun = true
-                break
-              }
-              view = current
-              readingStackWindow = true
-              // Allow for insertions ahead of a paginated boundary too.
-              const size = new Set([...view.loadedCardIds, ...stackChanges.flatMap(change => change.assetIds ?? [])]).size
-              const { query: q, ...filters } = view.query
-              page = await deps.fetchStackWindow({ ...filters, q }, {
-                limit: Math.min(STACK_WINDOW_LIMIT, Math.max(100, size)),
-                loadedIds: view.loadedCardIds,
-              })
-            } else {
-              rows = await deps.fetchRows(view.query, fetchIds, view.nextCursor, affectedStacks)
-            }
+            rows = await deps.fetchRows(view.query, fetchIds, view.nextCursor, affectedStacks)
           } catch {
             count("rows-request-errors")
             rowsFailures += 1
@@ -497,11 +450,7 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
         // 320 补充 4：作废不是终点——触发作废的那次变更还在基线之后，而
         // 「动了画面的那一方」不一定会再排同步（无关 POST 也顶 epoch）。
         // 记一次重跑：视图已切换时 reset 过 baseline，重跑会直接返回。
-        // A complete prefix is independent of the old cards and selection.
-        // Choose the viewer's successor at commit time, even if it just closed.
-        const stale = page
-          ? view.viewKey !== fresh.viewKey || view.generation !== fresh.generation || mutation.epoch !== freshMutation.epoch
-          : snapshotIsStale(view, fresh, mutation.epoch, freshMutation.epoch)
+        const stale = snapshotIsStale(view, fresh, mutation.epoch, freshMutation.epoch)
         if (stale) count("stale-discards")
         if (stale) {
           pendingRerun = true
@@ -519,26 +468,9 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
           break
         }
 
-        if (page) {
-          const cards = restoreWindow(page, fresh)
-          const removedIds = page.window?.removedIds ?? []
-          let viewer: LibrarySyncViewerAction = { action: "stay" }
-          if (fresh.viewerOpen && removedIds.includes(fresh.viewedId)) {
-            const id = focusAfterRemoval(fresh.loadedCardIds, cards.map(card => card.id), fresh.viewedId)
-            viewer = id ? { action: "move", id } : { action: "close" }
-          }
-          deps.hooks().onCommit({
-            cards, nextCursor: page.nextCursor, pageTotal: page.total, stack: page.stack,
-            removedIds, replacedStackCards: {}, classify, revision: envelope.currentRevision, viewer,
-            // A cover swap lists both covers, even when neither asset was edited.
-            inspectorRefreshNeeded: cards.some(card => card.id === fresh.viewedId) && envelope.changes.some(change =>
-              change.entityType !== "stack" && (change.entityId === fresh.viewedId || change.assetIds?.includes(fresh.viewedId))),
-          })
-          noteBaseline(envelope.currentRevision)
-          count("syncs")
-          if (!pendingRerun) break
-          count("reruns")
-          continue
+        if (reloadStack) {
+          fallback("stack-changed", envelope.changes)
+          break
         }
         const previousIds = view.cards.map(card => card.id)
         // Pins expire when the card really left the library; the viewer
@@ -586,8 +518,7 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
         if (view.viewerOpen && viewer.action === "stay") {
           // The pre-pin kept the viewed card in the merge: carry it into the
           // persistent pin set so the viewer-close release re-checks it.
-          if (viewer.pin || (prePins.has(mappedViewedId) && !freshRowIds.has(mappedViewedId)
-            && (pinsBefore.has(mappedViewedId) || fetchIds.includes(mappedViewedId)))) {
+          if (viewer.pin || (prePins.has(mappedViewedId) && !freshRowIds.has(mappedViewedId))) {
             pinned.add(mappedViewedId)
           } else {
             pinned.delete(mappedViewedId)
@@ -627,8 +558,6 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
       return
     } finally {
       running = false
-      readingStackWindow = false
-      checkingOrder = null
       if (pendingRerun || pendingAfterPause) {
         pendingRerun = false
         pendingAfterPause = false
@@ -700,7 +629,6 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
       }
     },
     schedule,
-    restoreStackWindow: restoreWindow,
     releaseViewer() {
       if (!pinned.size) return
       pendingRelease = [...pinned]
@@ -711,13 +639,11 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
       cancelChangeRetry()
       noteBaseline(null)
       changeReadFailed = false
-      checkingOrder = null
       pushBuffer = null
       rowsFailures = 0
       pendingRerun = false
       pendingAfterPause = false
       pinned.clear()
-      pendingRelease = []
       if (settleTimer != null) {
         clearTimeoutImpl(settleTimer)
         settleTimer = null
@@ -734,15 +660,8 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
       return baseline != null && !changeReadFailed && pinned.size === 0 && !running && settleTimer == null
         && !pendingRerun && !pendingAfterPause && pushBuffer == null
     },
-    readingStackWindow: () => readingStackWindow,
     canReorderStack() {
-      if (changeReadFailed || deps.isPaused() || deps.readMutationState().pending > 0) return false
-      if (this.quiescent()) return true
-      if (!checkingOrder || baseline == null || pinned.size || pendingAfterPause
-        || (pushBuffer && pushBuffer.counter > checkingOrder.revision)) return false
-      const view = deps.readView()
-      return view.query.stackId === checkingOrder.stackId && view.cards.length === checkingOrder.ids.length
-        && checkingOrder.ids.every((id, i) => id === view.cards[i].id)
+      return this.quiescent() && !deps.isPaused() && deps.readMutationState().pending === 0
     },
     stats() {
       const snapshot: LibrarySyncStats = { ...stats }

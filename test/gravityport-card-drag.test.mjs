@@ -417,10 +417,11 @@ describe("App manual stack gestures", () => {
   it("blocks reorder through import and its outstanding sync, then accepts the settled view", () => {
     const importingRef = { current: true };
     const previewRef = { current: false };
+    const stackReloadRef = { current: false };
     let ready = true;
     const allowed = appFragment("const stackReorderAllowed =", "const flushCardDragMove =", {
       manualStack: true, cardsLiveNow: () => true, query: "", nextCursor: null,
-      assets: [{ id: "A" }, { id: "B" }], pageTotal: 2, importingRef, previewRef,
+      assets: [{ id: "A" }, { id: "B" }], pageTotal: 2, importingRef, previewRef, stackReloadRef,
       galleryLoadingRef: { current: false }, librarySyncRef: { current: { canReorderStack: () => ready } },
     }, "stackReorderAllowed");
     assert.equal(allowed(), false, "import still running");
@@ -428,6 +429,9 @@ describe("App manual stack gestures", () => {
     ready = false;
     assert.equal(allowed(), false, "import finished, membership still pending");
     ready = true;
+    stackReloadRef.current = true;
+    assert.equal(allowed(), false, "waiting for the new stack page");
+    stackReloadRef.current = false;
     assert.equal(allowed(), true);
     previewRef.current = true;
     assert.equal(allowed(), false, "viewer still open");
