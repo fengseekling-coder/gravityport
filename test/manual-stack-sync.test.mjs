@@ -7,6 +7,7 @@ import { Readable } from "node:stream";
 import test, { before } from "node:test";
 import Database from "better-sqlite3";
 import { handleAssetRoute } from "../lib/api/asset-routes.mjs";
+import { handleLibraryRoute } from "../lib/api/library-routes.mjs";
 import { createSqliteAssetStore } from "../lib/sqlite-asset-store.mjs";
 import { deferTestPathRemoval } from "./test-cleanup.mjs";
 import { appFragment } from "./helpers/app-fragment.mjs";
@@ -63,9 +64,28 @@ async function fixture(t, members, auto = false, limit = 100, assetType = "all")
     ...scope.syncViewProviderRef.current(), viewedId: selectionRef.current.selected, viewerOpen: previewRef.current,
   });
   const requests = [];
+  const membership = [];
   const delays = {};
   t.mock.method(globalThis, "fetch", async (input, init) => {
     const url = new URL(input, "http://test.invalid");
+    let result;
+    const res = { setHeader() {}, end(body) { result = body; } };
+    if (url.pathname === "/api/gallery-rows" || url.pathname === "/api/library-revision") {
+      const req = Object.assign(Readable.from(init?.body ? [Buffer.from(init.body)] : []), {
+        method: init?.method ?? "GET", headers: { "content-type": "application/json" },
+      });
+      if (url.pathname === "/api/gallery-rows") {
+        const { request, assetIds } = JSON.parse(init.body);
+        assert.equal(request.stackId, stackId);
+        assert.equal(request.boundaryCursor, undefined);
+        assert.equal(assetIds.length, 1);
+        membership.push(assetIds[0]);
+        if (delays.failMembership) return new Response("{}", { status: 503 });
+      }
+      await handleLibraryRoute({ req, res, url, context: { store } });
+      if (url.pathname === "/api/gallery-rows") await delays.afterMembership?.();
+      return new Response(result, { status: res.statusCode });
+    }
     assert.equal(url.pathname, `/api/asset-stacks/${stackId}/assets`);
     assert.equal(url.searchParams.get("sort"), gallerySort);
     assert.equal(url.searchParams.get("mediaKind") || "all", scope.mediaKind);
@@ -76,8 +96,6 @@ async function fixture(t, members, auto = false, limit = 100, assetType = "all")
       delays.failPages--;
       return new Response(JSON.stringify({ error: "Temporarily unavailable" }), { status: 503 });
     }
-    let result;
-    const res = { setHeader() {}, end(body) { result = body; } };
     await handleAssetRoute({ req: { method: "GET" }, res, url, context: { store } });
     return new Response(result, { status: res.statusCode });
   });
@@ -148,9 +166,11 @@ async function fixture(t, members, auto = false, limit = 100, assetType = "all")
     selectionViewKeyRef: { current: "stack" }, committedViewKeyRef: {}, lastGoodProjectRef: { current: project },
     suppressLearnAutoFocusRef: {}, firstPageOkRef: { current: true },
     setLoading() {}, setLoadError: value => { loadError = value; }, setCardsViewKey() {},
+    fetchGalleryRows: api.fetchGalleryRows, fetchLibraryRevision: api.fetchLibraryRevision,
     fetchAssetPage: async (...args) => {
       const result = await fetchAssetPage(...args);
       await delays.reload;
+      await delays.afterPage?.(result);
       return result;
     },
   }, "run()");
@@ -198,7 +218,7 @@ async function fixture(t, members, auto = false, limit = 100, assetType = "all")
     reorderStack: (...args) => store.reorderAssetStack(...args), scheduleSync: sync.schedule,
   }, "runReorderDrop");
   return { store, stackId, add, imagePath, reconcile, readView, page, sync, requests, commits, fallbacks, delays,
-    view, drag, next, drop, reload, settle, timers, total: () => total };
+    view, drag, next, drop, reload, settle, timers, membership, total: () => total };
 }
 
 test("A2: lock through reload, then base the next drag on the saved order and retain it on refresh", async t => {
@@ -541,6 +561,90 @@ async function largeStack(t, count, filtered = false) {
   if (filtered) cards.sort((a, b) => Number(b.id.slice(2)) - Number(a.id.slice(2)));
   return h;
 }
+
+test("M-R5-1: discard the entire reload when id101 trades places with id50 between pages", async t => {
+  const h = await largeStack(t, 102);
+  h.view("id101");
+  await h.store.removeAssetsFromStack(project, h.stackId, ["id102"]);
+  const before = ids(h.readView().cards).slice(0, 101);
+  const after = [...before];
+  [after[49], after[100]] = [after[100], after[49]];
+  h.delays.afterPage = async () => {
+    if (h.requests.length === 1) await h.store.reorderAssetStack(project, h.stackId, after, before);
+  };
+  await h.reconcile();
+  assert.equal(h.readView().viewedId, "id101");
+  assert.equal(h.readView().cards[49].id, "id101");
+  assert.equal(h.readView().generation, 2, "only the fresh snapshot committed");
+  assert.deepEqual(h.requests.map(url => url.searchParams.has("cursor")), [false, true, false]);
+  assert.equal((await h.page()).status, "merged");
+  await h.reconcile();
+  assert.deepEqual(ids(h.readView().cards), after);
+  assert.equal(h.readView().viewedId, "id101");
+});
+
+test("M-R5-1: even a same-revision omission needs direct proof before changing focus", async t => {
+  const h = await fixture(t, ["A", "B", "C", "D"]);
+  h.view("B");
+  await h.store.removeAssetsFromStack(project, h.stackId, ["D"]);
+  h.delays.afterPage = page => {
+    if (h.requests.length === 1) page.assets = page.assets.filter(item => item.id !== "B");
+  };
+  await h.reconcile();
+  assert.deepEqual(h.membership, ["B"]);
+  assert.equal(h.readView().viewedId, "B");
+  assert.deepEqual(ids(h.readView().cards), ["A", "B", "C"]);
+  assert.equal(h.readView().generation, 2);
+});
+
+test("M-R5-1: a failed membership check keeps the viewer until removal is confirmed", async t => {
+  const h = await fixture(t, ["A", "B", "C", "D"]);
+  h.view("B");
+  await h.store.removeAssetsFromStack(project, h.stackId, ["B"]);
+  h.delays.failMembership = true;
+  h.sync.schedule();
+  await h.settle(true);
+  assert.equal(h.readView().viewedId, "B");
+  assert.equal(h.readView().generation, 1);
+  h.delays.failMembership = false;
+  [...h.timers][0].fire();
+  await h.settle();
+  assert.deepEqual(h.membership, ["B", "B"]);
+  assert.equal(h.readView().viewedId, "C");
+});
+
+test("M-R5-1: rejoining during membership verification invalidates an empty answer", async t => {
+  const h = await fixture(t, ["A", "B", "C", "D"]);
+  h.view("B");
+  await h.store.removeAssetsFromStack(project, h.stackId, ["B"]);
+  h.delays.afterMembership = () => h.store.addAssetsToStack(project, h.stackId, ["B"]);
+  await h.reconcile();
+  assert.deepEqual(h.membership, ["B"]);
+  assert.equal(h.readView().viewedId, "B");
+  assert.deepEqual(ids(h.readView().cards), ["A", "C", "D", "B"]);
+  assert.equal(h.readView().generation, 2);
+});
+
+test("M-R5-1: unstable revisions are bounded, with no partial commit or viewer jump", async t => {
+  const h = await fixture(t, ["A", "B", "C", "D"], false, 2);
+  h.view("B");
+  await h.store.reorderAssetStack(project, h.stackId, ["A", "C", "D", "B"], ["A", "B", "C", "D"]);
+  h.delays.afterPage = page => {
+    if (h.requests.length > 6) throw new Error("too many reads");
+    if (!page.nextCursor) page.revision = parseRevisionCounter(page.revision) + ":changed";
+  };
+  h.sync.schedule();
+  await h.settle(true);
+  assert.equal(h.requests.length, 6);
+  assert.equal(h.readView().generation, 1);
+  assert.equal(h.readView().viewedId, "B");
+  assert.equal(h.sync.getBaseline(), null);
+  assert.equal(h.timers.size, 1);
+  h.delays.afterPage = undefined;
+  [...h.timers][0].fire();
+  await h.settle();
+  assert.deepEqual(ids(h.readView().cards), ["A", "C", "D", "B"]);
+});
 
 for (const count of [999, 1000, 1999, 2000, 10000]) {
   test(`M-R2-3: appending to ${count} loaded cards starts just one ordinary first page`, async t => {
