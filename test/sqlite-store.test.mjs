@@ -145,7 +145,7 @@ test("SQLite materializes search and filter scalars without changing search sema
     "default", "minimal",
   );
   const favoritePlan = planDetails(
-    "SELECT id FROM assets WHERE project_id = ? AND archived = 0 AND (rating > 0 OR favorite = 1) ORDER BY created_at DESC, id DESC LIMIT 101",
+    "SELECT id FROM assets WHERE project_id = ? AND archived = 0 AND favorite = 1 ORDER BY created_at DESC, id DESC LIMIT 101",
     "default",
   );
   const defaultPlan = planDetails(
