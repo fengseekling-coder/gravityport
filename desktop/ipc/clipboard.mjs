@@ -6,7 +6,7 @@ import { fetchRemoteImageBytes } from "../remote-image-clipboard.mjs";
 async function clipboardImageViaPng(nativeImage, input) {
   try {
     const { default: sharp } = await import("sharp");
-    const png = await sharp(input, { animated: false }).png().toBuffer();
+    const png = await sharp(input, { animated: false }).rotate().png().toBuffer();
     return nativeImage.createFromBuffer(png);
   } catch {
     return null;

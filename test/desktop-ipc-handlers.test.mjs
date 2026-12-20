@@ -185,11 +185,14 @@ test("write-clipboard-image copies a library file and refuses out-of-library pat
   assert.equal(clipboard.calls.writeImage.length, 1);
 });
 
-test("write-clipboard-image falls back to a full-size PNG and leaves the clipboard intact on decode failure", async (t) => {
+test("write-clipboard-image respects EXIF orientation in the full-size PNG and leaves the clipboard intact on decode failure", async (t) => {
   const { default: sharp } = await import("sharp");
   const libraryDir = await makeTempDir(t, "mosa-ipc-handlers-library-");
   const imagePath = join(libraryDir, "sample.webp");
-  await sharp({ create: { width: 25, height: 17, channels: 3, background: "red" } }).webp().toFile(imagePath);
+  // Orientation 6 turns the blue bottom edge into the left edge.
+  await sharp({ create: { width: 25, height: 16, channels: 3, background: "red" } })
+    .extend({ bottom: 1, background: "blue" })
+    .withMetadata({ orientation: 6 }).webp({ lossless: true }).toFile(imagePath);
   const ipc = makeFakeIpcMain();
   const clipboard = fakeClipboard();
   const nativeImage = fakeNativeImage();
@@ -205,7 +208,9 @@ test("write-clipboard-image falls back to a full-size PNG and leaves the clipboa
   const handler = ipc.handlers.get("write-clipboard-image");
   assert.deepEqual(await handler(trustedEvent, imagePath), { ok: true });
   const { format, width, height } = await sharp(nativeImage.created[0]).metadata();
-  assert.deepEqual([format, width, height], ["png", 25, 17]);
+  assert.deepEqual([format, width, height], ["png", 17, 25]);
+  const pixels = await sharp(nativeImage.created[0]).raw().toBuffer();
+  assert.deepEqual([...pixels.subarray(0, 3)], [0, 0, 255]);
   assert.equal(clipboard.calls.writeImage.length, 1);
 
   writeFileSync(imagePath, "invalid image");
