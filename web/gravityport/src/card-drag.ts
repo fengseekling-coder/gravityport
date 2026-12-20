@@ -82,6 +82,19 @@ export function moveBlockRelative(
   return rest;
 }
 
+/** Apply a completed move only to the list it started from. Hidden trash
+ * members retain their slots, so reuse the active positions, including gaps. */
+export function applySavedStackOrder<T extends { id: string; stack_position?: number }>(
+  cards: T[],
+  previous: readonly string[],
+  saved: readonly string[],
+): T[] {
+  if (cards.length !== previous.length || cards.some((item, i) => item.id !== previous[i])) return cards;
+  const byId = new Map(cards.map(item => [item.id, item]));
+  if (saved.length !== cards.length || new Set(saved).size !== cards.length || saved.some(id => !byId.has(id))) return cards;
+  return saved.map((id, i) => ({ ...byId.get(id)!, stack_position: cards[i].stack_position }));
+}
+
 /**
  * File paths of a stack's members, in stack order, for handing to the system
  * drag: duplicate paths collapse to one, members without a path are skipped.

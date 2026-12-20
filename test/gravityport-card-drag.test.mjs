@@ -149,6 +149,21 @@ describe("nativeDragPaths", () => {
 });
 
 describe("moveBlockRelative", () => {
+  it("starts the second drag from the saved first move, preserving trash slots and rejecting stale replies", () => {
+    const cards = ["a", "b", "c"].map((id, i) => ({ id, stack_position: [0, 2, 3][i] }));
+    const rotate = rows => {
+      const ids = rows.map(row => row.id);
+      const saved = cardDragModule.moveBlockRelative(ids, [ids[2]], ids[0], "before");
+      return cardDragModule.applySavedStackOrder(rows, ids, saved);
+    };
+    const first = rotate(cards);
+    assert.deepEqual(first.map(row => row.id), ["c", "a", "b"]);
+    const second = rotate(first);
+    assert.deepEqual(second.map(row => row.id), ["b", "c", "a"]);
+    assert.deepEqual(second.map(row => row.stack_position), [0, 2, 3]);
+    assert.equal(cardDragModule.applySavedStackOrder(second, ["a", "b", "c"], ["c", "a", "b"]), second);
+  });
+
   it("moves a single card before the target", () => {
     assert.deepEqual(
       cardDragModule.moveBlockRelative(["a", "b", "c", "d"], ["c"], "a", "before"),
