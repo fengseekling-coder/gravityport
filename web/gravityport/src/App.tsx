@@ -1003,7 +1003,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       selectAllAbortRef.current?.abort()
       pendingSelectAllRef.current = null
       applySelection([], preserve)
-      anchorIndexRef.current = -1
+      anchorIdRef.current = ""
     }
     setLoading(true)
     galleryLoadingRef.current = true
@@ -2908,7 +2908,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   }, [debouncedQuery])
 
   // ── multi-selection ──
-  const anchorIndexRef = useRef<number>(-1)
+  const anchorIdRef = useRef("")
   // Mirror of the current selection so consecutive same-tick interactions
   // (rapid ctrl-clicks) compose instead of reading stale render state. The
   // revision counter rises on every commit; long-running selection work
@@ -2979,7 +2979,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     }
   }, [])
   const focusAssetFromKeyboard = (id: string) => {
-    anchorIndexRef.current = assetsRef.current.findIndex(card => card.id === id)
+    anchorIdRef.current = id
     // Tabbing onto the card the app had focused on its own makes it the user's
     // pick: the ring was already there, but Delete ignored it until now.
     if (id === selectionRef.current.selected && implicitFocusRef.current === id) { applySelection([], id); return }
@@ -3259,9 +3259,10 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   }, [])
   useEffect(() => { spaceDownCardRef.current = null }, [requestedViewKey])
   const selectCard = (id: string, event: { shiftKey: boolean; metaKey: boolean; ctrlKey: boolean }) => {
-    const index = assets.findIndex(a => a.id === id)
-    if (event.shiftKey && anchorIndexRef.current >= 0) {
-      const [from, to] = [Math.min(anchorIndexRef.current, index), Math.max(anchorIndexRef.current, index)]
+    const anchor = event.shiftKey ? assets.findIndex(a => a.id === anchorIdRef.current) : -1
+    if (anchor >= 0) {
+      const index = assets.findIndex(a => a.id === id)
+      const [from, to] = [Math.min(anchor, index), Math.max(anchor, index)]
       const range = assets.slice(from, to + 1).map(a => a.id)
       applySelection(range, replaceSelection(range, selectionRef.current.selected))
       return
@@ -3273,10 +3274,10 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       const base = !current.length && focused === implicitFocusRef.current ? [] : logicalSelection(current, focused)
       const toggled = toggleModifierSelection(base, focused, id)
       applySelection(toggled.selectedIds, toggled.selected)
-      anchorIndexRef.current = index
+      anchorIdRef.current = id
       return
     }
-    anchorIndexRef.current = index
+    anchorIdRef.current = id
     applySelection([], id)
     setDetail(true)
   }
@@ -4318,7 +4319,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         const next = selectionRef.current.selected ? neighbourAssetId(cards, current, e.key) : current
         if (!next) return
         e.preventDefault()
-        anchorIndexRef.current = assets.findIndex(a => a.id === next)
+        anchorIdRef.current = next
         applySelection([], next)
         // The ring and the keyboard focus move together: Space or Enter right
         // after an arrow press acts on the card the ring shows.

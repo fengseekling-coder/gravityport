@@ -430,3 +430,34 @@ describe("App manual stack gestures", () => {
     assert.equal(allowed(), true);
   });
 });
+
+it("Shift selects from the dragged card in its saved position", async () => {
+  const assetsRef = { current: ["A", "B", "C", "D"].map((id, stack_position) => ({ id, stack_position })) };
+  const selectionRef = { current: { selected: "", selectedIds: [] } };
+  const anchor = { current: -1 };
+  const scope = {
+    anchorIndexRef: anchor, anchorIdRef: anchor, selectionRef, assetsRef,
+    applySelection: (selectedIds, selected) => { selectionRef.current = { selectedIds, selected }; },
+    replaceSelection: ids => ids[0], setDetail: () => {},
+  };
+  const select = (id, shiftKey) => appFragment("const selectCard =", "// Select-all takes", {
+    ...scope, assets: assetsRef.current,
+  }, "selectCard")(id, { shiftKey });
+  select("C", false);
+  const writes = [];
+  const drop = appFragment("const runReorderDrop =", "cardDragFinishRef.current =", {
+    ...scope, ...cardDragModule, project: "default", stackId: "stack", stackReorderAllowed: () => true,
+    cardDragMutationRef: {}, viewKeyRef: { current: "stack" }, cardsLiveNow: () => true,
+    setAssets: update => { assetsRef.current = update(assetsRef.current); },
+    reorderStack: async (_project, _stack, ordered, expected) => { writes.push({ ordered, expected }); },
+    scheduleSync: () => {},
+  }, "runReorderDrop");
+  await drop({ cardId: "A", placement: "before" }, { dragIds: ["C"] });
+  select("B", true);
+  assert.deepEqual(selectionRef.current.selectedIds, ["C", "A", "B"]);
+  await drop({ cardId: "C", placement: "before" }, { dragIds: ["D"] });
+  assert.deepEqual(writes, [
+    { expected: ["A", "B", "C", "D"], ordered: ["C", "A", "B", "D"] },
+    { expected: ["C", "A", "B", "D"], ordered: ["D", "C", "A", "B"] },
+  ]);
+});
