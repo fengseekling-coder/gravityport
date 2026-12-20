@@ -152,8 +152,8 @@ function waitForMetadata(video: HTMLVideoElement, timeoutMs: number): Promise<nu
 export type ExtractedVideoPoster = {
   blob: Blob;
   originalName: string;
-  videoWidth: number;
-  videoHeight: number;
+  videoWidth: number | null;
+  videoHeight: number | null;
   duration: number | null;
 };
 
@@ -174,10 +174,7 @@ export async function extractVideoPoster(videoUrl: string, durationHint: number 
   const analysisContext = analysis.getContext("2d", { willReadFrequently: true });
   try {
     if (!analysisContext) return null;
-    const duration = await Promise.race([
-      waitForMetadata(video, SEEK_TIMEOUT_MS).catch(() => 0),
-      new Promise<number>((resolve) => setTimeout(() => resolve(0), SEEK_TIMEOUT_MS)),
-    ]);
+    const duration = await waitForMetadata(video, SEEK_TIMEOUT_MS).catch(() => 0);
     const times = posterSeekTimes(duration > 0 ? duration : durationHint);
     const samples: PosterSample<number>[] = [];
     for (const time of times) {
@@ -214,14 +211,17 @@ export async function extractVideoPoster(videoUrl: string, durationHint: number 
     if (!outputContext) return null;
     outputContext.drawImage(video, 0, 0, output.width, output.height);
     const blob = await new Promise<Blob | null>((resolve) => output.toBlob(resolve, "image/webp", POSTER_OUTPUT_QUALITY));
+    // Optional fields outside the upload API's limits must not cost a
+    // valid poster. Keep the server validation strict for direct callers.
+    const edge = (value: number) => Number.isInteger(value) && value > 0 && value <= 65535 ? value : null;
     return blob && {
       blob,
       // Replacing media assigns a unique new file name, even under the
       // same asset ID. Bind the upload to the URL actually decoded.
       originalName: decodeURIComponent(videoUrl.split(/[?#]/, 1)[0].split("/").pop() || ""),
-      videoWidth: video.videoWidth,
-      videoHeight: video.videoHeight,
-      duration: Number.isFinite(video.duration) && video.duration > 0 ? video.duration : null,
+      videoWidth: edge(video.videoWidth),
+      videoHeight: edge(video.videoHeight),
+      duration: Number.isFinite(video.duration) && video.duration > 0 && video.duration <= 7 * 86400 ? video.duration : null,
     };
   } catch {
     return null;
@@ -229,6 +229,14 @@ export async function extractVideoPoster(videoUrl: string, durationHint: number 
     video.removeAttribute("src");
     video.load();
   }
+}
+
+export function posterParams({ originalName, videoWidth, videoHeight, duration }: ExtractedVideoPoster): URLSearchParams {
+  const params = new URLSearchParams({ originalName });
+  if (videoWidth !== null) params.set("videoWidth", String(videoWidth));
+  if (videoHeight !== null) params.set("videoHeight", String(videoHeight));
+  if (duration !== null) params.set("duration", String(duration));
+  return params;
 }
 
 export type VideoPosterTarget = {

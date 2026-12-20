@@ -174,3 +174,21 @@ it("the poster queue retries a replaced original under the same asset ID", async
     assert.equal(frame.originalName, "A# 1.mkv");
   });
 });
+
+it("a decoded poster survives an overlong duration and out-of-range edge", async (t) => {
+  await withFrame(t, { duration: 604801, videoWidth: 65536 }, async (_queue, _target, { frame }) => {
+    assert.equal(await frame.blob.text(), "frame");
+    assert.equal(frame.duration, null);
+    assert.equal(frame.videoWidth, null);
+    assert.equal(frame.videoHeight, 1080);
+    assert.deepEqual(Object.fromEntries(poster.posterParams(frame)), { originalName: "A# 1.mkv", videoHeight: "1080" });
+  });
+});
+
+it("poster metadata includes the largest valid duration and edge", async (t) => {
+  await withFrame(t, { duration: 604800, videoWidth: 65535 }, async (_queue, _target, { frame }) => {
+    assert.equal(frame.duration, 604800);
+    assert.equal(frame.videoWidth, 65535);
+    assert.equal(poster.posterParams(frame).get("duration"), "604800");
+  });
+});

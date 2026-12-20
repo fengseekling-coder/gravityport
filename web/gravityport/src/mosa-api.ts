@@ -1,6 +1,6 @@
 import { isVideoPath, isVideoUrl } from "./original-display.js"
 import { describeError } from "./error-messages.js"
-import type { ExtractedVideoPoster } from "./video-poster.js"
+import { posterParams, type ExtractedVideoPoster } from "./video-poster.js"
 
 /**
  * GravityPort -> MOSA service boundary.
@@ -1415,9 +1415,9 @@ export async function clearAssetCanvasPositions(
 /** Uploads a renderer-extracted video poster frame; the server re-encodes it
  * to the thumbnail tier and stores it as thumbnails/<id>.webp. Raw-body call
  * for the Blob (requestJson only speaks JSON). */
-export async function uploadVideoPoster(project: string, id: string, { blob: poster, originalName, videoWidth, videoHeight, duration }: ExtractedVideoPoster): Promise<void> {
-  const params = new URLSearchParams({ originalName, videoWidth: String(videoWidth), videoHeight: String(videoHeight) })
-  if (duration !== null) params.set("duration", String(duration))
+export async function uploadVideoPoster(project: string, id: string, frame: ExtractedVideoPoster): Promise<void> {
+  const poster = frame.blob
+  const params = posterParams(frame)
   const endMutation = beginMutation()
   try {
     const result = await fetch(`/api/assets/${e(project)}/${e(id)}/poster?${params}`, {
