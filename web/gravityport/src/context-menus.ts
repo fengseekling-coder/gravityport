@@ -15,6 +15,7 @@ export type MenuEntry =
 
 export type MenuContext = {
   target: "asset" | "stack" | "stack-blank" | "gallery-blank"
+  inViewer: boolean
   scope: "all" | "trash"
   selectionCount: number
   selectionHasStacks: boolean
@@ -124,7 +125,7 @@ export function buildContextMenu(ctx: MenuContext): MenuEntry[] {
     return buildSectionedMenu([
       headingSection,
       [
-        ...(isMultiple ? [] : [{ kind: "item" as const, id: "open-viewer", label: "在查看器中打开", icon: "external" }]),
+        ...(isMultiple || ctx.inViewer ? [] : [{ kind: "item" as const, id: "open-viewer", label: "在查看器中打开", icon: "external" }]),
         { kind: "item" as const, id: "copy-path", label: "复制路径", enLabel: isMultiple ? "Copy paths" : undefined, icon: "link" },
       ],
       [
@@ -163,7 +164,7 @@ function buildAssetMenu(ctx: MenuContext): MenuEntry[] {
   // target === "asset" 调用（堆叠卡走 buildStackMenu，回收站走专属菜单），
   // 所以这里天然不会出现在多选、堆叠卡和回收站里。
   const openSection = isMultiple ? null : [
-    { kind: "item" as const, id: "open-viewer", label: "在查看器中打开", icon: "external" },
+    ...(ctx.inViewer ? [] : [{ kind: "item" as const, id: "open-viewer", label: "在查看器中打开", icon: "external" }]),
     ...(ctx.versionCanvas ? [{ kind: "item" as const, id: "open-version-canvas", label: "查看版本树", icon: "tree" }] : []),
     { kind: "item" as const, id: "show-in-library", label: "在素材库中显示", icon: "folder" },
     { kind: "item" as const, id: "reveal-in-folder", label: ctx.isMac ? "在访达中显示" : "在文件资源管理器中显示", icon: "folder" },

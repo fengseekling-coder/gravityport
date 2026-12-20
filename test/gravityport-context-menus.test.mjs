@@ -39,6 +39,7 @@ before(async () => {
 
 const baseCtx = (overrides = {}) => ({
   target: "asset",
+  inViewer: false,
   scope: "all",
   selectionCount: 1,
   selectionHasStacks: false,
@@ -86,6 +87,17 @@ function assertNoBadSeparators(entries, label) {
   });
 
 describe("context-menus / asset menu", () => {
+  it("the viewer omits only the open-viewer action in both the library and trash", () => {
+    for (const scope of ["all", "trash"]) {
+      const ctx = baseCtx({ scope, versionCanvas: true });
+      const card = idList(buildContextMenu(ctx));
+      const viewer = buildContextMenu({ ...ctx, inViewer: true });
+      assert.ok(card.includes("open-viewer"));
+      assert.deepEqual(idList(viewer), card.filter(id => id !== "open-viewer"));
+      assertNoBadSeparators(viewer, scope);
+    }
+  });
+
   it("single asset: exact entry order and separator positions", () => {
     const entries = buildContextMenu(baseCtx());
     assert.deepEqual(idList(entries), [

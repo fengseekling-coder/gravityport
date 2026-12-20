@@ -5475,10 +5475,11 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   const openAssetMenu = async (clicked: MosaAsset, x: number, y: number) => {
     if (!cardsLiveNow()) return
     const request = ++menuRequestRef.current
+    const inViewer = previewRef.current
     const frozenTarget = captureMenuTarget({
       project, ...currentMenuMoment(), clickedId: clicked.id,
       // The viewer's menu is about the picture on screen alone.
-      selectionIds: !previewRef.current && selectedIds.includes(clicked.id) ? batchIds : [clicked.id],
+      selectionIds: !inViewer && selectedIds.includes(clicked.id) ? batchIds : [clicked.id],
     })
     const ids = frozenTarget.ids
     let offerCanvas = false
@@ -5507,6 +5508,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     const loaded = assets.filter(entry => ids.includes(entry.id))
     const ctx: MenuContext = {
       target: "asset",
+      inViewer,
       scope: active === "回收站" ? "trash" : "all",
       selectionCount: ids.length,
       selectionHasStacks: splitSelectionStacks(ids).stackIds.length > 0,
@@ -5540,6 +5542,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     menuRequestRef.current += 1
     const ctx: MenuContext = {
       target: "stack",
+      inViewer: false,
       scope: "all",
       selectionCount: 0,
       selectionHasStacks: false,
@@ -5575,6 +5578,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       && typeof api?.pasteFromClipboard === "function"
     const ctx: MenuContext = {
       target: inStack ? "stack-blank" : "gallery-blank",
+      inViewer: false,
       scope: active === "回收站" ? "trash" : "all",
       selectionCount: 0,
       selectionHasStacks: false,
