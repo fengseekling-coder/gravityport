@@ -387,7 +387,13 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
           break
         }
         const dropped = new Set(classify.droppedDerivativeIds)
-        const fetchIds = classify.affectedAssetIds.filter(id => !dropped.has(id))
+        const touched = classify.affectedAssetIds.filter(id => !dropped.has(id))
+        // Compaction and unlocked auto-stack insertion can move every member.
+        // The journal names the changed members and covers, not the shifted rows.
+        const renumbered = view.query.sort === "manual" && view.query.stackId && envelope.changes.some(change =>
+          change.entityType === "stack" && change.entityId === view.query.stackId
+          && (change.kind === "stack-members-changed" || change.kind === "stack-cover-changed"))
+        const fetchIds = renumbered ? [...new Set([...touched, ...view.loadedCardIds])] : touched
         if (fetchIds.length > MAX_FETCH_IDS) {
           fallback("too-many-ids", envelope.changes)
           break

@@ -4069,7 +4069,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     cardDragMutationRef.current = true
     try {
       const view = viewKeyRef.current
-      await reorderStack(project, stackId, nextIds)
+      await reorderStack(project, stackId, nextIds, currentIds)
       // A second drag can start before the change feed arrives. Publish the
       // saved order now, unless another view or a newer list already landed.
       if (view === viewKeyRef.current && cardsLiveNow()) {
@@ -4082,7 +4082,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       // instead of leaking the server's validation prose.
       if ((error as { code?: string })?.code === "STACK_ORDER_MISMATCH") {
         notify("堆叠内容已变化，列表已刷新。请重新排序。")
-        scheduleSync()
+        refreshNavigation()
       } else notify(errorMessage(error, language))
     } finally { cardDragMutationRef.current = false }
   }

@@ -1,0 +1,113 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import test, { before } from "node:test";
+import { createSqliteAssetStore } from "../lib/sqlite-asset-store.mjs";
+import { deferTestPathRemoval } from "./test-cleanup.mjs";
+import { appFragment } from "./helpers/app-fragment.mjs";
+
+const root = resolve(import.meta.dirname, "..");
+const project = "default";
+const ids = rows => rows.map(row => row.id);
+let createLibrarySync;
+before(async () => {
+  const out = await mkdtemp(join(tmpdir(), "gp-stack-sync-js-"));
+  deferTestPathRemoval(out, { recursive: true, force: true });
+  execFileSync(join(root, "node_modules/.bin/tsc"), [
+    join(root, "web/gravityport/src/library-sync.ts"), "--outDir", out,
+    "--module", "commonjs", "--target", "es2022", "--skipLibCheck",
+  ]);
+  ({ createLibrarySync } = await import(join(out, "library-sync.js")));
+});
+
+async function fixture(t, members, auto = false) {
+  const dir = await mkdtemp(join(tmpdir(), "gp-stack-sync-"));
+  deferTestPathRemoval(dir, { recursive: true, force: true });
+  const projectRoot = join(dir, "project");
+  const imagePath = join(projectRoot, "generated-images", "fixture.png");
+  await mkdir(join(projectRoot, "generated-images"), { recursive: true });
+  await writeFile(imagePath, Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M/wHwAF/gL+1CBR3wAAAABJRU5ErkJggg==", "base64"));
+  const store = createSqliteAssetStore({ projectRoot, managerDir: join(dir, "data"), libraryDir: join(dir, "library") });
+  t.after(() => store.close());
+  const add = (assetId, index) => store.createAsset({
+    assetId, imagePath, created_at: new Date(Date.UTC(2026, 0, 1, 0, 0, index)).toISOString(),
+    source: auto ? { type: "web-chatgpt", conversation_id: "conv-auto" } : { type: "local-file" },
+  });
+  for (const [index, id] of members.entries()) await add(id, index);
+  const stackId = auto
+    ? (await store.listAssetPage({ projectId: project, collapseStacks: true })).assets[0].stack.id
+    : (await store.createAssetStack(project, members)).id;
+  const scope = {
+    project, stackId, active: "所有素材", debouncedQuery: "", assetType: "all", sortOrder: "newest",
+    scope: "all", mediaKind: "all", source: "", group: "", learningLibraryId: "",
+    assetsRef: { current: [] }, nextCursorRef: { current: null }, viewKeyRef: { current: "stack" },
+    loadGenerationRef: { current: 1 }, syncViewProviderRef: {}, selected: "", preview: false,
+  };
+  const start = "const manualStack =";
+  const buildQuery = appFragment(start, "// ── Review 2-6:", scope, "buildQuery");
+  const gallerySort = buildQuery().sort;
+  appFragment("syncViewProviderRef.current = ():", "syncHooksRef.current =", { ...scope, gallerySort }, "null");
+  const readView = scope.syncViewProviderRef.current;
+  const page = async cursor => {
+    const query = buildQuery(cursor);
+    assert.equal(query.sort, "manual");
+    const result = await store.listAssetStackAssets(query.project, query.stackId, { sort: query.sort, cursor: query.cursor, limit: 100, cardRows: true });
+    scope.assetsRef.current = cursor ? [...scope.assetsRef.current, ...result.assets] : result.assets;
+    scope.nextCursorRef.current = result.page.nextCursor;
+  };
+  await page();
+  const fallbacks = [];
+  const sync = createLibrarySync({
+    readView, readMutationState: () => ({ pending: 0, epoch: 0 }), isPaused: () => false,
+    fetchRevision: () => store.libraryRevision(),
+    fetchChanges: (p, since) => store.listLibraryChangesSince(p, since),
+    fetchRows: (q, assetIds, boundaryCursor) => store.listGalleryRowsForAssets({
+      projectId: q.project, stackId: q.stackId, sort: q.sort, boundaryCursor, cardRows: true,
+    }, assetIds),
+    hooks: () => ({
+      onCommit: commit => { scope.assetsRef.current = commit.cards; },
+      onFallback: reason => fallbacks.push(reason),
+    }),
+  });
+  t.after(() => sync.dispose());
+  await sync.ensureBaseline(project);
+  const reconcile = async () => {
+    assert.equal(readView().query.sort, "manual");
+    sync.schedule();
+    for (let i = 0; sync.stats().inFlight && i < 500; i++) await new Promise(resolve => setTimeout(resolve, 4));
+    assert.equal(sync.stats().inFlight, undefined);
+    assert.equal(sync.stats().lastError, undefined);
+    if (fallbacks.length) {
+      assert.deepEqual(fallbacks.splice(0), ["stack-window"]);
+      await sync.ensureBaseline(project);
+      await page();
+    }
+  };
+  return { store, stackId, add, reconcile, readView, page };
+}
+
+test("manual stack re-reads compacted positions before a later metadata update", async t => {
+  const { store, stackId, reconcile, readView } = await fixture(t, ["A", "M", "Z", "B"]);
+  await store.removeAssetsFromStack(project, stackId, ["M"]);
+  await reconcile();
+  await store.updateMetadata(project, "B", { curation_note: "updated" });
+  await reconcile();
+  assert.deepEqual(ids(readView().cards), ["A", "Z", "B"]);
+  assert.deepEqual(readView().cards.map(row => row.stack_position), [0, 1, 2]);
+});
+
+test("an insertion into an unlocked automatic stack shifts existing positions", async t => {
+  const { add, reconcile, readView } = await fixture(t, ["B", "A", "Z"], true);
+  assert.deepEqual(ids(readView().cards), ["Z", "A", "B"]);
+  await add("X", 3);
+  await reconcile();
+  assert.deepEqual(ids(readView().cards), ["X", "Z", "A", "B"]);
+});
+
+test("a stale permutation cannot overwrite a newer order with the very same members", async t => {
+  const { store, stackId } = await fixture(t, ["A", "Z", "B"]);
+  await assert.rejects(store.reorderAssetStack(project, stackId, ["B", "A", "Z"], ["A", "B", "Z"]), { code: "STACK_ORDER_MISMATCH" });
+  assert.deepEqual(ids((await store.listAssetStackAssets(project, stackId)).assets), ["A", "Z", "B"]);
+});
