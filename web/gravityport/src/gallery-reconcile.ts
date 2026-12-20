@@ -6,7 +6,7 @@
 // loaded gallery window so the result equals what a full window reload would
 // show — same cards, same order, same totals. No React, no DOM.
 
-import { mergeGalleryRow, type AssetPage, type MosaAsset, type MosaLibraryChange } from "./mosa-api"
+import { mergeGalleryRow, type MosaAsset, type MosaLibraryChange } from "./mosa-api"
 
 /** One journaled library change (GET /api/library-changes rows, SSE payloads). */
 export type LibraryChange = MosaLibraryChange
@@ -439,28 +439,6 @@ export function viewerAfterReconcile({
   return { action: "stay", pin: true }
 }
 
-/** A stack refresh reads a bounded prefix. Keep the cached cards beyond it
- * in server order, applying any position compaction without reloading them.
- * Only an explicit membership check can retire a previously loaded card. */
-export function restoreStackWindow(previous: readonly MosaAsset[], page: AssetPage, pin: string): MosaAsset[] {
-  const cached = new Map(previous.map(card => [card.id, card]))
-  for (const card of page.assets) cached.delete(card.id)
-  for (const id of page.window?.removedIds ?? []) cached.delete(id)
-  const pinned = cached.get(pin)
-  for (const id of page.window?.filteredIds ?? []) cached.delete(id)
-  if (!cached.size && !pinned) return page.assets
-  const cards = [...page.assets]
-  for (const { id, position } of page.window?.retained ?? []) {
-    const card = cached.get(id)
-    if (!card) continue
-    cards.push(card.stack_position === position ? card : { ...card, stack_position: position })
-    cached.delete(id)
-  }
-  for (const card of cached.values()) cards.push(card)
-  if (pinned) cards.splice(previous.indexOf(pinned), 0, pinned)
-  return cards
-}
-
 /** Where the gallery's implicit focus (the inspector's card) lands when its
  * card left the list. Follows the same index rule as the viewer; empty list
  * or unknown card clears the focus. */
@@ -555,22 +533,11 @@ export function pageTotalIsCurrent(input: {
  * list is not added twice, and a row this client has removed since the page
  * was requested (`removed`) is not added back: a slow page that was read before
  * the removal must not bring it back to life. */
-export function mergeNextPage(
-  current: readonly MosaAsset[],
-  pageRows: readonly MosaAsset[],
+export function mergeNextPage<T extends { id: string }>(
+  current: readonly T[],
+  pageRows: readonly T[],
   removed: ReadonlySet<string>,
-  stackSort?: string,
-): MosaAsset[] {
+): T[] {
   const seen = new Set(current.map(item => item.id))
-  const added = pageRows.filter(item => !seen.has(item.id) && !removed.has(item.id))
-  const merged = [...current, ...added]
-  // A retained stack tail may straddle the first unseen card. Normal pages
-  // still append without sorting the entire loaded list.
-  if (stackSort && current.length && added.length) {
-    const order = { sort: stackSort, stackView: true }
-    if (compareGalleryNodes(current[current.length - 1], added[0], order) > 0) {
-      merged.sort((a, b) => compareGalleryNodes(a, b, order))
-    }
-  }
-  return merged
+  return [...current, ...pageRows.filter(item => !seen.has(item.id) && !removed.has(item.id))]
 }

@@ -54,7 +54,7 @@ import {
 } from "./gallery-scroll-memory"
 import { deriveEmptyState } from "./empty-state"
 import { describeGroupStats } from "./group-stats"
-import { createLibrarySync, parseRevisionCounter, STACK_WINDOW_LIMIT, type LibrarySyncCommit, type LibrarySyncController, type LibrarySyncHooks, type LibrarySyncView } from "./library-sync"
+import { createLibrarySync, parseRevisionCounter, type LibrarySyncCommit, type LibrarySyncController, type LibrarySyncHooks, type LibrarySyncView } from "./library-sync"
 import { focusAfterRemoval, followedGroupRename, mergeNextPage, pageTotalIsCurrent, removedCardCount, stackViewDead, viewCardTotal, viewerSuccessorAfterRemoval } from "./gallery-reconcile"
 import {
   checkVersionConsistency,
@@ -887,16 +887,13 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   // stays open while syncs run, and its card is pinned/stepped per commit.
   const importingRef = useRef(false)
   const galleryLoadingRef = useRef(false)
+  const stackReloadRef = useRef(false)
   const librarySyncRef = useRef<LibrarySyncController | null>(null)
   if (!librarySyncRef.current) {
     librarySyncRef.current = createLibrarySync({
       hooks: () => syncHooksRef.current as LibrarySyncHooks,
       fetchRevision: project => fetchLibraryRevision(project),
       fetchChanges: (project, since) => fetchLibraryChanges(project, since),
-      fetchStackWindow: (query, options) => {
-        paginationAbortRef.current?.abort()
-        return fetchAssetPage(query, options)
-      },
       fetchRows: (query, assetIds, boundaryCursor, stackIds) => fetchGalleryRows(query, assetIds, boundaryCursor, stackIds),
       readMutationState: () => readMutationState(),
       readView: () => syncViewProviderRef.current(),
@@ -927,9 +924,8 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   const loadGenerationRef = useRef(0)
   useEffect(() => {
     const controller = new AbortController()
-    // A same-view refresh (a sync fallback, the 刷新 menu) must re-fetch the
-    // WHOLE loaded window: collapsing back to the first page would throw away
-    // the user's scrolled pages. Incremental syncs never come through here.
+    // Ordinary refreshes preserve the scrolled pages. A manual stack change
+    // invalidates their positions and starts over from the first page.
     const viewKey = galleryViewKey({ project, active, query: debouncedQuery, sortOrder: gallerySort, assetType, stackId, learnFilterKey })
     const windowRefresh = viewKeyRef.current === viewKey && assetsRef.current.length > GALLERY_PAGE_SIZE
     // Task 152 scroll restore: a real view switch owes the next committed load
@@ -940,6 +936,9 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     // committed view key, not this one: until the new data commits, the grid
     // still shows the outgoing view.
     const isViewSwitch = viewKeyRef.current !== viewKey
+    if (isViewSwitch) stackReloadRef.current = false
+    const stackReload = manualStack && stackReloadRef.current
+    const viewedMember = () => manualStack && !isViewSwitch && previewRef.current ? selectionRef.current.selected : ""
     const revealId = isViewSwitch ? pendingInspectRef.current : ""
     const revealMember = stackId ? revealId : ""
     if (isViewSwitch) {
@@ -1039,11 +1038,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
           ? returning : null
         let page: AssetPage = reuse
           ? { assets: reuse.assets, nextCursor: reuse.nextCursor, total: reuse.total, revision: null, stack: null }
-          : await fetchAssetPage(buildQuery(), {
-            signal: controller.signal,
-            limit: windowRefresh && stackId ? Math.min(STACK_WINDOW_LIMIT, assetsRef.current.length) : GALLERY_PAGE_SIZE,
-            loadedIds: stackId && !isViewSwitch ? assetsRef.current.map(item => item.id) : undefined,
-          })
+          : await fetchAssetPage(buildQuery(), { signal: controller.signal })
         let collected = reuse ? [...reuse.assets] : page.assets
         // Follow-up pages until `target` items are collected — shared by the
         // same-view window refresh and the scroll restore (a remembered view
@@ -1054,14 +1049,19 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
           // gallery to 3,100 items on every same-view SSE refresh. Derive the
           // work budget from the previously loaded window instead, allowing
           // partial/duplicate pages without permitting an unbounded loop.
-          const budget = revealMember ? Math.max(target, page.stack?.count ?? 0) : target
+          const budget = revealMember || viewedMember() ? Math.max(target, page.stack?.count ?? 0) : target
           const maxFollowupPages = Math.max(30, Math.ceil(budget / GALLERY_PAGE_SIZE) * 2)
           const seenIds = new Set(collected.map(item => item.id))
           const seenCursors = new Set<string>()
           let cursor: string | undefined = page.nextCursor ?? undefined
           let followupPages = 0
-          // A search result can point past the first page of its stack.
-          while (cursor && (collected.length < target || (revealMember && !seenIds.has(revealMember)))) {
+          // The viewer can move or close while pages arrive. Only the end
+          // of the list proves a missing viewed member actually left.
+          const needsMember = () => {
+            const id = revealMember || viewedMember()
+            return id && !seenIds.has(id)
+          }
+          while (cursor && (collected.length < target || needsMember())) {
             if (followupPages >= maxFollowupPages || seenCursors.has(cursor)) {
               throw new Error("Gallery refresh pagination could not restore the previously loaded window")
             }
@@ -1083,7 +1083,9 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
             cursor = page.nextCursor ?? undefined
           }
         }
-        if (windowRefresh && !stackId) {
+        if (stackReload) {
+          if (viewedMember()) await followUpPages(GALLERY_PAGE_SIZE)
+        } else if (windowRefresh || viewedMember()) {
           await followUpPages(Math.max(assetsRef.current.length, GALLERY_PAGE_SIZE))
         } else if (isViewSwitch && !reuse) {
           const remembered = scrollMemoryRef.current.get(viewKey)
@@ -1122,9 +1124,6 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         // a member that left the view is dropped, off-page members are kept
         // (no information about them changed).
         const previousIds = new Set(assetsRef.current.map(item => item.id))
-        if (stackId && !isViewSwitch && librarySyncRef.current) {
-          collected = librarySyncRef.current.restoreStackWindow(page)
-        }
         // The displayed view becomes this key only now — scroll recording and
         // restore consumption key off it, so anything still in flight files
         // under the outgoing view.
@@ -1140,6 +1139,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         setAssets(old => keepLoadedTexts(old, collected, stale))
         setNextCursor(page.nextCursor)
         setPageTotal(page.total)
+        stackReloadRef.current = false
         loadGenerationRef.current += 1
         // The list now comes straight from the server: nothing this client
         // removed earlier can reappear in it, so the page filter starts over.
@@ -1167,9 +1167,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         const keepUnselectedForLearn = Boolean(learnFilterKey) || suppressLearnAutoFocusRef.current
         suppressLearnAutoFocusRef.current = false
         const firstCardFallback = keepUnselectedForLearn ? "" : collected[0]?.id
-        // An incomplete journal takes the full-load path. Use the same
-        // neighbor as a membership commit if the viewed member disappeared.
-        const neighbor = stackId && !isViewSwitch && previewRef.current && !pruned.selected
+        const neighbor = viewedMember() && !validIds.has(kept.selected)
           ? focusAfterRemoval([...previousIds], [...validIds], kept.selected) : ""
         if (neighbor) {
           applySelection(pruned.selectedIds.includes(neighbor) ? pruned.selectedIds : [], neighbor)
@@ -2211,7 +2209,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   const loadNextPage = async (): Promise<NextPageResult> => {
     const requestCursor = nextCursorRef.current
     if (!requestCursor) return { status: "end" }
-    if (loadingMoreRef.current || galleryLoadingRef.current || librarySyncRef.current?.readingStackWindow()) return { status: "busy" }
+    if (loadingMoreRef.current || galleryLoadingRef.current) return { status: "busy" }
     // The request is pinned to the view it was issued for: a project, search,
     // filter or sort change (or a same-view window reload) aborts it outright
     // and the post-await checks discard anything that still slipped through,
@@ -2228,15 +2226,14 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     try {
       // Every page asks for the view's count: the check below takes it when it
       // is current, so the count does not wait for the live sync.
-      const request = buildQuery(requestCursor)
-      const page = await fetchAssetPage(request, { cursor: requestCursor, signal: controller.signal })
+      const page = await fetchAssetPage(buildQuery(requestCursor), { cursor: requestCursor, signal: controller.signal })
       if (controller.signal.aborted || viewKeyRef.current !== requestViewKey
         || loadGenerationRef.current !== requestGeneration) return { status: "stale" }
       // Compute outside setState: the updater runs at render time, long after
       // the viewer needs the merged list to step across the boundary. Rows this
       // client has since removed never come back with a page that was already
       // on its way.
-      const merged = mergeNextPage(assetsRef.current, page.assets, removedLocallyRef.current, request.stackId ? request.sort : undefined)
+      const merged = mergeNextPage(assetsRef.current, page.assets, removedLocallyRef.current)
       assetsRef.current = merged
       nextCursorRef.current = page.nextCursor
       // A complete row read meanwhile, not yet in assetsRef, keeps its texts.
@@ -3152,15 +3149,6 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     const previousIds = assetsRef.current.map(item => item.id)
     const previousIdSet = new Set(previousIds)
     const followed = (id: string) => commit.replacedStackCards[id] ?? id
-    if (commit.nextCursor !== undefined) {
-      // Invalidate every page issued against the old positions before
-      // publishing the replacement prefix, including an exhausted cursor.
-      loadGenerationRef.current += 1
-      removedLocallyRef.current.clear()
-      assetsRef.current = commit.cards
-      nextCursorRef.current = commit.nextCursor
-      setNextCursor(commit.nextCursor)
-    }
     // A complete row read meanwhile, not yet in assetsRef, keeps its texts.
     setAssets(old => keepLoadedTexts(old, commit.cards))
     if (commit.pageTotal != null) setPageTotal(commit.pageTotal)
@@ -3260,6 +3248,10 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     // the fresh-stats liveness check would then exit to 所有素材, losing the
     // follow the incremental path keeps. Jump to the new name, then reload.
     onFallback: (reason, changes) => {
+      if (manualStack) {
+        stackReloadRef.current = true
+        paginationAbortRef.current?.abort()
+      }
       if (changes && !stackId && active.startsWith("group:")) {
         const target = followedGroupRename(changes, active.slice("group:".length))
         if (target) goTo({ active: `group:${target}` }, { replace: true })
@@ -3784,7 +3776,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   // its canonical order (no search term, "all" types, no pending page): the
   // PATCH replaces the whole order, and a partial view would drop the tail.
   const stackReorderAllowed = () => {
-    if (!manualStack || query.trim() || previewRef.current || !cardsLiveNow()) return false
+    if (!manualStack || query.trim() || previewRef.current || stackReloadRef.current || !cardsLiveNow()) return false
     if (importingRef.current || galleryLoadingRef.current || !librarySyncRef.current?.canReorderStack()) return false
     if (nextCursor) return false
     return assets.length === (pageTotal ?? assets.length)
@@ -4965,8 +4957,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       if (merged && merged.length > visible.length
         && previewRef.current && viewerSessionRef.current === session && navigateSeqRef.current === seq
         && selectionRef.current.selected === fromId && !deletingRef.current && !permanentDeleteRef.current) {
-        const from = merged.findIndex(card => card.id === fromId)
-        if (from >= 0 && merged[from + 1]) focusAsset(merged[from + 1].id)
+        focusAsset(merged[visible.length].id)
       }
       return
     }

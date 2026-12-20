@@ -14,15 +14,18 @@ import { appFragment } from "./helpers/app-fragment.mjs";
 const root = resolve(import.meta.dirname, "..");
 const project = "default";
 const ids = rows => rows.map(row => row.id);
-let createLibrarySync, parseRevisionCounter, gallery, selection;
+let createLibrarySync, parseRevisionCounter, gallery, selection, api, cardDrag;
 before(async () => {
   const out = await mkdtemp(join(tmpdir(), "gp-stack-sync-js-"));
   deferTestPathRemoval(out, { recursive: true, force: true });
   execFileSync(join(root, "node_modules/.bin/tsc"), [
-    join(root, "web/gravityport/src/library-sync.ts"), join(root, "web/gravityport/src/selection.ts"), "--outDir", out,
+    join(root, "web/gravityport/src/library-sync.ts"), join(root, "web/gravityport/src/selection.ts"),
+    join(root, "web/gravityport/src/card-drag.ts"), "--outDir", out,
     "--module", "commonjs", "--target", "es2022", "--skipLibCheck",
   ]);
   ({ createLibrarySync, parseRevisionCounter } = await import(join(out, "library-sync.js")));
+  api = await import(join(out, "mosa-api.js"));
+  cardDrag = await import(join(out, "card-drag.js"));
   gallery = await import(join(out, "gallery-reconcile.js"));
   selection = await import(join(out, "selection.js"));
 });
@@ -37,7 +40,7 @@ async function fixture(t, members, auto = false, limit = 100, assetType = "all")
   const store = createSqliteAssetStore({ projectRoot, managerDir: join(dir, "data"), libraryDir: join(dir, "library") });
   t.after(() => store.close());
   const add = (assetId, index) => store.createAsset({
-    assetId, imagePath, created_at: new Date(Date.UTC(2026, 0, 1, 0, 0, index)).toISOString(),
+    assetId, imagePath, created_at: new Date(Date.UTC(2026, 0, 1) + index * 1000).toISOString(),
     source: auto ? { type: "web-chatgpt", conversation_id: "conv-auto" } : { type: "local-file" },
   });
   for (const [index, id] of members.entries()) await add(id, index);
@@ -59,15 +62,21 @@ async function fixture(t, members, auto = false, limit = 100, assetType = "all")
   const readView = () => ({
     ...scope.syncViewProviderRef.current(), viewedId: selectionRef.current.selected, viewerOpen: previewRef.current,
   });
-  const fetchAssetPage = async (query, { cursor, limit: count = limit, loadedIds } = {}) => {
-    assert.equal(query.sort, assetType === "image" ? "newest" : "manual");
-    assert.equal(query.mediaKind, scope.mediaKind);
-    assert.equal(query.cursor, cursor);
-    const params = new URLSearchParams({ fields: "card", sort: query.sort, limit: count, mediaKind: query.mediaKind, q: query.q });
-    if (cursor) params.set("cursor", cursor);
-    const result = await stackRequest(store, query.stackId, params, loadedIds);
-    return { assets: result.assets, ...result.page, revision: result.revision, stack: result.stack };
-  };
+  const requests = [];
+  t.mock.method(globalThis, "fetch", async (input, init) => {
+    const url = new URL(input, "http://test.invalid");
+    assert.equal(url.pathname, `/api/asset-stacks/${stackId}/assets`);
+    assert.equal(url.searchParams.get("sort"), gallerySort);
+    assert.equal(url.searchParams.get("mediaKind") || "all", scope.mediaKind);
+    assert.equal(init?.method ?? "GET", "GET");
+    assert.equal(init?.body, undefined);
+    requests.push(url);
+    let result;
+    const res = { setHeader() {}, end(body) { result = body; } };
+    await handleAssetRoute({ req: { method: "GET" }, res, url, context: { store } });
+    return new Response(result, { status: res.statusCode });
+  });
+  const fetchAssetPage = (query, options) => api.fetchAssetPage(query, { limit, ...options });
   const initial = await fetchAssetPage(buildQuery());
   scope.assetsRef.current = initial.assets;
   scope.nextCursorRef.current = initial.nextCursor;
@@ -79,62 +88,81 @@ async function fixture(t, members, auto = false, limit = 100, assetType = "all")
     setPageTotal: count => { total = count; },
     keepLoadedTexts: (_, cards) => cards, paginationAbortRef, removedLocallyRef: { current: new Set() },
   };
-  const details = [];
-  const applySyncCommit = appFragment("const applySyncCommit =", "// Per-render wiring:", {
-    ...scope, ...setters, selectionRef, previewRef, pruneSelection: selection.pruneSelection,
+  requests.length = 0;
+  const delays = {};
+  const fallbacks = [];
+  const commits = [];
+  const galleryLoadingRef = { current: false };
+  const stackReloadRef = { current: false };
+  const shared = {
+    ...scope, ...setters, gallerySort, manualStack: gallerySort === "manual", buildQuery,
+    galleryLoadingRef, stackReloadRef, selectionRef, previewRef, pruneSelection: selection.pruneSelection,
     focusAfterRemoval: gallery.focusAfterRemoval, stackViewDead: gallery.stackViewDead,
     selectAllInFlightRef: {}, pendingSelectAllRef: { current: null }, implicitFocusRef: {},
     applySelection: (selectedIds, selected) => { selectionRef.current = { selectedIds, selected }; },
     focusAsset: id => { selectionRef.current.selected = id; },
     setPreview: open => { previewRef.current = open; },
     refreshNavigationStatsRef: { current() {} },
-    textEpochRef: {}, trackDetailRequest() {}, fetchAsset: async (_, id) => { details.push(id); return { id }; },
+    textEpochRef: {}, trackDetailRequest() {}, fetchAsset: async (_, id) => ({ id }),
     staleTextKeysRef: {}, mergeDetailAnswer: item => item,
-  }, "applySyncCommit");
-  const fallbacks = [];
-  const commits = [];
-  const reorderDuringRead = [];
-  const windows = [];
-  const delays = {};
+    importingRef: {}, query: "", cardsLiveNow: () => true,
+  };
+  const applySyncCommit = appFragment("const applySyncCommit =", "// Per-render wiring:", shared, "applySyncCommit");
+  let loading, loadError;
+  const syncHooksRef = {};
+  appFragment("syncHooksRef.current = {", "refreshNavigationStatsRef.current =", {
+    ...shared, syncHooksRef, applySyncCommit, reloadWithFreshTexts: () => { loading = reload(); },
+  }, "null");
   const sync = createLibrarySync({
-    readView, readMutationState: () => ({ pending: 0, epoch: 0 }), isPaused: () => false,
+    readView, readMutationState: () => ({ pending: 0, epoch: 0 }), isPaused: () => galleryLoadingRef.current,
     fetchRevision: () => store.libraryRevision(),
     fetchChanges: (p, since) => store.listLibraryChangesSince(p, since),
-    fetchStackWindow: async (query, options) => {
-      windows.push(options.limit);
-      reorderDuringRead.push(sync.canReorderStack());
-      const result = await fetchAssetPage(query, options);
-      await delays.window;
-      return result;
-    },
-    fetchRows: (q, assetIds, boundaryCursor) => {
-      reorderDuringRead.push(sync.canReorderStack());
-      return store.listGalleryRowsForAssets({
-        projectId: q.project, stackId: q.stackId, sort: q.sort, boundaryCursor, cardRows: true,
-      }, assetIds);
-    },
+    fetchRows: (q, assetIds, boundaryCursor) => store.listGalleryRowsForAssets({
+      projectId: q.project, stackId: q.stackId, sort: q.sort, mediaKind: q.mediaKind, query: q.query, boundaryCursor, cardRows: true,
+    }, assetIds),
     hooks: () => ({
       onCommit: commit => { commits.push(commit); applySyncCommit(commit); },
-      onFallback: reason => fallbacks.push(reason),
+      onFallback: (reason, changes) => {
+        fallbacks.push(reason);
+        syncHooksRef.current.onFallback(reason, changes);
+      },
     }),
   });
+  shared.librarySyncRef = { current: sync };
   t.after(() => sync.dispose());
   await sync.ensureBaseline(project);
+  // Run the actual same-view load effect, including the selection and revision commit.
+  const reload = () => appFragment("const viewKey = galleryViewKey(", "    void run()", {
+    ...shared, controller: new AbortController(), GALLERY_PAGE_SIZE: limit, galleryViewKey: () => "stack", learnFilterKey: "",
+    selectionViewKeyRef: { current: "stack" }, committedViewKeyRef: {}, lastGoodProjectRef: { current: project },
+    suppressLearnAutoFocusRef: {}, firstPageOkRef: { current: true },
+    setLoading() {}, setLoadError: value => { loadError = value; }, setCardsViewKey() {},
+    fetchAssetPage: async (...args) => {
+      const result = await fetchAssetPage(...args);
+      await delays.reload;
+      return result;
+    },
+  }, "run()");
   const page = appFragment("const loadNextPage =", "const fetchNextPage =", {
-    ...scope, ...setters, buildQuery, parseRevisionCounter,
+    ...shared, parseRevisionCounter,
     fetchAssetPage: async (...args) => { const result = await fetchAssetPage(...args); await delays.page; return result; },
     mergeNextPage: gallery.mergeNextPage, pageTotalIsCurrent: gallery.pageTotalIsCurrent,
-    librarySyncRef: { current: sync }, readMutationState: () => ({ epoch: 0 }),
-    loadingMoreRef: {}, galleryLoadingRef: {}, setLoadingMore() {},
+    readMutationState: () => ({ epoch: 0 }), loadingMoreRef: {}, setLoadingMore() {},
     notify: assert.fail, errorMessage: error => error.message, language: "zh",
   }, "loadNextPage");
   const reconcile = async () => {
-    assert.equal(readView().query.sort, assetType === "image" ? "newest" : "manual");
     sync.schedule();
-    for (let i = 0; sync.stats().inFlight && i < 500; i++) await new Promise(resolve => setTimeout(resolve, 4));
+    for (let i = 0; i < 500 && (sync.stats().inFlight || loading); i++) {
+      if (loading) {
+        await loading;
+        loading = null;
+        assert.ifError(loadError?.error);
+      }
+      await new Promise(resolve => setTimeout(resolve, 4));
+    }
     assert.equal(sync.stats().inFlight, undefined);
     assert.equal(sync.stats().lastError, undefined);
-    assert.deepEqual(fallbacks, [], "must commit the window directly without a fallback reload");
+    assert.equal(galleryLoadingRef.current, false);
   };
   const view = id => {
     if (id) selectionRef.current.selected = id;
@@ -142,26 +170,53 @@ async function fixture(t, members, auto = false, limit = 100, assetType = "all")
     if (!id) sync.releaseViewer();
   };
   const drag = () => appFragment("const stackReorderAllowed =", "const flushCardDragMove =", {
-    manualStack: assetType === "all", query: "", cardsLiveNow: () => true, librarySyncRef: { current: sync },
-    importingRef: {}, galleryLoadingRef: {}, previewRef, nextCursor: readView().nextCursor,
-    pageTotal: total, assets: readView().cards,
+    ...shared, nextCursor: readView().nextCursor, pageTotal: total, assets: readView().cards,
   }, "stackReorderAllowed()");
-  return { store, stackId, add, reconcile, readView, page, reorderDuringRead, sync, windows, commits, details, delays, view, drag, total: () => total };
+  const next = () => appFragment("const navigateAsset =", "// The inspector's heart", {
+    ...shared, selected: readView().viewedId, viewerList: readView().cards, nextCursor: readView().nextCursor,
+    viewerSessionRef: {}, navigateSeqRef: { current: 0 }, crossingPageRef: {}, deletingRef: {}, permanentDeleteRef: {},
+    fetchNextPage: async () => (await page()).merged,
+  }, "navigateAsset(1)");
+  const drop = appFragment("const runReorderDrop =", "cardDragFinishRef.current =", {
+    ...shared, applySavedStackOrder: cardDrag.applySavedStackOrder, moveBlockRelative: cardDrag.moveBlockRelative,
+    stackReorderAllowed: drag, cardDragMutationRef: {},
+    reorderStack: (...args) => store.reorderAssetStack(...args), scheduleSync: sync.schedule,
+  }, "runReorderDrop");
+  return { store, stackId, add, imagePath, reconcile, readView, page, sync, requests, commits, fallbacks, delays,
+    view, drag, next, drop, reload, total: () => total };
 }
 
-test("membership sync blocks writes but a confirmed drag need not wait for the matching rows", async t => {
-  const { store, stackId, reconcile, readView, reorderDuringRead, sync } = await fixture(t, ["A", "M", "Z", "B"]);
-  await store.removeAssetsFromStack(project, stackId, ["M"]);
-  await reconcile();
-  assert.deepEqual(reorderDuringRead, [false]);
-  assert.equal(sync.canReorderStack(), true);
-  await store.reorderAssetStack(project, stackId, ["B", "A", "Z"], ["A", "Z", "B"]);
-  // Simulate the already acknowledged order being displayed before the push.
-  const { cards } = readView();
-  cards.unshift(cards.pop());
-  await reconcile();
-  assert.deepEqual(reorderDuringRead, [false, true]);
+test("A2: lock through reload, then base the next drag on the saved order and retain it on refresh", async t => {
+  const h = await fixture(t, ["A", "B", "C"]);
+  const check = async expected => {
+    assert.deepEqual(ids(h.readView().cards), expected);
+    assert.deepEqual(ids((await h.store.listAssetStackAssets(project, h.stackId)).assets), expected);
+  };
+  let release;
+  h.delays.reload = new Promise(resolve => { release = resolve; });
+  await h.drop({ cardId: "A", placement: "before" }, { dragIds: ["C"] });
+  await waitForReload(h);
+  assert.equal(h.drag(), false);
+  await h.drop({ cardId: "C", placement: "before" }, { dragIds: ["B"] });
+  await check(["C", "A", "B"]);
+  release();
+  await h.reconcile();
+  assert.equal(h.drag(), true);
+  await check(["C", "A", "B"]);
+  await h.drop({ cardId: "C", placement: "before" }, { dragIds: ["B"] });
+  await h.reconcile();
+  await check(["B", "C", "A"]);
+  await h.reload();
+  await h.reconcile();
+  await check(["B", "C", "A"]);
+  assert.deepEqual(h.fallbacks, ["stack-changed", "stack-changed"]);
 });
+
+async function waitForReload(h) {
+  for (let i = 0; i < 200 && !h.requests.length; i++) await new Promise(resolve => setTimeout(resolve, 4));
+  assert.equal(h.requests.length, 1);
+  assert.equal(h.sync.stats().paused, 1);
+}
 
 test("manual stack re-reads compacted positions before a later metadata update", async t => {
   const { store, stackId, reconcile, readView } = await fixture(t, ["A", "M", "Z", "B"]);
@@ -195,12 +250,12 @@ test("a stale permutation cannot overwrite a newer order with the very same memb
 
 test("manual pagination refreshes the cursor when the next row moves onto its boundary", async t => {
   const members = Array.from({ length: 102 }, (_, i) => "id" + (500 - i));
-  const { store, stackId, reconcile, readView, page, reorderDuringRead } = await fixture(t, members);
+  const { store, stackId, reconcile, readView, page, requests } = await fixture(t, members);
   assert.equal(readView().cards.length, 100);
   const oldCursor = readView().nextCursor;
   await store.removeAssetsFromStack(project, stackId, ["id499"]);
   await reconcile();
-  assert.deepEqual(reorderDuringRead, [false], "one guarded window read");
+  assert.equal(requests.length, 1);
   assert.notEqual(readView().nextCursor, oldCursor);
   assert.ok(readView().nextCursor);
   assert.equal((await page()).status, "merged");
@@ -219,42 +274,15 @@ test("reconcile also repairs an exhausted stale cursor if pagination won the rac
   assert.deepEqual(ids(readView().cards), members.filter(id => id !== "id499"));
 });
 
-async function stackRequest(store, stackId, params, loadedIds) {
-  let result;
-  const res = { setHeader() {}, end(body) { result = JSON.parse(body); } };
-  await handleAssetRoute({
-    req: loadedIds ? Object.assign(Readable.from([Buffer.from(JSON.stringify({ loadedIds }))]), {
-      method: "POST", headers: { "content-type": "application/json" },
-    }) : { method: "GET" }, res, context: { store },
-    url: new URL(`http://test.invalid/api/asset-stacks/${stackId}/assets${loadedIds ? "/window" : ""}?${params}`),
-  });
-  assert.equal(res.statusCode, 200);
-  return result;
-}
-
-test("one bounded stack card window can exceed 250 without raising ordinary page limits", async t => {
-  const members = Array.from({ length: 251 }, (_, i) => "id" + (500 - i));
-  const { store, stackId } = await fixture(t, members);
-  const page = await stackRequest(store, stackId, "fields=card&sort=manual&limit=99999");
-  assert.equal(page.assets.length, 251);
-  assert.equal(page.page.limit, 10000);
-  assert.equal(page.page.nextCursor, null);
-  assert.deepEqual(ids(page.assets), members);
-  const full = await stackRequest(store, stackId, "sort=manual&limit=99999");
-  assert.equal(full.assets.length, 250);
-  assert.ok(full.page.nextCursor);
-  const tail = await stackRequest(store, stackId, "fields=card&sort=manual&limit=99999&cursor=" + encodeURIComponent(full.page.nextCursor));
-  assert.equal(tail.page.limit, 250);
-});
-
 for (const pageFirst of [true, false]) {
-  test(`removing the viewed boundary member restores the real tail (page first: ${pageFirst})`, async t => {
+  test(`${pageFirst ? "M-R2-1" : "M-R2-2"}: removing the viewed boundary member restores the real tail (page first: ${pageFirst})`, async t => {
     const members = Array.from({ length: 101 }, (_, i) => "id" + (500 - i));
     const h = await fixture(t, members);
     h.view("id401");
     await h.store.removeAssetsFromStack(project, h.stackId, ["id401"]);
     if (pageFirst) {
-      assert.equal((await h.page()).status, "merged");
+      await h.next();
+      assert.equal(h.readView().viewedId, "id401");
       assert.equal(h.readView().nextCursor, null);
     }
     await h.reconcile();
@@ -268,15 +296,15 @@ for (const pageFirst of [true, false]) {
     assert.equal(h.total(), 100);
     assert.equal(h.readView().nextCursor, null);
     assert.equal(h.drag(), true);
-    assert.deepEqual(h.windows, [100]);
-    assert.deepEqual(h.reorderDuringRead, [false]);
+    assert.deepEqual(h.fallbacks, ["stack-changed"]);
   });
 }
 
-test("a newer insertion ahead of a filtered page keeps the viewed boundary member", async t => {
+test("M-R3-1 A: a newer insertion ahead of a filtered page keeps the viewed boundary member", async t => {
   const members = Array.from({ length: 101 }, (_, i) => "id" + (100 + i));
   const h = await fixture(t, members, false, 100, "image");
   assert.equal(h.readView().cards.at(-1).id, "id101");
+  assert.equal(h.readView().cards.length, 100);
   assert.ok(h.readView().nextCursor);
   h.view("id101");
   await h.add("id201", 101);
@@ -285,6 +313,7 @@ test("a newer insertion ahead of a filtered page keeps the viewed boundary membe
   assert.equal(h.readView().viewedId, "id101");
   assert.deepEqual(h.commits[0].viewer, { action: "stay" });
   assert.deepEqual(h.commits[0].removedIds, []);
+  assert.equal(h.readView().cards.length, 101);
   assert.equal(h.readView().cards.at(-1).id, "id101");
   assert.equal(h.total(), 102);
   assert.ok(h.readView().nextCursor);
@@ -292,127 +321,90 @@ test("a newer insertion ahead of a filtered page keeps the viewed boundary membe
   assert.equal((await h.page()).status, "merged");
   assert.deepEqual(ids(h.readView().cards), ["id201", ...members.reverse()]);
   assert.equal(h.readView().nextCursor, null);
-  assert.equal(h.windows.length, 1);
+  assert.deepEqual(h.fallbacks, []);
 });
 
-test("a same-stack reload retains off-window members and stops its cursor at the first gap", async t => {
-  const h = await fixture(t, ["A", "B", "C", "D", "E", "F", "G"]);
-  const old = h.readView().cards.filter(card => card.id !== "E" && card.id !== "G");
-  await h.store.removeAssetsFromStack(project, h.stackId, ["B"]);
-  const result = await stackRequest(h.store, h.stackId, "fields=card&sort=manual&limit=2", ids(old));
-  const page = { assets: result.assets, ...result.page };
-  assert.deepEqual(ids(page.assets), ["A", "C"]);
-  assert.deepEqual(page.window.removedIds, ["B"]);
-  h.readView().cards.splice(0, h.readView().cards.length, ...old);
-  const restored = appFragment("const previousIds = new Set(assetsRef.current.map", "// The displayed view", {
-    stackId: h.stackId, isViewSwitch: false, assetsRef: { current: old }, librarySyncRef: { current: h.sync },
-    page, collected: page.assets,
-  }, "collected");
-  assert.deepEqual(ids(restored), ["A", "C", "D", "F"]);
-  assert.equal(gallery.focusAfterRemoval(ids(old), ids(restored), "F"), "F");
-  const tail = await stackRequest(h.store, h.stackId, "fields=card&sort=manual&cursor=" + encodeURIComponent(page.nextCursor));
-  assert.deepEqual(ids(tail.assets), ["E", "F", "G"]);
-  const merged = gallery.mergeNextPage(restored, tail.assets, new Set(), "manual");
-  assert.deepEqual(ids(merged), ["A", "C", "D", "E", "F", "G"]);
-  assert.deepEqual(merged.map(row => row.stack_position), [0, 1, 2, 3, 4, 5]);
-  const focused = [];
-  const navigate = appFragment("const navigateAsset =", "// The inspector's heart", {
-    viewerList: restored, selected: "F", nextCursor: page.nextCursor, viewerSessionRef: { current: 1 },
-    navigateSeqRef: { current: 0 }, crossingPageRef: {}, fetchNextPage: async () => merged,
-    previewRef: { current: true }, selectionRef: { current: { selected: "F" } },
-    deletingRef: {}, permanentDeleteRef: {}, focusAsset: id => focused.push(id),
-  }, "navigateAsset");
-  await navigate(1);
-  assert.deepEqual(focused, ["G"]);
-});
-
-test("a stack reload distinguishes filtered members from actual removals", async t => {
-  const h = await fixture(t, ["A", "B", "C", "D"]);
-  await h.store.removeAssetsFromStack(project, h.stackId, ["B"]);
-  const result = await stackRequest(h.store, h.stackId, "fields=card&favorite=1", ["A", "B", "C", "D"]);
-  const page = { assets: result.assets, ...result.page };
-  assert.deepEqual(page.window.removedIds, ["B"]);
-  assert.deepEqual(page.window.filteredIds, ["A", "C", "D"]);
-  assert.deepEqual(h.sync.restoreStackWindow(page), []);
-  h.view("C");
-  assert.deepEqual(ids(h.sync.restoreStackWindow(page)), ["C"]);
-  assert.equal(h.sync.isPinned("C"), true);
-});
-
-test("removing the viewed member beyond 10000 keeps its actual neighbor and the surviving tail", async t => {
-  const h = await fixture(t, ["id1", "id2"]);
-  const { cards } = h.readView();
-  // Bulk seed the rest of the loaded stack without 11,998 individual imports.
-  const db = new Database(h.store.databasePath);
-  try {
-    const add = db.prepare(`INSERT INTO assets
-      (project_id, id, asset, original_path, content_sha256, prompt, skill, style, ratio, business_fields_json,
-       theme, source_type, source_json, metadata_json, search_text, created_at, updated_at)
-      VALUES ('default', @id, @id, '', '', '', '', '', '', '{}', '', 'local-file', '{}', '{}', '', '', '')`);
-    const member = db.prepare(`INSERT INTO asset_stack_members (project_id, stack_id, asset_id, position, added_at)
-      VALUES ('default', ?, ?, ?, '')`);
-    db.transaction(() => {
-      for (let i = 3; i <= 12000; i++) {
-        const id = "id" + i;
-        add.run({ id });
-        member.run(h.stackId, id, i - 1);
-        cards.push({ id, stack_position: i - 1 });
-      }
-    })();
-  } finally {
-    db.close();
-  }
-  const before = ids(h.readView().cards);
-  h.view("id11999");
-  await h.store.removeAssetsFromStack(project, h.stackId, ["id11999"]);
+test("M4: another client removes Z, the old cursor is empty, and Y becomes draggable on close", async t => {
+  const members = [...Array.from({ length: 99 }, (_, i) => "id" + i), "Z", "Y"];
+  const h = await fixture(t, members);
+  h.view("Z");
+  await h.store.removeAssetsFromStack(project, h.stackId, ["Z"]);
+  assert.ok(await h.store.getAsset(project, "Z"));
+  await h.next();
+  assert.equal(h.readView().nextCursor, null);
+  assert.equal(h.readView().cards.at(-1).id, "Z");
   await h.reconcile();
-  assert.deepEqual(h.windows, [10000]);
-  assert.equal(h.readView().viewedId, "id12000");
-  assert.deepEqual(h.commits[0].viewer, { action: "move", id: "id12000" });
-  assert.deepEqual(h.commits[0].removedIds, ["id11999"]);
-  assert.equal(h.total(), 11999);
+  assert.equal(h.readView().viewedId, "Y");
   h.view("");
   await h.reconcile();
-  assert.deepEqual(ids(h.readView().cards), before.filter(id => id !== "id11999"));
+  assert.deepEqual(ids(h.readView().cards), members.filter(id => id !== "Z"));
   assert.equal(h.readView().nextCursor, null);
-  assert.deepEqual(h.windows, [10000]);
+  assert.equal(h.drag(), true);
 });
 
-test("a membership-only cover change does not refetch the surviving viewer's detail", async t => {
+test("manual stack changes coalesce, retain a member moved beyond page one and step back after trash", async t => {
+  const h = await fixture(t, ["A", "B", "C", "D"], false, 3);
+  h.view("B");
+  await h.add("E", 5);
+  await h.store.addAssetsToStack(project, h.stackId, ["E"]);
+  await h.store.reorderAssetStack(project, h.stackId, ["A", "C", "D", "E", "B"], ["A", "B", "C", "D", "E"]);
+  h.sync.schedule();
+  h.sync.schedule();
+  await h.reconcile();
+  assert.deepEqual(h.fallbacks, ["stack-changed"]);
+  assert.equal(h.readView().viewedId, "B");
+  assert.deepEqual(ids(h.readView().cards), ["A", "C", "D", "E", "B"]);
+  await h.store.deleteAsset(project, "B");
+  await h.reconcile();
+  assert.equal(h.readView().viewedId, "E");
+  assert.deepEqual(ids(h.readView().cards), ["A", "C", "D", "E"]);
+  assert.equal(h.fallbacks.length, 2);
+});
+
+test("an incomplete journal uses the same neighbor rule", async t => {
   const h = await fixture(t, ["A", "B", "C", "D"]);
   h.view("B");
-  await h.store.removeAssetsFromStack(project, h.stackId, ["A"]);
+  await h.store.removeAssetsFromStack(project, h.stackId, ["B"]);
+  t.mock.method(h.store, "listLibraryChangesSince", async () => ({ complete: false, changes: [] }), { times: 1 });
   await h.reconcile();
-  h.view("");
-  await h.reconcile();
-  assert.deepEqual(h.windows, [100]);
-  assert.deepEqual(h.details, []);
-  assert.equal(h.readView().viewedId, "B");
+  assert.deepEqual(h.fallbacks, ["incomplete"]);
+  assert.equal(h.readView().viewedId, "C");
 });
 
-test("a filtered stack preserves its sort and filter while stepping back from the removed last member", async t => {
+test("another manual stack changing does not reload the current one", async t => {
+  const h = await fixture(t, ["A", "B", "C"]);
+  await h.add("X", 4);
+  await h.add("Y", 5);
+  const other = await h.store.createAssetStack(project, ["X", "Y"]);
+  await h.store.reorderAssetStack(project, other.id, ["Y", "X"], ["X", "Y"]);
+  await h.reconcile();
+  assert.deepEqual(ids(h.readView().cards), ["A", "B", "C"]);
+  assert.deepEqual(h.fallbacks, []);
+  assert.equal(h.drag(), true);
+});
+
+test("filtered stacks keep the viewed card pinned until close", async t => {
   const h = await fixture(t, ["A", "B", "C", "D"], false, 100, "image");
-  assert.deepEqual(ids(h.readView().cards), ["D", "C", "B", "A"]);
   h.view("A");
   await h.store.removeAssetsFromStack(project, h.stackId, ["A"]);
   await h.reconcile();
-  assert.equal(h.readView().viewedId, "B");
+  assert.equal(h.sync.isPinned("A"), true);
+  assert.equal(h.readView().viewedId, "A");
   h.view("");
   await h.reconcile();
   assert.deepEqual(ids(h.readView().cards), ["D", "C", "B"]);
+  assert.deepEqual(h.fallbacks, []);
   assert.equal(h.drag(), false);
-  assert.deepEqual(h.windows, [100]);
 });
 
-test("closing or paging the viewer during a membership read cannot leave a phantom member", async t => {
+test("closing or paging the viewer during reload cannot leave a phantom member", async t => {
   const h = await fixture(t, ["A", "B", "C", "D"]);
   h.view("C");
-  assert.equal(h.drag(), false);
   await h.store.removeAssetsFromStack(project, h.stackId, ["C"]);
   let release;
-  h.delays.window = new Promise(resolve => { release = resolve; });
+  h.delays.reload = new Promise(resolve => { release = resolve; });
   h.sync.schedule();
-  for (let i = 0; i < 200 && !h.windows.length && h.sync.stats().inFlight; ++i) await new Promise(resolve => setTimeout(resolve, 4));
+  await waitForReload(h);
   h.view("B");
   h.view("");
   release();
@@ -420,10 +412,9 @@ test("closing or paging the viewer during a membership read cannot leave a phant
   assert.deepEqual(ids(h.readView().cards), ["A", "B", "D"]);
   assert.equal(h.readView().viewedId, "B");
   assert.equal(h.drag(), true);
-  assert.equal(h.windows.length, 1);
 });
 
-test("a delayed old page cannot append its removed tail member after a stack window commit", async t => {
+test("a delayed old page cannot append a removed member after reload", async t => {
   const h = await fixture(t, ["A", "B", "C", "D", "E"], false, 3);
   let release;
   h.delays.page = new Promise(resolve => { release = resolve; });
@@ -432,58 +423,127 @@ test("a delayed old page cannot append its removed tail member after a stack win
   await h.reconcile();
   release();
   assert.equal((await pending).status, "stale");
+  assert.equal(h.drag(), false);
+  assert.equal((await h.page()).status, "merged");
+  await h.reconcile();
   assert.deepEqual(ids(h.readView().cards), ["A", "B", "C", "E"]);
-  assert.equal(h.readView().nextCursor, null);
   assert.equal(h.drag(), true);
 });
 
-test("one change in a large manual stack performs exactly one bounded page read", async () => {
-  for (const count of [1000, 2000, 10000, 12000]) {
-    const cards = Array.from({ length: count }, (_, i) => ({ id: String(i) }));
-    const view = {
-      cards, loadedCardIds: ids(cards), viewerOpen: false, viewedId: "", project, generation: 0, viewKey: "s",
-      nextCursor: null, query: { sort: "manual", stackId: "s", project, query: "", mediaKind: "all", scope: "all" },
-    };
-    const requests = [];
-    const commits = [];
-    const sync = createLibrarySync({
-      readView: () => view, readMutationState: () => ({ pending: 0, epoch: 0 }), isPaused: () => false,
-      fetchRevision: async () => "1",
-      fetchChanges: async () => ({
-        complete: true, currentRevision: 2,
-        changes: [{ revision: 2, kind: "stack-members-changed", entityType: "stack", entityId: "s", assetIds: ["new"] }],
-      }),
-      fetchStackWindow: async (query, { limit }) => {
-        requests.push([query.stackId, query.sort, query.cursor, limit]);
-        const assets = [...cards, { id: "new" }].slice(0, limit);
-        return { assets, total: count + 1, nextCursor: assets.length <= count ? "more" : null, stack: { count: count + 1 } };
-      },
-      fetchRows: async () => { requests.push("rows"); return { rows: [] }; },
-      hooks: () => ({ onCommit: value => commits.push(value), onFallback: reason => requests.push(reason) }),
-    });
-    await sync.ensureBaseline(project);
-    sync.schedule();
-    for (let i = 0; i < 200 && sync.stats().inFlight; ++i) await new Promise(resolve => setTimeout(resolve, 4));
-    sync.dispose();
-    assert.deepEqual(requests, [["s", "manual", undefined, Math.min(count + 1, 10000)]]);
-    assert.equal(commits[0].pageTotal, count + 1);
-    assert.equal(commits[0].nextCursor, count >= 10000 ? "more" : null);
+// Seed an already loaded stack in one transaction. All changes, subsequent
+// reloads and viewer navigation go through the normal store and App paths.
+async function largeStack(t, count, filtered = false) {
+  const h = await fixture(t, ["id1", "id2"], false, 100, filtered ? "image" : "all");
+  const db = new Database(h.store.databasePath);
+  const cards = h.readView().cards;
+  try {
+    const add = db.prepare(`INSERT INTO assets
+      (project_id, id, asset, original_path, content_sha256, prompt, skill, style, ratio, business_fields_json,
+       theme, source_type, source_json, metadata_json, search_text, created_at, updated_at, media_kind)
+      VALUES ('default', @id, @asset, '', '', '', '', '', '', '{}', '', 'local-file', '{}', '{}', '', @created, @created, 'image')`);
+    const member = db.prepare(`INSERT INTO asset_stack_members (project_id, stack_id, asset_id, position, added_at)
+      VALUES ('default', ?, ?, ?, '')`);
+    db.transaction(() => {
+      for (let i = 3; i <= count; i++) {
+        const id = "id" + i;
+        const asset = id + ".png";
+        const created = new Date(Date.UTC(2026, 0, 1, 0, 0, i)).toISOString();
+        add.run({ id, asset, created });
+        member.run(h.stackId, id, i - 1);
+        cards.push({ id, image_path: asset, favorite: false, stack_position: i - 1, node_sort: { createdAt: created, sortName: "", searchScore: null } });
+      }
+    })();
+  } finally {
+    db.close();
   }
+  if (filtered) cards.sort((a, b) => Number(b.id.slice(2)) - Number(a.id.slice(2)));
+  return h;
+}
+
+for (const count of [999, 1000, 1999, 2000, 10000]) {
+  test(`M-R2-3: appending to ${count} loaded cards starts just one ordinary first page`, async t => {
+    const h = await largeStack(t, count);
+    await h.add("new", count + 1);
+    await h.store.addAssetsToStack(project, h.stackId, ["new"]);
+    await h.reconcile();
+    assert.deepEqual(h.fallbacks, ["stack-changed"]);
+    assert.equal(h.requests.length, 1);
+    assert.equal(h.requests[0].searchParams.has("cursor"), false);
+    assert.equal(h.total(), count + 1);
+    assert.equal(h.readView().cards.length, 100);
+    assert.ok(h.readView().nextCursor);
+    assert.equal(h.drag(), false);
+  });
+}
+
+test("M-R3-1 B: removing id11999 in a 12000 member stack selects id12000", async t => {
+  const h = await largeStack(t, 12000);
+  const before = ids(h.readView().cards);
+  h.view("id11999");
+  await h.store.removeAssetsFromStack(project, h.stackId, ["id11999"]);
+  await h.reconcile();
+  assert.equal(h.readView().viewedId, "id12000");
+  assert.equal(h.total(), 11999);
+  h.view("");
+  await h.reconcile();
+  assert.deepEqual(ids(h.readView().cards), before.filter(id => id !== "id11999"));
+  assert.equal(h.readView().nextCursor, null);
+  assert.equal(h.drag(), true);
+  assert.deepEqual(h.fallbacks, ["stack-changed"]);
 });
 
-test("a same-stack full reload also keeps the viewer adjacent when the journal is incomplete", () => {
-  const previousIds = new Set(["A", "B", "C", "D"]);
-  const focused = [];
-  for (const selected of ["B", "D"]) {
-    appFragment("const validIds = new Set(collected.map", "lastGoodProjectRef.current = project", {
-      previousIds, collected: [...previousIds].filter(id => id !== selected).map(id => ({ id })),
-      stackId: "s", isViewSwitch: false, previewRef: { current: true },
-      selectionRef: { current: { selected, selectedIds: [] } }, implicitFocusRef: {},
-      selectAllInFlightRef: {}, pendingSelectAllRef: { current: null },
-      learnFilterKey: "", suppressLearnAutoFocusRef: {},
-      pruneSelection: selection.pruneSelection, focusAfterRemoval: gallery.focusAfterRemoval,
-      applySelection: (_, id) => focused.push(id),
-    }, "null");
-  }
-  assert.deepEqual(focused, ["C", "C"]);
+test("M-R4-1: next from filtered card 10000 lands on the new member, not the cached successor", async t => {
+  const h = await largeStack(t, 12000, true);
+  h.view("id2001");
+  assert.equal(h.readView().cards[9999].id, "id2001");
+  await h.add("id12001", 2000.5);
+  await h.store.addAssetsToStack(project, h.stackId, ["id12001"]);
+  await h.reconcile();
+  assert.equal(h.readView().viewedId, "id2001");
+  await h.next();
+  assert.equal(h.readView().viewedId, "id12001");
+  assert.deepEqual(ids(h.readView().cards.slice(9999, 10002)), ["id2001", "id12001", "id2000"]);
+  assert.equal(h.total(), 12001);
+  assert.deepEqual(h.fallbacks, []);
 });
+
+test("M-R4-2: a removed tail member cannot mask a same-batch favorite and media replacement", async t => {
+  const h = await largeStack(t, 10003);
+  assert.equal(h.readView().cards.at(-2).image_path, "id10002.png");
+  assert.equal(h.readView().cards.at(-2).favorite, false);
+  await h.store.removeAssetsFromStack(project, h.stackId, ["id10003"]);
+  await h.store.toggleFavorite(project, "id10002");
+  const updated = await h.store.replaceAssetMedia(project, "id10002", { imagePath: h.imagePath });
+  await h.reconcile();
+  await h.reconcile();
+  assert.equal(h.total(), 10002);
+  assert.ok(h.readView().nextCursor);
+  assert.equal(h.readView().cards.some(row => row.id === "id10002"), false);
+  while (h.readView().nextCursor) assert.equal((await h.page()).status, "merged");
+  await h.reconcile();
+  const last = h.readView().cards.at(-1);
+  assert.equal(last.id, "id10002");
+  assert.equal(last.favorite, true);
+  assert.notEqual(updated.asset, "id10002.png");
+  assert.equal(last.image_path, updated.image_path);
+  assert.equal(h.readView().cards.length, 10002);
+  assert.equal(h.drag(), true);
+  assert.deepEqual(h.fallbacks, ["stack-changed"]);
+});
+
+for (const [count, width] of [[70000, 74], [53000, 96]]) {
+  test(`M-R4-3: ${count} loaded IDs of length ${width} never enter the page request`, async t => {
+    const h = await fixture(t, ["A", "B", "C"]);
+    // Only the old client list determines the size of the retired payload.
+    const cards = h.readView().cards;
+    cards.length = 0;
+    for (let i = 0; i < count; i++) cards.push({ id: String(i).padStart(width, "a") });
+    assert.ok(Buffer.byteLength(JSON.stringify({ loadedIds: ids(cards) })) > 5 * 1024 * 1024);
+    await h.store.removeAssetsFromStack(project, h.stackId, ["C"]);
+    await h.reconcile();
+    assert.deepEqual(h.fallbacks, ["stack-changed"]);
+    assert.equal(h.requests.length, 1);
+    assert.ok(h.requests[0].href.length < 512);
+    assert.deepEqual(ids(h.readView().cards), ["A", "B"]);
+  });
+}

@@ -581,29 +581,46 @@ function cardDragSource(config) {
       const fetchPage = window.fetch;
       const path = '/api/asset-stacks/' + config.orderStackId;
       const snapshots = [];
-      let manualPage = false, held = false, release;
+      const pages = [];
+      let release;
       const gate = new Promise(resolve => { release = resolve; });
       window.fetch = async (input, init) => {
         const url = new URL(typeof input === 'string' ? input : input.url, location.href);
-        if (url.pathname === path + '/assets' && url.searchParams.get('sort') === 'manual') manualPage = true;
         if (url.pathname === path + '/order' && init?.method === 'PATCH') snapshots.push(JSON.parse(init.body).expectedIds);
+        const afterWrites = snapshots.length;
         const response = await fetchPage(input, init);
-        if (snapshots.length === 1 && url.pathname === path + '/assets/window'
+        if (url.pathname === path + '/assets' && !url.searchParams.has('cursor')
           && url.searchParams.get('fields') === 'card' && url.searchParams.get('sort') === 'manual') {
-          held = true;
-          await gate;
+          pages.push(afterWrites);
+          if (afterWrites === 1) await gate;
         }
         return response;
       };
+      const waitForReload = writes => waitFor(() => {
+        const sync = window.__mosaLibrarySync;
+        const stats = sync.stats();
+        return pages.includes(writes) && sync.baseline() != null && !stats.paused && !stats.inFlight;
+      }, 'stack reloaded after drag ' + writes);
       try {
         await enterStack();
         await expectVisible([a,b,c]);
-        if (!manualPage) throw new Error('stack did not request manual sorting');
+        if (!pages.includes(0)) throw new Error('stack did not request manual sorting');
         await rotateStack([c,a,b]);
-        // Neither the first repaint nor the second PATCH can rely on the
-        // first sync. Release its stale window only after both writes land.
-        await waitFor(() => held, 'first stack reconciliation held');
+        // The saved order paints immediately, but a drag cannot replace the
+        // stack while the first reload is still waiting for its page.
+        await waitFor(() => pages.includes(1), 'first stack reload held');
+        await dragTo(cardFor(b), centerOf(cardFor(c)), {
+          trackEl: () => cardFor(c),
+          beforeRelease: async () => {
+            if (dropHighlights().reorder) throw new Error('reorder line shown during stack reload');
+          },
+        });
+        if (snapshots.length !== 1) throw new Error('reorder submitted during stack reload');
+        release();
+        await waitForReload(1);
+        await expectVisible([c,a,b]);
         await rotateStack([b,c,a]);
+        await waitForReload(2);
         if (JSON.stringify(snapshots) !== JSON.stringify([[a,b,c],[c,a,b]])) {
           throw new Error('wrong drag snapshots: ' + JSON.stringify(snapshots));
         }
@@ -611,7 +628,6 @@ function cardDragSource(config) {
         release();
         window.fetch = fetchPage;
       }
-      await waitFor(() => !window.__mosaLibrarySync.stats().inFlight, 'delayed reconciliation settled');
       await expectVisible([b,c,a]);
       await leaveStack(b);
     });

@@ -157,7 +157,6 @@ function makeClient(syncFactory, id, view) {
         }
         client.cards = commit.cards;
         client.loadedCardIds = commit.cards.map(card2 => card2.id);
-        if (commit.nextCursor !== undefined) client.nextCursor = commit.nextCursor;
         if (commit.pageTotal != null) client.pageTotal = commit.pageTotal;
         client.syncCount += 1;
         if (client.view.stackId) {
@@ -196,7 +195,6 @@ function makeClient(syncFactory, id, view) {
     }),
     fetchRevision: (project) => trackPending(api.fetchLibraryRevision(project)),
     fetchChanges: (project, since) => trackPending(api.fetchLibraryChanges(project, since)),
-    fetchStackWindow: (query, options) => trackPending(api.fetchAssetPage(query, options)),
     // 320 补充 2：此接线必须和 web/gravityport/src/App.tsx 里 createLibrarySync 的接线一致（第 4 参数 stackIds 必须传下去）。
     fetchRows: (query, assetIds, boundaryCursor, stackIds) => trackPending(api.fetchGalleryRows(query, assetIds, boundaryCursor, stackIds)),
     readMutationState: () => ({ epoch: 0, pending: 0 }),
