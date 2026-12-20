@@ -93,6 +93,7 @@ import { createAiSettingsStore } from "./ai/settings-store.mjs";
 import { settlePendingOldLibraryCleanup } from "./library-relocation-cleanup.mjs";
 import { createLibraryVolumeWatch } from "./library-volume-watch.mjs";
 import { registerMiscIpc } from "./ipc/misc.mjs";
+import { observeExportDownloads } from "./export-downloads.mjs";
 import { registerAnnouncementIpc } from "./ipc/announcements.mjs";
 import { macosUpdateInstallPromise, registerUpdateIpc, windowsUpdateInstallPromise } from "./ipc/updates.mjs";
 import { createMosaDesktopStartupHandoff } from "../lib/runtime-handoff.mjs";
@@ -1164,6 +1165,7 @@ async function createMainWindow() {
   });
   const windowRef = mainWindow;
 
+  observeExportDownloads(windowRef.webContents, verifiedServiceOrigin);
   console.info(`[MOSA] preload-path=${preloadPath}`);
   mainWindow.webContents.once("preload-error", (_event, attemptedPath, error) => {
     console.error(`[MOSA] preload-error path=${attemptedPath} ${error?.stack || error}`);

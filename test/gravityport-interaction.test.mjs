@@ -506,6 +506,13 @@ describe("generation display resolution", () => {
 });
 
 describe("legacy feature parity helpers", () => {
+  it("preserves Unicode, spaces and punctuation in group manifest names", () => {
+    const { groupExportFilename } = modules.featureParity;
+    assert.equal(groupExportFilename("中文 分组・🎵-1.2"), "gravityport-group-中文 分组・🎵-1.2.json");
+    assert.equal(groupExportFilename('A<>:"/\\|?*\u0000\u001fB'), "gravityport-group-AB.json");
+    assert.equal(groupExportFilename("/"), "gravityport-group-group.json");
+  });
+
   it("group export removes local paths and media URLs without rewriting authored text", () => {
     const input = {
       id: "asset-1", prompt: "/Users/this-is-user-authored-text",

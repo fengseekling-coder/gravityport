@@ -1,3 +1,8 @@
+export function groupExportFilename(name: string): string {
+  const stem = name.replace(/[<>:"/\\|?*\u0000-\u001f]/g, "")
+  return `gravityport-group-${stem || "group"}.json`
+}
+
 /** Group manifests may leave the local machine. Recursively remove runtime
  * URLs and filesystem locations while preserving user-authored text. */
 const privateKey = /(_path|_url|_dir)$/

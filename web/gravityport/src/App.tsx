@@ -39,7 +39,7 @@ import { LEARNING_LIBRARY_ENTRY, learningLibraryIdForActive, learningLibraryIdFr
 import { learningFilterParams, type LearningFilter } from "./learning-guide-model"
 import { LearningLibraryPanel } from "./LearningLibraryPanel"
 import { computeConversationRounds } from "./conversation-rounds"
-import { sanitizeAssetForExport } from "./feature-parity"
+import { groupExportFilename, sanitizeAssetForExport } from "./feature-parity"
 import { describeSource, inspectorHeaderLine, promptNotice, trashReasonNotice, SOURCE_LABEL_MAP, humanSize } from "./inspector-info"
 import { vendorLabelFor, visibleTags, fitTagsInTwoLines } from "./tag-display"
 import {
@@ -1965,6 +1965,10 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     if (!preview) clearWarmedViewerPreviews()
   }, [preview])
   const notify = (text: string) => setToast({ text: tr(text) })
+  useEffect(() => desktopAPI()?.onExportResult?.(result => {
+    const message = result === "failed" ? "无法导出" : result === "group" ? "已导出分组" : "已导出"
+    setToast({ text: translate(message, language) })
+  }), [language])
   // A toast whose action stopped being valid (a note retry whose submission
   // was superseded or given up) is taken down.
   useEffect(() => assetNoteDrafts.subscribeChanges(() => {
@@ -5385,7 +5389,6 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     document.body.appendChild(link)
     link.click()
     link.remove()
-    notify("已导出")
   }
   const revealAssetPath = async (target: MosaAsset | null = asset) => {
     if (!target) return
@@ -5680,10 +5683,12 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         try {
           const link = document.createElement("a")
           link.href = url
-          link.download = `gravityport-group-${name.replace(/[^a-zA-Z0-9_-]+/g, "-").replace(/^-+|-+$/g, "") || "group"}.json`
+          link.download = groupExportFilename(name)
           document.body.appendChild(link)
           link.click()
           link.remove()
+          // Browsers can confirm manifest generation, but not a completed save.
+          if (!desktopAPI()?.onExportResult) notify("已生成分组清单")
         } finally { window.setTimeout(() => URL.revokeObjectURL(url), 30_000) }
       }).catch(error => notify(errorMessage(error, language))).finally(() => setExportingGroup(""))
     }

@@ -132,6 +132,7 @@ type ElectronAPI = {
   cancelUpdateDownload?: () => Promise<unknown>
   getUpdateReady?: () => Promise<UpdateReadyState | null>
   onUpdateReady?: (callback: (payload: UpdateReadyState) => void) => unknown
+  onExportResult?: (callback: (result: "asset" | "group" | "failed") => void) => () => void
   onUpdateDownloadProgress?: (callback: (progress: { percent?: number; [key: string]: unknown }) => void) => unknown
   // 远程公告：老主进程和浏览器预览里没有这三个方法，调用处一律可选链。
   getPendingAnnouncements?: () => Promise<Announcement[]>

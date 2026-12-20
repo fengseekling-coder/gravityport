@@ -29,6 +29,11 @@ contextBridge.exposeInMainWorld("electronAPI", {
     ipcRenderer.invoke("check-for-updates", notify === true),
   downloadAndInstallUpdate: () => ipcRenderer.invoke("download-and-install-update"),
   cancelUpdateDownload: () => ipcRenderer.invoke("cancel-update-download"),
+  onExportResult: (callback) => {
+    const listener = (_event, result) => callback(result);
+    ipcRenderer.on("export-result", listener);
+    return () => ipcRenderer.removeListener("export-result", listener);
+  },
   // 任务 231：主进程已把校验过的更新包放进 staging，渲染层查询 + 订阅广播，
   // 侧栏常驻「重启并更新」按钮据此显示。
   getUpdateReady: () => ipcRenderer.invoke("get-update-ready"),
