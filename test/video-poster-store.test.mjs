@@ -371,6 +371,42 @@ test("concurrent poster uploads keep the winning frame and its own metadata toge
   assert.equal((await sharp(winner.thumbnail_path).metadata()).width, 300);
 });
 
+test("another store can win after staging begins but before the poster transaction", async (t) => {
+  const { store, root, asset } = await createMatroska(t);
+  const other = createSqliteAssetStore({ projectRoot: root, managerDir: join(root, "manager"), libraryDir: join(root, "library") });
+  t.after(() => other.close());
+  const first = await makePosterJpeg(200, 100);
+  const second = await makePosterJpeg(300, 200);
+  const open = fsPromises.open;
+  const hook = t.mock.method(fsPromises, "open", async (path, flags, ...args) => {
+    const handle = await open(path, flags, ...args);
+    if (flags === "wx" && String(path).endsWith(".tmp")) {
+      hook.mock.restore();
+      syncBuiltinESMExports();
+      try {
+        await other.saveVideoPoster("default", asset.id, second, { originalName: asset.asset, videoWidth: 555 });
+      } catch (error) {
+        await handle.close();
+        throw error;
+      }
+    }
+    return handle;
+  });
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(store.saveVideoPoster("default", asset.id, first, {
+      originalName: asset.asset, videoWidth: 333,
+    }), { code: "VIDEO_POSTER_EXISTS", statusCode: 409 });
+  } finally {
+    hook.mock.restore();
+    syncBuiltinESMExports();
+  }
+  const saved = await store.getAsset("default", asset.id);
+  assert.equal(saved.business_fields.width, 555);
+  assert.equal((await sharp(saved.thumbnail_path).metadata()).width, 300);
+  assert.deepEqual(await fsPromises.readdir(store.thumbnailsDir("default")), [`${asset.id}.webp`]);
+});
+
 test("poster upload preserves edits made during encoding", async (t) => {
   const { root, store, asset } = await createMatroska(t);
   const gate = pauseFirstEncode(t);
