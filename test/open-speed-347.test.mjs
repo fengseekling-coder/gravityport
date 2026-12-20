@@ -724,7 +724,46 @@ for (const testCase of DERIVED_CASES) {
   });
 }
 
+test("reopening a current schema repairs legacy media filters and respects explicit kinds", async (t) => {
+  const { projectRoot, libraryDir } = await createLibraryRoot(t, "mosa-media-filter-");
+  bootstrapLibrary(projectRoot, libraryDir);
+  clearMarker(libraryDir, "derived:media_kind");
+  withRawDatabase(libraryDir, (database) => {
+    const setLegacy = database.prepare(`
+      UPDATE assets SET original_path = ?, media_kind = ?, business_fields_json = ? WHERE id = ?
+    `);
+    for (const [id, original, stored, source = {}, fields = {}] of [
+      ["clip", String.raw`D:\foo.jpg#1\images\clip.MP4`, "image"],
+      ["still", "foo.mov?2/images/still.png", "video"],
+      ["source", "foo.jpg#1/source.mov", "image", { media_kind: "image" }, { media_kind: "video" }],
+      ["fields", "foo.mov#1/fields.png", "video", {}, { media_kind: "video" }],
+      ["alias", "images/alias.jfif", "unknown"],
+    ]) {
+      insertAssetRow(database, { id, asset: original.split(/[\\/]/).pop(), sourceJson: JSON.stringify(source) });
+      setLegacy.run(original, stored, JSON.stringify(fields), id);
+    }
+  });
+  const { store } = openStoreWithWarnCapture(t, projectRoot, libraryDir);
+  const ids = async (mediaKind) => (await store.listAssetPage({ projectId: "default", mediaKind }))
+    .assets.map((asset) => asset.id).sort();
+  assert.deepEqual(await ids("video"), ["clip", "fields"]);
+  assert.deepEqual(await ids("img"), ["alias", "source", "still"]);
+});
+
 const SYNC_CASES = [
+  {
+    name: "media_kind",
+    marker: "derived:media_kind",
+    seed: (database) => {
+      insertAssetRow(database, { id: "clip", asset: "clip.mp4" });
+      database.prepare("UPDATE assets SET original_path = 'a.jpg#1/clip.mp4' WHERE id = 'clip'").run();
+    },
+    corrupt: (database) => {
+      database.prepare("UPDATE assets SET media_kind = 'image' WHERE id = 'clip'").run();
+    },
+    fixed: (database) =>
+      database.prepare("SELECT media_kind FROM assets WHERE id = 'clip'").get().media_kind === "video",
+  },
   {
     name: "pixel_sha256",
     marker: "derived:pixel_sha256",
