@@ -7,7 +7,6 @@ import sharp from "sharp";
 import { processDerivativeJob } from "../lib/derivative-worker.js";
 import { metadataOp, pixelDigestOp } from "../lib/image-decode-ops.js";
 import { assertMediaSignature, classifyMediaSignature } from "../lib/media-signature.mjs";
-import { shouldSwapViewerOriginal } from "../web/gravityport/src/original-display.ts";
 import { deferTestPathRemoval } from "./test-cleanup.mjs";
 
 async function makeJob(svg) {
@@ -56,13 +55,4 @@ test("oversized SVG viewBoxes still hit the input pixel limit before encoding", 
   const result = await processDerivativeJob({ async completeDerivativeJob() {} }, job);
   assert.equal(result.ok, false);
   assert.match(result.error, /pixel limit/i);
-});
-
-test("the viewer requests even tiny SVG originals after the preview loads", () => {
-  assert.equal(shouldSwapViewerOriginal("/icon.SVG?v=1", false, 24, 1600, 1), true);
-  assert.equal(shouldSwapViewerOriginal("/icon.svg", false, 24, 0, 1), false);
-  assert.equal(shouldSwapViewerOriginal("/icon.jpg", false, 24, 1600, 1), false);
-  assert.equal(shouldSwapViewerOriginal("/photo.jpg", false, 3200, 1600, 1), true);
-  assert.equal(shouldSwapViewerOriginal("/photo.tiff", false, 3200, 1600, 1), false);
-  assert.equal(shouldSwapViewerOriginal("/clip.gif", true, 24, 1600, 1), true);
 });

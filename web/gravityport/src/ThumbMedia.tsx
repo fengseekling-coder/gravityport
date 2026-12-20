@@ -3,17 +3,9 @@
 // play their ORIGINAL media while the pointer rests on them.
 import { useEffect, useRef, useState } from "react"
 import Icon from "./Icon"
-import { needsImagePlaceholder } from "./original-display"
+import { isVideoUrl, needsImagePlaceholder } from "./original-display"
 
-// Videos never get a generated thumbnail (the app ships no frame extractor),
-// so their thumbnail_url falls back to the mp4 itself and an <img> shows a
-// broken icon. Let the browser paint an early frame of the video instead.
-// Task 413: the list mirrors VIDEO_EXTENSIONS in lib/library-location.mjs (the
-// single source; renderer code must not import lib/) — .mkv joined it there.
-const VIDEO_URL_PATTERN = /\.(?:mp4|m4v|mov|webm|mkv)(?:[?#].*)?$/i
-export function isVideoUrl(url: string | null | undefined): boolean {
-  return !!url && VIDEO_URL_PATTERN.test(url)
-}
+export { isVideoUrl }
 
 // Task 412: the delay keeps a quick sweep across a row of cards from loading
 // every original; a pressed pointer (drag, marquee) never triggers playback.

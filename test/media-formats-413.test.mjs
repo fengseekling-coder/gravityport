@@ -10,6 +10,8 @@ import { dirname, join, resolve } from "node:path";
 import { after, test } from "node:test";
 import sharp from "sharp";
 
+import { MEDIA_MIME_TYPES } from "../lib/library-location.mjs";
+import { compactAsset } from "../lib/mcp-server/compact-results.mjs";
 import { mimeTypeForFile } from "../lib/asset-store.mjs";
 import { isDerivativeTempFileName } from "../lib/derivative-temp-file.js";
 import { processDerivativeJob } from "../lib/derivative-worker.js";
@@ -22,12 +24,12 @@ import { createSqliteAssetStore } from "../lib/sqlite-asset-store.mjs";
 import { deferTestPathRemoval } from "./test-cleanup.mjs";
 
 // The renderer rule is a real import of the compiled web source (same pattern
-// as animated-frontend.test.mjs — original-display.ts has no imports itself).
+// as animated-frontend.test.mjs).
 const repositoryRoot = resolve(import.meta.dirname, "..");
 const uiRoot = join(repositoryRoot, "web", "gravityport");
 const tempRoot = await mkdtemp(join(tmpdir(), "mosa-413-frontend-"));
 after(() => rm(tempRoot, { recursive: true, force: true }));
-const { browserCanDisplayOriginal, needsImagePlaceholder } = await (async () => {
+const { browserCanDisplayOriginal, isVideoUrl, needsImagePlaceholder, shouldSwapViewerOriginal } = await (async () => {
   execFileSync(join(repositoryRoot, "node_modules", ".bin", "tsc"), [
     join(uiRoot, "src", "original-display.ts"), "--outDir", tempRoot, "--module", "esnext",
     "--target", "es2022", "--moduleResolution", "bundler", "--skipLibCheck",
@@ -344,4 +346,27 @@ test("staging the new extensions keeps the set identical to the store's", async 
   for (const extension of [".tif", ".tiff", ".heic", ".heif", ".mkv"]) {
     assert.equal(STAGING_EXTENSIONS.has(extension), true, `${extension} is staged`);
   }
+});
+
+test("the viewer requests even tiny SVG originals after the preview loads", () => {
+  assert.equal(shouldSwapViewerOriginal("/icon.SVG?v=1", false, 24, 1600, 1), true);
+  assert.equal(shouldSwapViewerOriginal("/icon.svg", false, 24, 0, 1), false);
+  assert.equal(shouldSwapViewerOriginal("/icon.jpg", false, 24, 1600, 1), false);
+  assert.equal(shouldSwapViewerOriginal("/photo.jpg", false, 3200, 1600, 1), true);
+  assert.equal(shouldSwapViewerOriginal("/photo.tiff", false, 3200, 1600, 1), false);
+  assert.equal(shouldSwapViewerOriginal("/clip.gif", true, 24, 1600, 1), true);
+});
+
+test("renderer, store and compact MCP results agree on every managed extension", async () => {
+  const { mediaMimeTypes } = await import(join(tempRoot, "media-formats.generated.js"));
+  assert.deepEqual(mediaMimeTypes, MEDIA_MIME_TYPES);
+  for (const [ext, mime] of Object.entries(MEDIA_MIME_TYPES)) {
+    const path = "/images/test" + ext.toUpperCase() + "?v=12#t=1";
+    const kind = mime.split("/")[0];
+    assert.equal(isVideoUrl(path), kind === "video", ext);
+    assert.equal(compactAsset({ image_path: path }).media_kind, kind, ext);
+    assert.equal(mimeTypeForFile("test" + ext), mime, ext);
+  }
+  assert.equal(isVideoUrl("/image.png?name=x.mov"), false);
+  assert.equal(compactAsset({ image_path: "test.mkv", source: { media_kind: "image" } }).media_kind, "image");
 });

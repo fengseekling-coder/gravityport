@@ -1,28 +1,30 @@
-// Task 413: which media URLs this Chromium renderer can actually decode.
-//
-// TIFF and HEIC/HEIF originals never render in an <img> (no browser decoder),
-// so the viewer keeps their 1600px preview and cards show the empty-card
-// placeholder while the derivative is still missing. The extension list is the
-// task 413 members of IMAGE_EXTENSIONS in lib/library-location.mjs (the single
-// source); renderer code must not import lib/, so the list lives here — one
-// definition for both the viewer and the cards — with that pointer as its only
-// anchor.
+import { mediaMimeTypes } from "./media-formats.generated.js"
 
-const ORIGINAL_UNDISPLAYABLE_PATTERN = /\.(?:tiff?|heic|heif)(?:[?#].*)?$/i
+function mediaType(url: string): string {
+  const path = url.split(/[?#]/, 1)[0]
+  return mediaMimeTypes[path.slice(path.lastIndexOf(".")).toLowerCase()] || ""
+}
+
+export function isVideoUrl(url: string | null | undefined): boolean {
+  return !!url && mediaType(url).startsWith("video/")
+}
+
+// Chromium cannot decode these originals. Keep the generated preview.
+const previewOnly = new Set(["image/tiff", "image/heic", "image/heif"])
 
 /** Whether the browser can render this original URL inside <img>. */
 export function browserCanDisplayOriginal(url: string | null | undefined): boolean {
-  return !!url && !ORIGINAL_UNDISPLAYABLE_PATTERN.test(url)
+  return !!url && !previewOnly.has(mediaType(url))
 }
 
 /** Whether this URL must render the empty-card placeholder instead of <img>. */
 export function needsImagePlaceholder(url: string | null | undefined): boolean {
-  return !!url && ORIGINAL_UNDISPLAYABLE_PATTERN.test(url)
+  return !!url && previewOnly.has(mediaType(url))
 }
 
 /** Once the preview loads, scalable and animated originals always replace it. */
 export function shouldSwapViewerOriginal(url: string, animated: boolean | undefined, originalEdge: number, previewEdge: number, deviceScale: number): boolean {
   return previewEdge > 0 && browserCanDisplayOriginal(url)
-    && (animated === true || /\.svg(?:[?#]|$)/i.test(url)
+    && (animated === true || mediaType(url) === "image/svg+xml"
       || (originalEdge > previewEdge && originalEdge * deviceScale > previewEdge * 1.05))
 }
