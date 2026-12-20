@@ -124,6 +124,7 @@ export type AssetQuery = {
 
 export type AssetPage = {
   assets: MosaAsset[]
+  window?: { removedIds: string[]; filteredIds: string[]; retained: { id: string; position: number }[] }
   nextCursor: string | null
   total: number | null
   revision: string | null
@@ -1072,16 +1073,21 @@ function assetPagePath(q: AssetQuery, params: URLSearchParams) {
     : `/api/assets?${params}&view=gallery`
 }
 
-export async function fetchAssetPage(q: AssetQuery, options: { limit?: number; cursor?: string; includeTotal?: boolean; signal?: AbortSignal } = {}): Promise<AssetPage> {
+export async function fetchAssetPage(q: AssetQuery, options: { limit?: number; cursor?: string; includeTotal?: boolean; signal?: AbortSignal; loadedIds?: string[] } = {}): Promise<AssetPage> {
   const params = buildAssetParams(q, { limit: options.limit ?? 100, cursor: options.cursor, includeTotal: options.includeTotal })
   // The gallery keeps every loaded card in memory: ask for card rows (long
   // texts cut, see MosaAsset.complete) instead of full asset records.
   params.set("fields", "card")
-  const data = await requestJson<JsonValue>(assetPagePath(q, params), { signal: options.signal })
+  const data = q.stackId && options.loadedIds
+    ? await requestJson<JsonValue>(`/api/asset-stacks/${e(q.stackId)}/assets/window?${params}`, {
+      method: "POST", countMutation: false, body: { loadedIds: options.loadedIds }, signal: options.signal,
+    })
+    : await requestJson<JsonValue>(assetPagePath(q, params), { signal: options.signal })
   const page = (data.page && typeof data.page === "object" ? data.page : {}) as JsonValue
   const stackRaw = data.stack && typeof data.stack === "object" ? (data.stack as JsonValue) : null
   return {
     assets: (Array.isArray(data.assets) ? data.assets : []).map(item => normalizeAsset(item as JsonValue, q.project, { cardList: true })),
+    window: page.window as AssetPage["window"],
     nextCursor: page.nextCursor ? String(page.nextCursor) : null,
     total: page.total == null || !Number.isFinite(Number(page.total)) ? null : Number(page.total),
     revision: data.revision == null ? null : String(data.revision),

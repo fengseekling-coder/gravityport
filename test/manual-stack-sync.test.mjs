@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Readable } from "node:stream";
 import test, { before } from "node:test";
+import Database from "better-sqlite3";
 import { handleAssetRoute } from "../lib/api/asset-routes.mjs";
 import { createSqliteAssetStore } from "../lib/sqlite-asset-store.mjs";
 import { deferTestPathRemoval } from "./test-cleanup.mjs";
@@ -58,13 +59,13 @@ async function fixture(t, members, auto = false, limit = 100, assetType = "all")
   const readView = () => ({
     ...scope.syncViewProviderRef.current(), viewedId: selectionRef.current.selected, viewerOpen: previewRef.current,
   });
-  const fetchAssetPage = async (query, { cursor, limit: count = limit } = {}) => {
+  const fetchAssetPage = async (query, { cursor, limit: count = limit, loadedIds } = {}) => {
     assert.equal(query.sort, assetType === "image" ? "newest" : "manual");
     assert.equal(query.mediaKind, scope.mediaKind);
     assert.equal(query.cursor, cursor);
     const params = new URLSearchParams({ fields: "card", sort: query.sort, limit: count, mediaKind: query.mediaKind, q: query.q });
     if (cursor) params.set("cursor", cursor);
-    const result = await stackRequest(store, query.stackId, params);
+    const result = await stackRequest(store, query.stackId, params, loadedIds);
     return { assets: result.assets, ...result.page, revision: result.revision, stack: result.stack };
   };
   const initial = await fetchAssetPage(buildQuery());
@@ -91,6 +92,7 @@ async function fixture(t, members, auto = false, limit = 100, assetType = "all")
     staleTextKeysRef: {}, mergeDetailAnswer: item => item,
   }, "applySyncCommit");
   const fallbacks = [];
+  const commits = [];
   const reorderDuringRead = [];
   const windows = [];
   const delays = {};
@@ -112,7 +114,7 @@ async function fixture(t, members, auto = false, limit = 100, assetType = "all")
       }, assetIds);
     },
     hooks: () => ({
-      onCommit: applySyncCommit,
+      onCommit: commit => { commits.push(commit); applySyncCommit(commit); },
       onFallback: reason => fallbacks.push(reason),
     }),
   });
@@ -144,7 +146,7 @@ async function fixture(t, members, auto = false, limit = 100, assetType = "all")
     importingRef: {}, galleryLoadingRef: {}, previewRef, nextCursor: readView().nextCursor,
     pageTotal: total, assets: readView().cards,
   }, "stackReorderAllowed()");
-  return { store, stackId, add, reconcile, readView, page, reorderDuringRead, sync, windows, details, delays, view, drag, total: () => total };
+  return { store, stackId, add, reconcile, readView, page, reorderDuringRead, sync, windows, commits, details, delays, view, drag, total: () => total };
 }
 
 test("membership sync blocks writes but a confirmed drag need not wait for the matching rows", async t => {
@@ -217,12 +219,14 @@ test("reconcile also repairs an exhausted stale cursor if pagination won the rac
   assert.deepEqual(ids(readView().cards), members.filter(id => id !== "id499"));
 });
 
-async function stackRequest(store, stackId, params) {
+async function stackRequest(store, stackId, params, loadedIds) {
   let result;
   const res = { setHeader() {}, end(body) { result = JSON.parse(body); } };
   await handleAssetRoute({
-    req: { method: "GET" }, res, context: { store },
-    url: new URL(`http://test.invalid/api/asset-stacks/${stackId}/assets?${params}`),
+    req: loadedIds ? Object.assign(Readable.from([Buffer.from(JSON.stringify({ loadedIds }))]), {
+      method: "POST", headers: { "content-type": "application/json" },
+    }) : { method: "GET" }, res, context: { store },
+    url: new URL(`http://test.invalid/api/asset-stacks/${stackId}/assets${loadedIds ? "/window" : ""}?${params}`),
   });
   assert.equal(res.statusCode, 200);
   return result;
@@ -268,6 +272,111 @@ for (const pageFirst of [true, false]) {
     assert.deepEqual(h.reorderDuringRead, [false]);
   });
 }
+
+test("a newer insertion ahead of a filtered page keeps the viewed boundary member", async t => {
+  const members = Array.from({ length: 101 }, (_, i) => "id" + (100 + i));
+  const h = await fixture(t, members, false, 100, "image");
+  assert.equal(h.readView().cards.at(-1).id, "id101");
+  assert.ok(h.readView().nextCursor);
+  h.view("id101");
+  await h.add("id201", 101);
+  await h.store.addAssetsToStack(project, h.stackId, ["id201"]);
+  await h.reconcile();
+  assert.equal(h.readView().viewedId, "id101");
+  assert.deepEqual(h.commits[0].viewer, { action: "stay" });
+  assert.deepEqual(h.commits[0].removedIds, []);
+  assert.equal(h.readView().cards.at(-1).id, "id101");
+  assert.equal(h.total(), 102);
+  assert.ok(h.readView().nextCursor);
+  h.view("");
+  assert.equal((await h.page()).status, "merged");
+  assert.deepEqual(ids(h.readView().cards), ["id201", ...members.reverse()]);
+  assert.equal(h.readView().nextCursor, null);
+  assert.equal(h.windows.length, 1);
+});
+
+test("a same-stack reload retains off-window members and stops its cursor at the first gap", async t => {
+  const h = await fixture(t, ["A", "B", "C", "D", "E", "F", "G"]);
+  const old = h.readView().cards.filter(card => card.id !== "E" && card.id !== "G");
+  await h.store.removeAssetsFromStack(project, h.stackId, ["B"]);
+  const result = await stackRequest(h.store, h.stackId, "fields=card&sort=manual&limit=2", ids(old));
+  const page = { assets: result.assets, ...result.page };
+  assert.deepEqual(ids(page.assets), ["A", "C"]);
+  assert.deepEqual(page.window.removedIds, ["B"]);
+  h.readView().cards.splice(0, h.readView().cards.length, ...old);
+  const restored = appFragment("const previousIds = new Set(assetsRef.current.map", "// The displayed view", {
+    stackId: h.stackId, isViewSwitch: false, assetsRef: { current: old }, librarySyncRef: { current: h.sync },
+    page, collected: page.assets,
+  }, "collected");
+  assert.deepEqual(ids(restored), ["A", "C", "D", "F"]);
+  assert.equal(gallery.focusAfterRemoval(ids(old), ids(restored), "F"), "F");
+  const tail = await stackRequest(h.store, h.stackId, "fields=card&sort=manual&cursor=" + encodeURIComponent(page.nextCursor));
+  assert.deepEqual(ids(tail.assets), ["E", "F", "G"]);
+  const merged = gallery.mergeNextPage(restored, tail.assets, new Set(), "manual");
+  assert.deepEqual(ids(merged), ["A", "C", "D", "E", "F", "G"]);
+  assert.deepEqual(merged.map(row => row.stack_position), [0, 1, 2, 3, 4, 5]);
+  const focused = [];
+  const navigate = appFragment("const navigateAsset =", "// The inspector's heart", {
+    viewerList: restored, selected: "F", nextCursor: page.nextCursor, viewerSessionRef: { current: 1 },
+    navigateSeqRef: { current: 0 }, crossingPageRef: {}, fetchNextPage: async () => merged,
+    previewRef: { current: true }, selectionRef: { current: { selected: "F" } },
+    deletingRef: {}, permanentDeleteRef: {}, focusAsset: id => focused.push(id),
+  }, "navigateAsset");
+  await navigate(1);
+  assert.deepEqual(focused, ["G"]);
+});
+
+test("a stack reload distinguishes filtered members from actual removals", async t => {
+  const h = await fixture(t, ["A", "B", "C", "D"]);
+  await h.store.removeAssetsFromStack(project, h.stackId, ["B"]);
+  const result = await stackRequest(h.store, h.stackId, "fields=card&favorite=1", ["A", "B", "C", "D"]);
+  const page = { assets: result.assets, ...result.page };
+  assert.deepEqual(page.window.removedIds, ["B"]);
+  assert.deepEqual(page.window.filteredIds, ["A", "C", "D"]);
+  assert.deepEqual(h.sync.restoreStackWindow(page), []);
+  h.view("C");
+  assert.deepEqual(ids(h.sync.restoreStackWindow(page)), ["C"]);
+  assert.equal(h.sync.isPinned("C"), true);
+});
+
+test("removing the viewed member beyond 10000 keeps its actual neighbor and the surviving tail", async t => {
+  const h = await fixture(t, ["id1", "id2"]);
+  const { cards } = h.readView();
+  // Bulk seed the rest of the loaded stack without 11,998 individual imports.
+  const db = new Database(h.store.databasePath);
+  try {
+    const add = db.prepare(`INSERT INTO assets
+      (project_id, id, asset, original_path, content_sha256, prompt, skill, style, ratio, business_fields_json,
+       theme, source_type, source_json, metadata_json, search_text, created_at, updated_at)
+      VALUES ('default', @id, @id, '', '', '', '', '', '', '{}', '', 'local-file', '{}', '{}', '', '', '')`);
+    const member = db.prepare(`INSERT INTO asset_stack_members (project_id, stack_id, asset_id, position, added_at)
+      VALUES ('default', ?, ?, ?, '')`);
+    db.transaction(() => {
+      for (let i = 3; i <= 12000; i++) {
+        const id = "id" + i;
+        add.run({ id });
+        member.run(h.stackId, id, i - 1);
+        cards.push({ id, stack_position: i - 1 });
+      }
+    })();
+  } finally {
+    db.close();
+  }
+  const before = ids(h.readView().cards);
+  h.view("id11999");
+  await h.store.removeAssetsFromStack(project, h.stackId, ["id11999"]);
+  await h.reconcile();
+  assert.deepEqual(h.windows, [10000]);
+  assert.equal(h.readView().viewedId, "id12000");
+  assert.deepEqual(h.commits[0].viewer, { action: "move", id: "id12000" });
+  assert.deepEqual(h.commits[0].removedIds, ["id11999"]);
+  assert.equal(h.total(), 11999);
+  h.view("");
+  await h.reconcile();
+  assert.deepEqual(ids(h.readView().cards), before.filter(id => id !== "id11999"));
+  assert.equal(h.readView().nextCursor, null);
+  assert.deepEqual(h.windows, [10000]);
+});
 
 test("a membership-only cover change does not refetch the surviving viewer's detail", async t => {
   const h = await fixture(t, ["A", "B", "C", "D"]);

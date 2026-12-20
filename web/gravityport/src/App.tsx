@@ -1042,6 +1042,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
           : await fetchAssetPage(buildQuery(), {
             signal: controller.signal,
             limit: windowRefresh && stackId ? Math.min(STACK_WINDOW_LIMIT, assetsRef.current.length) : GALLERY_PAGE_SIZE,
+            loadedIds: stackId && !isViewSwitch ? assetsRef.current.map(item => item.id) : undefined,
           })
         let collected = reuse ? [...reuse.assets] : page.assets
         // Follow-up pages until `target` items are collected — shared by the
@@ -1121,6 +1122,9 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         // a member that left the view is dropped, off-page members are kept
         // (no information about them changed).
         const previousIds = new Set(assetsRef.current.map(item => item.id))
+        if (stackId && !isViewSwitch && librarySyncRef.current) {
+          collected = librarySyncRef.current.restoreStackWindow(page)
+        }
         // The displayed view becomes this key only now — scroll recording and
         // restore consumption key off it, so anything still in flight files
         // under the outgoing view.
@@ -2224,14 +2228,15 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     try {
       // Every page asks for the view's count: the check below takes it when it
       // is current, so the count does not wait for the live sync.
-      const page = await fetchAssetPage(buildQuery(requestCursor), { cursor: requestCursor, signal: controller.signal })
+      const request = buildQuery(requestCursor)
+      const page = await fetchAssetPage(request, { cursor: requestCursor, signal: controller.signal })
       if (controller.signal.aborted || viewKeyRef.current !== requestViewKey
         || loadGenerationRef.current !== requestGeneration) return { status: "stale" }
       // Compute outside setState: the updater runs at render time, long after
       // the viewer needs the merged list to step across the boundary. Rows this
       // client has since removed never come back with a page that was already
       // on its way.
-      const merged = mergeNextPage(assetsRef.current, page.assets, removedLocallyRef.current)
+      const merged = mergeNextPage(assetsRef.current, page.assets, removedLocallyRef.current, request.stackId ? request.sort : undefined)
       assetsRef.current = merged
       nextCursorRef.current = page.nextCursor
       // A complete row read meanwhile, not yet in assetsRef, keeps its texts.
@@ -4960,7 +4965,8 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       if (merged && merged.length > visible.length
         && previewRef.current && viewerSessionRef.current === session && navigateSeqRef.current === seq
         && selectionRef.current.selected === fromId && !deletingRef.current && !permanentDeleteRef.current) {
-        focusAsset(merged[visible.length].id)
+        const from = merged.findIndex(card => card.id === fromId)
+        if (from >= 0 && merged[from + 1]) focusAsset(merged[from + 1].id)
       }
       return
     }

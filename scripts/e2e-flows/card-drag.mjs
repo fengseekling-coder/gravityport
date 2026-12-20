@@ -588,7 +588,7 @@ function cardDragSource(config) {
         if (url.pathname === path + '/assets' && url.searchParams.get('sort') === 'manual') manualPage = true;
         if (url.pathname === path + '/order' && init?.method === 'PATCH') snapshots.push(JSON.parse(init.body).expectedIds);
         const response = await fetchPage(input, init);
-        if (snapshots.length === 1 && url.pathname === path + '/assets'
+        if (snapshots.length === 1 && url.pathname === path + '/assets/window'
           && url.searchParams.get('fields') === 'card' && url.searchParams.get('sort') === 'manual') {
           held = true;
           await gate;
