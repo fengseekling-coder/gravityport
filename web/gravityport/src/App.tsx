@@ -6084,11 +6084,13 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   }
   const showInLibrary = async (target: MosaAsset | undefined) => {
     if (!target) return
-    let destination = stackId
-    let name = stackName
+    // A filtered gallery can represent a stack by a matching non-cover.
+    // Its viewer still knows the stack even when there is no search term.
+    let destination = stackId || target.stack?.id || ""
+    let name = stackId ? stackName : target.stack ? target.stack.name || target.name : ""
     // Search and learning libraries flatten stacks, including their cover.
     // Resolve just this card against the unfiltered, collapsed library.
-    if (!stackId && (debouncedQuery.trim() || learningLibraryId)) {
+    if (!destination && (debouncedQuery.trim() || learningLibraryId)) {
       const moment = currentMenuMoment()
       const request = ++menuRequestRef.current
       const current = () => request === menuRequestRef.current && menuTargetStillValid(moment, currentMenuMoment())
