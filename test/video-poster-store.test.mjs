@@ -364,3 +364,19 @@ test("replacement rejects both in-flight and late posters for the old original",
   assert.equal(saved.business_fields.height, 444);
   assert.equal(saved.business_fields.duration_seconds, 3);
 });
+
+test("poster upload handles a legacy JSON null business record", async (t) => {
+  const { root, store, asset } = await createMatroska(t);
+  const db = new Database(sqliteDatabasePath(join(root, "library")));
+  try {
+    db.prepare("UPDATE assets SET business_fields_json = 'null' WHERE id = ?").run(asset.id);
+  } finally {
+    db.close();
+  }
+  const saved = await store.saveVideoPoster("default", asset.id, await makePosterJpeg(), {
+    originalName: asset.asset, videoWidth: 640, duration: 10,
+  });
+  assert.equal(saved.business_fields.width, 640);
+  assert.equal(saved.business_fields.duration_seconds, 10);
+  assert.ok(existsSync(saved.thumbnail_path));
+});
