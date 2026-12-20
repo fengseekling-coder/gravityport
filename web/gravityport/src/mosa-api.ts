@@ -1415,8 +1415,8 @@ export async function clearAssetCanvasPositions(
 /** Uploads a renderer-extracted video poster frame; the server re-encodes it
  * to the thumbnail tier and stores it as thumbnails/<id>.webp. Raw-body call
  * for the Blob (requestJson only speaks JSON). */
-export async function uploadVideoPoster(project: string, id: string, { blob: poster, videoWidth, videoHeight, duration }: ExtractedVideoPoster): Promise<void> {
-  const params = new URLSearchParams({ videoWidth: String(videoWidth), videoHeight: String(videoHeight) })
+export async function uploadVideoPoster(project: string, id: string, { blob: poster, originalName, videoWidth, videoHeight, duration }: ExtractedVideoPoster): Promise<void> {
+  const params = new URLSearchParams({ originalName, videoWidth: String(videoWidth), videoHeight: String(videoHeight) })
   if (duration !== null) params.set("duration", String(duration))
   const endMutation = beginMutation()
   try {

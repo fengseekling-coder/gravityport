@@ -64,7 +64,7 @@ test("saveVideoPoster stores a thumbnail-tier webp and records it like derivativ
   assert.equal(created.thumbnail_url, `/library/default/images/${encodeURIComponent(created.asset)}`);
 
   const updated = await store.saveVideoPoster("default", "poster-store-1", await makePosterJpeg(), {
-    videoWidth: 800, videoHeight: 600, duration: 999,
+    originalName: created.asset, videoWidth: 800, videoHeight: 600, duration: 999,
   });
   assert.equal(updated.thumbnail_ready, true);
   assert.match(updated.thumbnail_url, /^\/library\/default\/thumbnails\/poster-store-1\.webp\?v=[0-9a-f]{12}$/);
@@ -105,7 +105,7 @@ test("saving a Matroska poster fills only missing fields and preserves earlier e
       code: "VIDEO_POSTER_INVALID_METADATA", statusCode: 400,
     });
   }
-  await store.saveVideoPoster("default", created.id, poster, { videoWidth: 1280, videoHeight: 360, duration: 2.75 });
+  await store.saveVideoPoster("default", created.id, poster, { originalName: created.asset, videoWidth: 1280, videoHeight: 360, duration: 2.75 });
   const { business_fields: fields } = await store.getAsset("default", created.id);
   assert.equal(fields.width, 1280);
   assert.equal(fields.height, 720);
@@ -209,7 +209,13 @@ test("poster API route validates content type and size, and serves the stored po
   const invalid = await fetch(`${posterUrl}?duration=NaN`, upload);
   assert.equal(invalid.status, 400);
   assert.equal((await invalid.json()).code, "VIDEO_POSTER_INVALID_METADATA");
-  const ok = await fetch(`${posterUrl}?videoWidth=1920&videoHeight=1080&duration=1.25`, upload);
+  const missing = await fetch(`${posterUrl}?videoWidth=1920`, upload);
+  assert.equal(missing.status, 400);
+  assert.equal((await missing.json()).code, "VIDEO_POSTER_MISSING_ORIGINAL");
+  const stale = await fetch(`${posterUrl}?originalName=old.webm&videoWidth=1920`, upload);
+  assert.equal(stale.status, 409);
+  assert.equal((await stale.json()).code, "VIDEO_POSTER_STALE");
+  const ok = await fetch(`${posterUrl}?originalName=${encodeURIComponent(created.asset)}&videoWidth=1920&videoHeight=1080&duration=1.25`, upload);
   assert.equal(ok.status, 201);
   const payload = await ok.json();
   assert.equal(payload.asset.business_fields.width, 1920);
@@ -330,4 +336,31 @@ test("poster upload preserves edits made during encoding", async (t) => {
   assert.equal(updated.business_fields.width, 987);
   assert.equal(updated.business_fields.note, "edited");
   assert.equal(updated.business_fields.duration_seconds, 4);
+});
+
+test("replacement rejects both in-flight and late posters for the old original", async (t) => {
+  const { store, generated, asset } = await createMatroska(t);
+  const gate = pauseFirstEncode(t);
+  const jpeg = await makePosterJpeg();
+  const stale = { originalName: asset.asset, videoWidth: 333, videoHeight: 333, duration: 2 };
+  const pending = store.saveVideoPoster("default", asset.id, jpeg, stale);
+  await gate.entered;
+  const imagePath = join(generated, "replacement.webm");
+  await copyFile(join(import.meta.dirname, "fixtures", "media-signature", "sample.webm"), imagePath);
+  await store.replaceAssetMedia("default", asset.id, { imagePath });
+  gate.resume();
+  const conflict = { code: "VIDEO_POSTER_STALE", statusCode: 409 };
+  await assert.rejects(pending, conflict);
+  await assert.rejects(store.saveVideoPoster("default", asset.id, jpeg, stale), conflict);
+  const fresh = await store.getAsset("default", asset.id);
+  assert.notEqual(fresh.asset, asset.asset);
+  assert.equal(fresh.thumbnail_path, null);
+  assert.equal(existsSync(join(store.thumbnailsDir("default"), asset.id + ".webp")), false);
+  assert.equal(fresh.business_fields.width, undefined);
+  const saved = await store.saveVideoPoster("default", asset.id, jpeg, {
+    originalName: fresh.asset, videoWidth: 555, videoHeight: 444, duration: 3,
+  });
+  assert.equal(saved.business_fields.width, 555);
+  assert.equal(saved.business_fields.height, 444);
+  assert.equal(saved.business_fields.duration_seconds, 3);
 });

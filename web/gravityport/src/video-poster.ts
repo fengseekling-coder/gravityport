@@ -151,6 +151,7 @@ function waitForMetadata(video: HTMLVideoElement, timeoutMs: number): Promise<nu
 
 export type ExtractedVideoPoster = {
   blob: Blob;
+  originalName: string;
   videoWidth: number;
   videoHeight: number;
   duration: number | null;
@@ -215,6 +216,9 @@ export async function extractVideoPoster(videoUrl: string, durationHint: number 
     const blob = await new Promise<Blob | null>((resolve) => output.toBlob(resolve, "image/webp", POSTER_OUTPUT_QUALITY));
     return blob && {
       blob,
+      // Replacing media assigns a unique new file name, even under the
+      // same asset ID. Bind the upload to the URL actually decoded.
+      originalName: decodeURIComponent(videoUrl.split(/[?#]/, 1)[0].split("/").pop() || ""),
       videoWidth: video.videoWidth,
       videoHeight: video.videoHeight,
       duration: Number.isFinite(video.duration) && video.duration > 0 ? video.duration : null,
@@ -234,9 +238,13 @@ export type VideoPosterTarget = {
   duration_seconds: number | null;
 };
 
+function posterKey(target: VideoPosterTarget): string {
+  return `${target.project_id}/${target.id}/${target.thumbnail_url}`;
+}
+
 /**
  * Serial background queue for poster extraction. One video at a time keeps
- * the renderer off the decode path while the gallery scrolls; each asset is
+ * the renderer off the decode path while the gallery scrolls; each original is
  * attempted at most once per run (success or failure), so a broken or
  * unsupported file never loops.
  */
@@ -252,7 +260,7 @@ export class VideoPosterQueue {
   /** Returns true when the target was actually queued (not a duplicate). */
   enqueue(target: VideoPosterTarget): boolean {
     if (this.stopped) return false;
-    const key = `${target.project_id}/${target.id}`;
+    const key = posterKey(target);
     if (this.queued.has(key) || this.attempted.has(key)) return false;
     this.queued.add(key);
     this.queue.push(target);
@@ -271,7 +279,7 @@ export class VideoPosterQueue {
     try {
       while (!this.stopped && this.queue.length) {
         const target = this.queue.shift()!;
-        const key = `${target.project_id}/${target.id}`;
+        const key = posterKey(target);
         this.queued.delete(key);
         // Mark the attempt the moment work starts, not when it finishes:
         // a second enqueue for the same asset must never slip in between
