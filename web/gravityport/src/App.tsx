@@ -4151,6 +4151,13 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       if (chrome.viewing || chrome.boardName !== null) pinterestViewRef.current?.back()
       else navigateHistoryRef.current(-1)
     }
+    const copyPinterestSelection = (event: Event) => {
+      const { pin, viewing } = pinterestChromeRef.current
+      if (viewing || !pin || window.getSelection()?.toString()) return
+      if (!canCopyPinterestImage(pin, typeof desktopAPI()?.writeClipboardRemoteImage === "function")) return
+      event.preventDefault()
+      runPinterestPinMenuAction(pin, "pinterest-copy-image")
+    }
     const key = (e: KeyboardEvent) => {
       if (canvasOpen) return
       // A remote announcement alert owns the keyboard: Esc does not close it
@@ -4240,16 +4247,31 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       // prompt editor, ⌘A in the search field and typing anywhere must never
       // trigger a gallery shortcut.
       if (isEditableTarget(e.target)) return
-      // The Pinterest view hides the gallery: ⌘A then Delete there must not
-      // select and trash library assets nobody can see. Only back passes.
+      const plainKey = !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey
+      const copyKey = isMacPlatform() ? Boolean(e.metaKey) && !e.ctrlKey : Boolean(e.ctrlKey) && !e.metaKey
+      // Keep back and Pin actions separate from the hidden gallery.
       if (pinterestActive) {
-        if (resolveNavHistoryShortcut(e, isMacPlatform() ? "mac" : "other") === -1 && !overlaysUp) {
+        if (overlaysUp) return
+        if (resolveNavHistoryShortcut(e, isMacPlatform() ? "mac" : "other") === -1) {
           e.preventDefault()
           pinterestBack()
+          return
+        }
+        const { pin, viewing } = pinterestChromeRef.current
+        if (viewing || !pin || e.defaultPrevented || e.isComposing) return
+        if (plainKey && (e.key === "ArrowLeft" || e.key === "ArrowRight" || e.key === "ArrowUp" || e.key === "ArrowDown")) {
+          e.preventDefault()
+          pinterestViewRef.current?.selectNeighbour(e.key)
+        } else if (plainKey && e.key === "Enter") {
+          const target = e.target instanceof HTMLElement ? e.target : null
+          if (target?.closest("button, a, [role='menuitem']") && !target.closest(".pinterest-pin-card")) return
+          e.preventDefault()
+          pinterestViewRef.current?.openViewer()
+        } else if (copyKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "c") {
+          copyPinterestSelection(e)
         }
         return
       }
-      const plainKey = !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey
       const galleryIdle = !preview && !settings && !menu && !deleting && !renameNoticeOpen && !schemaNoticeOpen && !authorizationActive
       // Back/forward (task 384): ⌘[/⌘] on macOS, Alt+←/→ elsewhere. The
       // editable and Pinterest guards above already returned; the viewer stays
@@ -4354,7 +4376,6 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       // ⌘C copies the selection as files (task 384). A text selection keeps
       // the browser's own copy; the desktop menu's 拷贝 role lands in the
       // `copy` listener below — one entry, either path.
-      const copyKey = isMacPlatform() ? Boolean(e.metaKey) && !e.ctrlKey : Boolean(e.ctrlKey) && !e.metaKey
       if (copyKey && (e.key === "c" || e.key === "C")) {
         if (overlaysUp || cardDragRef.current || active === "回收站") return
         if (window.getSelection()?.toString()) return
@@ -4401,8 +4422,10 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     // (plus any raw ⌘C/⌘X the keydown above did not preventDefault). Same
     // guards, one entry — a preventDefault'ed key never produces the event.
     const onCopy = (event: ClipboardEvent) => {
-      if (overlaysUp || cardDragRef.current || active === "回收站" || pinterestActive || canvasOpen || !cardsLiveNow()) return
+      if (overlaysUp || cardDragRef.current || canvasOpen) return
       if (isEditableTarget(event.target)) return
+      if (pinterestActive) return copyPinterestSelection(event)
+      if (active === "回收站" || !cardsLiveNow()) return
       if (window.getSelection()?.toString()) return
       if (!selectionIds.length && !preview) return
       event.preventDefault()

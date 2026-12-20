@@ -29,6 +29,7 @@ import {
   type PinterestStatus,
 } from "./pinterest-api.js";
 import { layoutPinColumns, pinCardDimensions, visiblePinterestBoards } from "./pinterest-layout.js";
+import { neighbourAssetId } from "./gallery-keys.js";
 import { pinterestFormat, pinterestText } from "./pinterest-strings.js";
 import { usePinterestConnection } from "./use-pinterest-connection.js";
 import { PinterestBusinessNote, PinterestConvertLink } from "./pinterest-links.js";
@@ -280,10 +281,14 @@ function PinterestPinCard({
     <button
       type="button"
       className={`asset-card pinterest-pin-card${selected ? " asset-selected" : ""}`}
+      data-asset-id={pin.id}
       style={{ aspectRatio: ratio }}
       title={pin.title || undefined}
       aria-label={pin.title || undefined}
       aria-pressed={selected}
+      onFocus={(event) => {
+        if (!selected && event.currentTarget.matches(":focus-visible")) onSelectPin?.(pin);
+      }}
       onClick={(event) => {
         if (event.detail > 1) return;
         (onSelectPin ?? onOpenPin)(pin);
@@ -492,6 +497,7 @@ export type PinterestViewHandle = {
   /** Viewer → board, board → board list. */
   back: () => void;
   openViewer: () => void;
+  selectNeighbour: (key: Parameters<typeof neighbourAssetId>[2]) => void;
   /** The Pin context menu's 在查看器中打开: open this Pin of the current board. */
   openPin: (pinId: string) => void;
 };
@@ -698,6 +704,22 @@ export const PinterestView = forwardRef<PinterestViewHandle, PinterestViewProps>
       },
       openViewer: () => {
         if (selectedPin) openViewerFor(selectedPin);
+      },
+      selectNeighbour: (key) => {
+        const grid = scrollRef.current;
+        if (!grid || !selectedPin || viewing) return;
+        // All Pins of the loaded pages are mounted. Read the actual masonry
+        // boxes so differently sized cards follow the gallery's arrow rules.
+        const cards = Array.from(grid.querySelectorAll<HTMLElement>(".pinterest-pin-card")).map((node) => {
+          const { left, top, bottom, width, height } = node.getBoundingClientRect();
+          return { node, id: node.dataset.assetId || "", left, top, bottom, centerX: left + width / 2, centerY: top + height / 2 };
+        });
+        const id = neighbourAssetId(cards, selectedPin.id, key);
+        const next = cards.find((card) => card.id === id);
+        if (!next) return;
+        setSelectedPinId(next.id);
+        next.node.focus({ preventScroll: true });
+        next.node.scrollIntoView({ block: "nearest" });
       },
       openPin: (pinId: string) => {
         const pin = pins.find((entry) => entry.id === pinId);

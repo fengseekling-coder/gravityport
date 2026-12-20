@@ -237,6 +237,36 @@ function pinterestBrowseSource({ videoAssetId, videoUrl }) {
     qa('.pinterest-board-card')[0].click();
     await waitFor(() => qa('.pinterest-pin-card').length === 12, 'board reopened after side-button back');
 
+    // Arrows use visual neighbours, not the Pin or column-major DOM order.
+    const selectedCard = () => q('.pinterest-pin-card.asset-selected');
+    await waitFor(() => selectedCard()?.dataset.assetId === 'p0', 'first Pin selected again');
+    const down = qa('.pinterest-pin-column')[0].querySelectorAll('.pinterest-pin-card')[1];
+    key({ key: 'ArrowDown' });
+    await waitFor(() => selectedCard() === down && document.activeElement === down, 'Down selects and focuses the next Pin in column one');
+    key({ key: 'ArrowUp' });
+    await waitFor(() => selectedCard()?.dataset.assetId === 'p0', 'Up returns to the first Pin');
+    key({ key: 'ArrowRight' });
+    await waitFor(() => qa('.pinterest-pin-column')[1].contains(selectedCard()), 'Right goes to the adjacent column');
+    key({ key: 'ArrowLeft' });
+    await waitFor(() => selectedCard()?.dataset.assetId === 'p0', 'Left returns to the first Pin');
+    const mac = navigator.platform.startsWith('Mac');
+    const copyKey = mac ? { key: 'c', metaKey: true } : { key: 'c', ctrlKey: true };
+    const backKey = mac ? { key: '[', metaKey: true } : { key: 'ArrowLeft', altKey: true };
+    const originalBridge = window.electronAPI;
+    const copies = [];
+    const fakeBridge = { writeClipboardRemoteImage: async (url) => { copies.push(url); return { ok: true }; } };
+    window.electronAPI = fakeBridge;
+    key(copyKey);
+    window.dispatchEvent(new ClipboardEvent('copy', { bubbles: true, cancelable: true }));
+    if (copies.length !== 2 || copies.some(url => url !== pins[0].image.url)) throw new Error('Pin image copy via keyboard or desktop menu failed');
+    selectedCard().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    await waitFor(() => q('.image-viewer') && /Pin 0/.test(toolbarTitle()), 'Enter opens the selected Pin');
+    key(copyKey);
+    if (copies.length !== 2) throw new Error('grid copy shortcut ran in the viewer');
+    window.electronAPI = originalBridge;
+    key(backKey);
+    await waitFor(() => !q('.image-viewer') && qa('.pinterest-pin-card').length === 12, 'keyboard back returns to the Pin grid');
+
     // 5b. Right-click: the Pin menu opens, links and (desktop) copies the image —
     // no save or library entries (Pinterest's API terms forbid storing its content).
     const canCopyImage = typeof window.electronAPI?.writeClipboardRemoteImage === 'function';
@@ -302,6 +332,11 @@ function pinterestBrowseSource({ videoAssetId, videoUrl }) {
     if (videoCardMenu.join('|') !== '在查看器中打开|在 Pinterest 打开|复制 Pin 链接') throw new Error('video Pin card menu: ' + videoCardMenu.join('|'));
     key({ key: 'Escape' });
     await waitFor(() => !q('.context-menu'), 'video Pin card menu closed');
+    window.electronAPI = fakeBridge;
+    key(copyKey);
+    window.dispatchEvent(new ClipboardEvent('copy', { bubbles: true, cancelable: true }));
+    window.electronAPI = originalBridge;
+    if (copies.length !== 2) throw new Error('video Pin copied as an image');
 
     // Playable address: the shared viewer's video, as in the library viewer.
     cardByTitle('Video plays').dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }));
