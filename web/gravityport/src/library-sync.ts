@@ -200,6 +200,11 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
   let running = false
   let checkingOrder: { stackId: string; revision: number; ids: string[] } | null = null
   let changeReadFailed = false
+  let changeRetry: unknown = null
+  const cancelChangeRetry = () => {
+    if (changeRetry != null) clearTimeoutImpl(changeRetry)
+    changeRetry = null
+  }
   let pendingRerun = false
   let pendingAfterPause = false
   let rowsFailures = 0
@@ -226,6 +231,7 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
   }
 
   const fallback = (reason: LibrarySyncFallbackReason, changes?: readonly LibraryChange[]) => {
+    cancelChangeRetry()
     count(reason)
     pushBuffer = null
     rowsFailures = 0
@@ -367,13 +373,20 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
           try {
             envelope = await deps.fetchChanges(view.project, baseline)
           } catch {
-            // The connection itself is unhappy; a full reload would fail the
-            // same way. Wait for the next trigger (push, reconnect, mutation).
+            // One transient failure must not disable dragging until an
+            // unrelated change. Retry once, then wait for a normal trigger.
             count("change-request-errors")
+            if (!changeReadFailed) {
+              changeRetry = setTimeoutImpl(() => {
+                changeRetry = null
+                schedule()
+              }, settleIntervalMs)
+            }
             changeReadFailed = true
             break
           }
         }
+        cancelChangeRetry()
         changeReadFailed = false
         if (!envelope.complete) {
           fallback("incomplete", envelope.changes)
@@ -643,6 +656,7 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
       schedule()
     },
     reset() {
+      cancelChangeRetry()
       noteBaseline(null)
       changeReadFailed = false
       checkingOrder = null
@@ -664,7 +678,7 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
       return pinned.has(id)
     },
     quiescent() {
-      return baseline != null && pinned.size === 0 && !running && settleTimer == null
+      return baseline != null && !changeReadFailed && pinned.size === 0 && !running && settleTimer == null
         && !pendingRerun && !pendingAfterPause && pushBuffer == null
     },
     canReorderStack() {
@@ -687,6 +701,7 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
       return snapshot
     },
     dispose() {
+      cancelChangeRetry()
       if (settleTimer != null) {
         clearTimeoutImpl(settleTimer)
         settleTimer = null
