@@ -257,6 +257,19 @@ export function pinViewerMedia(pin: PinterestPin): PinViewerMedia {
   };
 }
 
+/** Board paging stops at either end. Warm only reachable image Pins, never videos. */
+export function pinViewerPrefetchSrcs(pins: readonly PinterestPin[], index: number): string[] {
+  const urls = new Set<string>();
+  for (const step of [1, -1, 2, -2]) {
+    const pin = pins[index + step];
+    if (!pin || isPinterestVideoPin(pin)) continue;
+    if (Math.abs(step) === 1 && pin.image?.url) urls.add(pin.image.url);
+    const thumb = pinCardImage(pin);
+    if (thumb) urls.add(thumb);
+  }
+  return [...urls];
+}
+
 export function pinImageCountText(pin: PinterestPin, language: Language): string {
   const count = pin.image_count ?? 0;
   return pin.media_type === "multiple_images" && count > 1 ? pinterestFormat("共 {count} 张", { count }, language) : "";
@@ -895,6 +908,7 @@ export const PinterestView = forwardRef<PinterestViewHandle, PinterestViewProps>
         isVideo={isVideo}
         posterSrc={isVideo ? media.cover || undefined : undefined}
         thumbSrc={isVideo ? undefined : media.cover || undefined}
+        prefetchSrcs={pinViewerPrefetchSrcs(pins, selectedIndex)}
         failure={{ text: t(isVideo ? "无法播放此视频。" : "无法显示此图片。") }}
         notice={media.mode === "video-cover" ? { text: t("此视频只能在 Pinterest 中播放。") } : undefined}
         language={language}

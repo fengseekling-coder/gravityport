@@ -202,6 +202,8 @@ function pinterestBrowseSource({ videoAssetId, videoUrl }) {
     qa('.pinterest-pin-card')[0].dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }));
     await waitFor(() => q('.image-viewer') && /1 \\/ 12/.test(toolbarTitle()), 'viewer with 1 / 12');
     if (q('.pinterest-pin-card')) throw new Error('Pin grid still mounted under the viewer');
+    const viewerPicture = q('.image-viewer .viewer-stage img.viewer-image');
+    if (viewerPicture?.referrerPolicy !== 'no-referrer') throw new Error('Pin viewer image lacks no-referrer');
     if (!qa('.toolbar-left button').some((button) => button.textContent.includes('返回'))) throw new Error('viewer top bar lacks 返回');
     key({ key: 'ArrowRight' });
     await waitFor(() => /2 \\/ 12/.test(toolbarTitle()), 'ArrowRight goes to 2 / 12');

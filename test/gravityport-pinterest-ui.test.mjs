@@ -694,6 +694,7 @@ describe("PinterestPinGrid", () => {
       React.createElement(view.PinterestPinGrid, { ...gridBase, columns: [[a, b]], selectedPinId: "s2" })
     );
     assert.equal((html.match(/class="asset-card pinterest-pin-card/g) || []).length, 2);
+    assert.match(html, /data-asset-id="s2"/);
     assert.equal((html.match(/asset-selected/g) || []).length, 1);
     assert.match(html, /aspect-ratio:300 \/ 500/);
   });
@@ -704,6 +705,14 @@ describe("PinterestPinGrid", () => {
 // ---------------------------------------------------------------------------
 
 describe("pinViewerMedia — what the viewer shows for a Pin", () => {
+  it("prefetches adjacent pictures and up to two thumbnails each way without wrapping or loading video", () => {
+    const image = (id) => makePin(id, 600, 400, { image: { url: id + ".jpg", width: 1200, height: 800 } });
+    const pins = [image("a"), image("b"), image("c"), makeVideoPin("v"), image("d")];
+    assert.deepEqual(view.pinViewerPrefetchSrcs(pins, 0), ["b.jpg", pins[1].thumbnail.url, pins[2].thumbnail.url]);
+    assert.deepEqual(view.pinViewerPrefetchSrcs(pins, 2), ["b.jpg", pins[1].thumbnail.url, pins[4].thumbnail.url, pins[0].thumbnail.url]);
+    assert.deepEqual(view.pinViewerPrefetchSrcs(pins, 4), [pins[2].thumbnail.url]);
+  });
+
   it("plays a video Pin with an address, the card cover as poster, sized by the video", () => {
     assert.deepEqual(view.pinViewerMedia(makeVideoPin("p1")), {
       mode: "video",
