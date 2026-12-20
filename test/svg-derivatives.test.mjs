@@ -3,6 +3,7 @@ import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { gzipSync } from "node:zlib";
 import sharp from "sharp";
 import { processDerivativeJob } from "../lib/derivative-worker.js";
 import { metadataOp, pixelDigestOp } from "../lib/image-decode-ops.js";
@@ -29,6 +30,24 @@ test("only an SVG document root qualifies after comments, processing instruction
   assert.equal(classify('\uFEFF<?xml version="1.0"?><!--text--><!DOCTYPE svg [<!ENTITY label "test">]><svg />'), "image");
   for (const text of ["<!-- <svg/> -->", "<!-- unterminated <svg/>", "<!DOCTYPE html><svg/>", "<?xml?><html><svg/></html>", "<svgfile/>"]) {
     assert.equal(classify(text), "", text);
+  }
+});
+
+test("SVG and SVGZ ignore DTD delimiters inside comments, processing instructions and entity values", async () => {
+  const root = await mkdtemp(join(tmpdir(), "mosa-svg-dtd-"));
+  deferTestPathRemoval(root, { recursive: true, force: true });
+  for (const decl of ["<!-- ]> -->", '<!ENTITY label "]>">', "<!ENTITY label ']> '>", "<?test ]> ?>"]) {
+    const doc = Buffer.from(`<!DOCTYPE svg [${decl}]><svg xmlns="http://www.w3.org/2000/svg" width="24" height="12"/>`);
+    for (const ext of [".svg", ".svgz"]) {
+      const file = join(root, "icon" + ext);
+      await writeFile(file, ext === ".svg" ? doc : gzipSync(doc));
+      await assertMediaSignature(file, ext);
+      assert.equal((await metadataOp(file)).width, 24);
+    }
+  }
+  for (const decl of ["<!-- ]><svg/> -->", '<!ENTITY label "]><svg/>">', "<?test ]><svg/> ?>"]) {
+    assert.equal(classifyMediaSignature(Buffer.from(`<!DOCTYPE svg [${decl}]><html/>`)), "");
+    assert.equal(classifyMediaSignature(Buffer.from(`<!DOCTYPE svg [${decl}<svg/>`)), "");
   }
 });
 
