@@ -3,8 +3,8 @@
 // encoding, the poster API route, derivative-style bookkeeping (no user-edit
 // library change), and the poster file following deletion and relocation.
 import assert from "node:assert/strict";
-import fsPromises, { copyFile, cp, mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
-import { existsSync } from "node:fs";
+import fsPromises, { copyFile, cp, mkdir, mkdtemp, utimes, writeFile } from "node:fs/promises";
+import fs, { existsSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
@@ -513,6 +513,41 @@ for (const fileName of ["clip.mp4", `${"影".repeat(48)}.mp4`]) {
     assert.ok(existsSync(saved.thumbnail_path));
   });
 }
+
+test("poster publication retries cleanup of its own busy temp file and preserves the original error", async (t) => {
+  const { store, asset } = await createMatroska(t);
+  const jpeg = await makePosterJpeg();
+  const dir = store.thumbnailsDir("default");
+  const other = join(dir, `.${asset.id}.webp.123.0123456789ab.tmp`);
+  await writeFile(other, "other writer");
+  const busy = Object.assign(new Error("busy publisher"), { code: "EBUSY" });
+  let pending;
+  const publish = t.mock.method(fs, "renameSync", (path) => {
+    pending = path;
+    throw busy;
+  });
+  const unlink = fsPromises.unlink;
+  let attempts = 0;
+  const cleanup = t.mock.method(fsPromises, "unlink", async (path) => {
+    if (path === pending && ++attempts === 1) throw Object.assign(new Error("still locked"), { code: "EPERM" });
+    return unlink(path);
+  });
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(store.saveVideoPoster("default", asset.id, jpeg), (error) => error === busy);
+    assert.equal(publish.mock.callCount(), 5);
+    assert.equal(existsSync(pending), false, "the transiently locked temp file was left behind");
+    assert.equal(attempts, 2);
+    assert.ok(existsSync(other));
+    assert.equal((await store.getAsset("default", asset.id)).thumbnail_path, null);
+  } finally {
+    publish.mock.restore();
+    cleanup.mock.restore();
+    syncBuiltinESMExports();
+  }
+  const saved = await store.saveVideoPoster("default", asset.id, jpeg);
+  assert.ok(existsSync(saved.thumbnail_path));
+});
 
 test("poster upload handles a legacy JSON null business record", async (t) => {
   const { root, store, asset } = await createMatroska(t);
