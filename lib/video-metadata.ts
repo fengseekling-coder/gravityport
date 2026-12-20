@@ -53,10 +53,10 @@ export async function readVideoMetadataFromFile(filePath: string): Promise<Video
 
 // Budget positioned reads separately from boxes. Thousands of consecutive
 // eight-byte padding atoms occupy just a few pages.
-export async function inspectMovie(handle: FileHandle): Promise<Inspection> {
+export async function inspectMovie(handle: FileHandle, firstPage: Buffer = Buffer.alloc(0)): Promise<Inspection> {
   const size = (await handle.stat()).size;
   const walk = parseMovie(size);
-  let page: Buffer = Buffer.alloc(0);
+  let page = firstPage;
   let start = 0;
   let reads = 0;
   let step = walk.next();

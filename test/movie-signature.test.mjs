@@ -9,6 +9,7 @@ import { assertMediaSignature, classifyMediaSignature } from "../lib/media-signa
 import {
   inspectMovie, readVideoMetadataFromBuffer, readVideoMetadataFromFile, readVideoMetadataFromFileSync,
 } from "../lib/video-metadata.js";
+import { createSqliteAssetStore } from "../lib/sqlite-asset-store.mjs";
 import { deferTestPathRemoval } from "./test-cleanup.mjs";
 
 function atom(type, ...parts) {
@@ -176,4 +177,39 @@ test("legacy QuickTime reads a zlib cmov while preserving real media data and ch
     await assert.rejects(assertMediaSignature(path, ".mov"), { code: "IMAGE_CONTENT_NOT_MEDIA" });
     assert.equal(await readVideoMetadataFromFile(path), null);
   }
+});
+
+test("SQLite import reuses the inspected movie index and still fills only missing fields", async (t) => {
+  const root = await scratch("project");
+  const store = createSqliteAssetStore({
+    projectRoot: root, managerDir: join(root, "manager"), libraryDir: join(root, "library"), initializeFreshLibrary: true,
+  });
+  t.after(() => store.close());
+  await store.ensureProject("default");
+  const path = join(root, "capture.mp4");
+  const bytes = await readFile(join(import.meta.dirname, "fixtures", "video-metadata", "capture-72x128.mp4"));
+  await writeFile(path, bytes);
+  const handle = await open(path, "r");
+  const prototype = Object.getPrototypeOf(handle);
+  await handle.close();
+  const read = prototype.read;
+  let indexReads = 0;
+  let replacement;
+  t.mock.method(prototype, "read", async function (...args) {
+    const result = await read.apply(this, args);
+    // Both the sniff and the complete track headers fit in the first page.
+    if (args[3] === 0 && result.buffer.includes("moov") && result.buffer.includes("ftyp")) {
+      indexReads++;
+      if (replacement) await writeFile(path, replacement);
+    }
+    return result;
+  });
+  const asset = await store.createAsset({ imagePath: path, business_fields: { width: 123 } });
+  assert.equal(asset.business_fields.width, 123);
+  assert.equal(asset.business_fields.height, 128);
+  assert.equal(asset.business_fields.duration_seconds, 2);
+  assert.equal(indexReads, 1);
+
+  replacement = await readFile(join(import.meta.dirname, "fixtures", "video-metadata", "capture-144x256.mp4"));
+  await assert.rejects(store.createAsset({ imagePath: path }), { code: "SOURCE_CHANGED_DURING_IMPORT" });
 });
