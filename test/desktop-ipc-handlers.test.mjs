@@ -6,7 +6,7 @@
 // runs against recording fakes; the library and userData directories live
 // under os.tmpdir() and the real system clipboard is never touched.
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -216,6 +216,49 @@ test("write-clipboard-image respects EXIF orientation in the full-size PNG and l
   writeFileSync(imagePath, "invalid image");
   assert.deepEqual(await handler(trustedEvent, imagePath), { ok: false, reason: "unsupported" });
   assert.equal(clipboard.calls.writeImage.length, 1);
+});
+
+test("a pending PNG conversion cannot overwrite a newer image, text, or file copy", async (t) => {
+  const { default: sharp } = await import("sharp");
+  const libraryDir = await makeTempDir(t, "mosa-ipc-handlers-library-");
+  const slowPath = join(libraryDir, "slow.webp");
+  const fastPath = join(libraryDir, "fast.png");
+  const source = sharp({ create: { width: 25, height: 17, channels: 3, background: "red" } });
+  await source.webp().toFile(slowPath);
+  await source.png().toFile(fastPath);
+
+  const ipcMain = makeFakeIpcMain();
+  const clipboard = fakeClipboard();
+  const fastImage = { isEmpty: () => false };
+  const nativeImage = fakeNativeImage();
+  nativeImage.createFromPath = (path) => path.endsWith(".webp") ? { isEmpty: () => true } : fastImage;
+  registerClipboardIpc({
+    ipcMain,
+    trustedRendererEvent: trustByMarker,
+    clipboard,
+    nativeImage,
+    clipboardImageTarget,
+    getLibraryDir: () => libraryDir,
+    MAX_CLIPBOARD_TEXT_LENGTH: 100,
+    MAX_NATIVE_DRAG_FILES: 1,
+    resolveAllowedFolderPath: (path) => path,
+    existsSync,
+    statSync,
+    writeClipboardFiles: async () => true,
+  });
+  const copyImage = ipcMain.handlers.get("write-clipboard-image");
+  for (const [channel, value] of [
+    ["write-clipboard-image", fastPath],
+    ["write-clipboard-text", "new text"],
+    ["write-clipboard-files", [fastPath]],
+  ]) {
+    // Start the second copy in the same turn, before Sharp can finish.
+    const pending = copyImage(trustedEvent, slowPath);
+    assert.equal((await ipcMain.handlers.get(channel)(trustedEvent, value)).ok, true);
+    const stale = await pending;
+    assert.deepEqual(clipboard.calls.writeImage, [fastImage], channel);
+    assert.deepEqual(stale, { ok: false, reason: "superseded" });
+  }
 });
 
 test("write-clipboard-remote-image copies a Pin image from i.pinimg.com in memory and refuses everything else", async () => {

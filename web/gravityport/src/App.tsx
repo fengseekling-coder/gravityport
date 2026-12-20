@@ -5300,6 +5300,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       const api = desktopAPI()
       if (api?.writeClipboardImage && target.image_path) {
         const result = await api.writeClipboardImage(target.image_path)
+        if (!isClipboardTurn(turn) || result?.reason === "superseded") return
         if (!result?.ok) { notify("无法复制图片"); return }
       } else {
         const response = await fetch(target.preview_url || target.image_url, { credentials: "same-origin" })
