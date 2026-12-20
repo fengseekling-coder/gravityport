@@ -110,7 +110,7 @@ export type MosaLibraryLocation = {
 export type AssetQuery = {
   project: string
   q: string
-  sort: "newest" | "oldest" | "name" | "manual"
+  sort: "newest" | "oldest" | "name"
   scope: "all" | "favorite" | "unorganized" | "trash"
   mediaKind: "all" | "img" | "video"
   source?: string

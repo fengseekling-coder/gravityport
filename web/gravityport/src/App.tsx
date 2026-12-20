@@ -16,7 +16,7 @@ import { planStackDropUndo, runStackDropUndo } from "./stack-drop-undo"
 import { describeError, importFailureTail, messageForErrorCode, errorMessage } from "./error-messages"
 import {
   dragIdsForCard, dragGhostCount, pointOutsideWindow, nativeDragPaths,
-  applySavedStackOrder, createNativeDragController, moveBlockRelative, stackMemberPaths, undoPlanForStackDrop, planStackMerge,
+  createNativeDragController, moveBlockRelative, stackMemberPaths, undoPlanForStackDrop, planStackMerge,
   collectDragOutPaths, type DragOutUnit,
   type StackUndoPlan,
 } from "./card-drag"
@@ -869,11 +869,8 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   const learnFilterQuery = learningLibraryId ? learningFilterParams(learnFilter) : {}
   const learnFilterKey = learningLibraryId && learnFilter ? `${learnFilter.kind}:${learnFilter.id}` : ""
   const mediaKind = assetType === "image" ? "img" : assetType === "video" ? "video" : "all"
-  // Page loads, live reconciliation and drag all need the same stack order.
-  const manualStack = Boolean(stackId) && active === "所有素材" && !debouncedQuery.trim() && assetType === "all"
-  const gallerySort = manualStack ? "manual" : sortOrder as AssetQuery["sort"]
   const buildQuery = (cursor?: string): AssetQuery => ({
-    project, q: debouncedQuery, scope, mediaKind, sort: gallerySort,
+    project, q: debouncedQuery, scope, mediaKind, sort: sortOrder as AssetQuery["sort"],
     ...(source ? { source } : {}), ...(group ? { group } : {}),
     ...(learningLibraryId ? { learningLibrary: learningLibraryId, ...learnFilterQuery } : {}),
     ...(stackId ? { stackId } : {}),
@@ -3220,7 +3217,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     cards: assetsRef.current,
     loadedCardIds: assetsRef.current.map(item => item.id),
     query: {
-      project, scope, query: debouncedQuery, sort: gallerySort, mediaKind,
+      project, scope, query: debouncedQuery, sort: sortOrder, mediaKind,
       ...(source ? { source } : {}), ...(group ? { group } : {}),
       ...(learningLibraryId ? { learningLibrary: learningLibraryId, ...learnFilterQuery } : {}),
       ...(stackId ? { stackId } : {}),
@@ -3760,7 +3757,8 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   // its canonical order (no search term, "all" types, no pending page): the
   // PATCH replaces the whole order, and a partial view would drop the tail.
   const stackReorderAllowed = () => {
-    if (!manualStack || query.trim() || !cardsLiveNow()) return false
+    if (!stackId) return false
+    if (debouncedQuery || assetType !== "all") return false
     if (nextCursor) return false
     return assets.length >= (pageTotal ?? assets.length)
   }
@@ -4082,13 +4080,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     if (nextIds.length === currentIds.length && nextIds.every((id, i) => id === currentIds[i])) return
     cardDragMutationRef.current = true
     try {
-      const view = viewKeyRef.current
       await reorderStack(project, stackId, nextIds)
-      // A second drag can start before the change feed arrives. Publish the
-      // saved order now, unless another view or a newer list already landed.
-      if (view === viewKeyRef.current && cardsLiveNow()) {
-        setAssets(old => applySavedStackOrder(old, currentIds, nextIds))
-      }
       scheduleSync()
     } catch (error) {
       // A concurrent membership change can make the drag snapshot stale
@@ -6789,10 +6781,10 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
                   </>
                 )}
                 <ToolbarSelect label={tr("类型与排序")}
-                  display={manualStack ? tr("手动排序") : (assetType === "all" ? "" : `${tr(assetType === "video" ? "视频" : "图片")} · `) + tr(sortOrder === "name" ? "名称排序" : "最新优先")}
+                  display={(assetType === "all" ? "" : `${tr(assetType === "video" ? "视频" : "图片")} · `) + tr(sortOrder === "name" ? "名称排序" : "最新优先")}
                   groups={[
                     { label: tr("素材类型"), value: assetType, onChange: setAssetType, options: [{ value: "all", label: tr("全部类型") }, { value: "image", label: tr("图片") }, { value: "video", label: tr("视频") }] },
-                    ...(manualStack ? [] : [{ label: tr("排序"), value: sortOrder, onChange: setSortOrder, options: [{ value: "newest", label: tr("最新优先") }, { value: "name", label: tr("名称排序") }] }]),
+                    { label: tr("排序"), value: sortOrder, onChange: setSortOrder, options: [{ value: "newest", label: tr("最新优先") }, { value: "name", label: tr("名称排序") }] },
                   ]} />
                 <ColumnControl value={columns} onChange={changeColumns} language={language} />
                 <label className="search">

@@ -14,11 +14,14 @@ export async function run(ctx) {
       paths.set(result.asset.id, result.asset.image_path);
       return result.asset.id;
     };
+    // The stack opens newest first. Keep the target on page two and off the cover.
+    const target = await create(101, "revealneedle");
     const members = [];
-    for (let start = 0; start < 102; start += 6) {
-      members.push(...await Promise.all(Array.from({ length: 6 }, (_, i) =>
-        create(start + i, start + i === 101 ? "revealneedle" : "filler"))));
+    for (let start = 0; start < 101; start += 6) {
+      members.push(...await Promise.all(Array.from({ length: Math.min(6, 101 - start) }, (_, i) =>
+        create(start + i, "filler"))));
     }
+    members.push(target);
     await ctx.api(server.origin, "POST", "/api/asset-stacks", { projectId: "default", assetIds: members });
     const loose = await create(102, "revealloose");
     const ids = { cover: members[0], target: members.at(-1), loose, size: members.length };
