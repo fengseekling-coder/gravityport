@@ -15,6 +15,7 @@ import {
   classifyChanges,
   focusAfterRemoval,
   reconcileGalleryList,
+  restoreStackWindow,
   viewerAfterReconcile,
   type ClassifyResult,
   type LibraryChange,
@@ -126,6 +127,8 @@ export interface LibrarySyncController {
     changes?: LibraryChange[]
   }): void
   schedule(): void
+  /** Commit a bounded stack read, including a same-view fallback reload. */
+  restoreStackWindow(page: AssetPage): MosaAsset[]
   /** The viewer closed: a pinned card must reconcile against the view it was
    * kept alive in (it leaves the list if it no longer matches). */
   releaseViewer(): void
@@ -226,6 +229,13 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
   // Ids waiting for their post-viewer-close re-reconciliation (the journal
   // delta for them is already merged; only their own rows need a re-check).
   let pendingRelease: string[] = []
+  const restoreWindow = (page: AssetPage, view = deps.readView()) => {
+    pinned.clear()
+    pendingRelease = []
+    const pin = view.viewerOpen && page.window?.filteredIds.includes(view.viewedId) ? view.viewedId : ""
+    if (pin) pinned.add(pin)
+    return restoreStackWindow(view.cards, page, pin)
+  }
   const stats: LibrarySyncStats = { syncs: 0 }
   let lastError = ""
   const noteBaseline = (value: number | null) => {
@@ -452,13 +462,12 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
               }
               view = current
               readingStackWindow = true
-              // Include new members of a previously complete stack, so an
-              // append doesn't leave a one-card tail blocking the next drag.
-              const size = view.nextCursor ? view.cards.length
-                : new Set([...view.loadedCardIds, ...stackChanges.flatMap(change => change.assetIds ?? [])]).size
+              // Allow for insertions ahead of a paginated boundary too.
+              const size = new Set([...view.loadedCardIds, ...stackChanges.flatMap(change => change.assetIds ?? [])]).size
               const { query: q, ...filters } = view.query
               page = await deps.fetchStackWindow({ ...filters, q }, {
                 limit: Math.min(STACK_WINDOW_LIMIT, Math.max(100, size)),
+                loadedIds: view.loadedCardIds,
               })
             } else {
               rows = await deps.fetchRows(view.query, fetchIds, view.nextCursor, affectedStacks)
@@ -511,20 +520,18 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
         }
 
         if (page) {
-          pinned.clear()
-          pendingRelease = []
-          const kept = new Set(page.assets.map(card => card.id))
-          const removedIds = fresh.loadedCardIds.filter(id => !kept.has(id))
+          const cards = restoreWindow(page, fresh)
+          const removedIds = page.window?.removedIds ?? []
           let viewer: LibrarySyncViewerAction = { action: "stay" }
-          if (fresh.viewerOpen && !kept.has(fresh.viewedId)) {
-            const id = focusAfterRemoval(fresh.loadedCardIds, [...kept], fresh.viewedId)
+          if (fresh.viewerOpen && removedIds.includes(fresh.viewedId)) {
+            const id = focusAfterRemoval(fresh.loadedCardIds, cards.map(card => card.id), fresh.viewedId)
             viewer = id ? { action: "move", id } : { action: "close" }
           }
           deps.hooks().onCommit({
-            cards: page.assets, nextCursor: page.nextCursor, pageTotal: page.total, stack: page.stack,
+            cards, nextCursor: page.nextCursor, pageTotal: page.total, stack: page.stack,
             removedIds, replacedStackCards: {}, classify, revision: envelope.currentRevision, viewer,
             // A cover swap lists both covers, even when neither asset was edited.
-            inspectorRefreshNeeded: kept.has(fresh.viewedId) && envelope.changes.some(change =>
+            inspectorRefreshNeeded: cards.some(card => card.id === fresh.viewedId) && envelope.changes.some(change =>
               change.entityType !== "stack" && (change.entityId === fresh.viewedId || change.assetIds?.includes(fresh.viewedId))),
           })
           noteBaseline(envelope.currentRevision)
@@ -693,6 +700,7 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
       }
     },
     schedule,
+    restoreStackWindow: restoreWindow,
     releaseViewer() {
       if (!pinned.size) return
       pendingRelease = [...pinned]
