@@ -119,7 +119,7 @@ async function fixture(t, members, auto = false, limit = 100, assetType = "all")
   const stackReloadRef = { current: false };
   const shared = {
     ...scope, ...setters, gallerySort, manualStack: gallerySort === "manual", buildQuery,
-    galleryLoadingRef, stackReloadRef, selectionRef, previewRef, pruneSelection: selection.pruneSelection,
+    galleryLoadingRef, stackReloadRef, selectionRef, previewRef, liveScrollRef: { current: null }, pruneSelection: selection.pruneSelection,
     focusAfterRemoval: gallery.focusAfterRemoval, stackViewDead: gallery.stackViewDead,
     selectAllInFlightRef: {}, pendingSelectAllRef: { current: null }, implicitFocusRef: {},
     applySelection: (selectedIds, selected) => { selectionRef.current = { selectedIds, selected }; },
@@ -218,7 +218,7 @@ async function fixture(t, members, auto = false, limit = 100, assetType = "all")
     reorderStack: (...args) => store.reorderAssetStack(...args), scheduleSync: sync.schedule,
   }, "runReorderDrop");
   return { store, stackId, add, imagePath, reconcile, readView, page, sync, requests, commits, fallbacks, delays,
-    view, drag, next, drop, reload, settle, timers, membership, total: () => total };
+    view, drag, next, drop, reload, settle, timers, membership, liveScrollRef: shared.liveScrollRef, total: () => total };
 }
 
 test("A2: lock through reload, then base the next drag on the saved order and retain it on refresh", async t => {
@@ -562,6 +562,42 @@ async function largeStack(t, count, filtered = false) {
   return h;
 }
 
+test("stackDeep: trash past page one keeps the entire loaded stack in a single commit", async t => {
+  const h = await largeStack(t, 259);
+  const before = ids(h.readView().cards);
+  await h.store.deleteAsset(project, "id160");
+  h.delays.afterPage = () => {
+    assert.equal(h.readView().generation, 1);
+    assert.equal(h.drag(), false);
+  };
+  await h.reconcile();
+  assert.equal(h.readView().cards.length, 258);
+  assert.deepEqual(ids(h.readView().cards), before.filter(id => id !== "id160"));
+  assert.equal(h.readView().generation, 2);
+  assert.equal(h.readView().nextCursor, null);
+  assert.equal(h.drag(), true);
+  assert.equal(h.requests.length, 3);
+});
+
+test("stackDeep: a viewer on page one keeps the scrolled grid's return window across a revision retry", async t => {
+  const h = await largeStack(t, 259);
+  h.liveScrollRef.current = { key: "stack", record: { anchorId: "id150", scrollTop: 11182, loaded: 259 } };
+  h.view("id50");
+  const before = ids(h.readView().cards).slice(0, 258);
+  const after = [...before];
+  [after[149], after[210]] = [after[210], after[149]];
+  await h.store.removeAssetsFromStack(project, h.stackId, ["id259"]);
+  h.delays.afterPage = async () => {
+    if (h.requests.length === 1) await h.store.reorderAssetStack(project, h.stackId, after, before);
+  };
+  await h.reconcile();
+  assert.equal(h.readView().viewedId, "id50");
+  assert.equal(h.readView().generation, 2);
+  assert.equal(h.readView().cards.length, 258);
+  assert.deepEqual(ids(h.readView().cards), after);
+  assert.deepEqual(h.requests.map(url => url.searchParams.has("cursor")), [false, true, false, true, true]);
+});
+
 test("M-R5-1: discard the entire reload when id101 trades places with id50 between pages", async t => {
   const h = await largeStack(t, 102);
   h.view("id101");
@@ -647,18 +683,24 @@ test("M-R5-1: unstable revisions are bounded, with no partial commit or viewer j
 });
 
 for (const count of [999, 1000, 1999, 2000, 10000]) {
-  test(`M-R2-3: appending to ${count} loaded cards starts just one ordinary first page`, async t => {
+  test(`M-R2-3: appending to ${count} loaded cards restores the window with ordinary pages`, async t => {
     const h = await largeStack(t, count);
+    const before = ids(h.readView().cards);
     await h.add("new", count + 1);
     await h.store.addAssetsToStack(project, h.stackId, ["new"]);
     await h.reconcile();
     assert.deepEqual(h.fallbacks, ["stack-changed"]);
-    assert.equal(h.requests.length, 1);
-    assert.equal(h.requests[0].searchParams.has("cursor"), false);
+    assert.equal(h.requests.length, Math.ceil(count / 100));
+    for (const [index, url] of h.requests.entries()) {
+      assert.equal(url.searchParams.has("cursor"), index > 0);
+      assert.equal(Number(url.searchParams.get("limit")), Math.min(100, count - index * 100));
+    }
     assert.equal(h.total(), count + 1);
-    assert.equal(h.readView().cards.length, 100);
+    assert.deepEqual(ids(h.readView().cards), before);
     assert.ok(h.readView().nextCursor);
     assert.equal(h.drag(), false);
+    assert.equal((await h.page()).status, "merged");
+    assert.deepEqual(ids(h.readView().cards), [...before, "new"]);
   });
 }
 
@@ -703,10 +745,8 @@ test("M-R4-2: a removed tail member cannot mask a same-batch favorite and media 
   await h.reconcile();
   await h.reconcile();
   assert.equal(h.total(), 10002);
-  assert.ok(h.readView().nextCursor);
-  assert.equal(h.readView().cards.some(row => row.id === "id10002"), false);
-  while (h.readView().nextCursor) assert.equal((await h.page()).status, "merged");
-  await h.reconcile();
+  assert.equal(h.readView().nextCursor, null);
+  assert.equal(h.readView().cards.some(row => row.id === "id10003"), false);
   const last = h.readView().cards.at(-1);
   assert.equal(last.id, "id10002");
   assert.equal(last.favorite, true);

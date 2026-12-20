@@ -49,7 +49,7 @@ import {
 import { readStoredColumns, resolveInitialColumns, writeStoredColumns } from "./gallery-columns"
 import {
   buildScrollRecord, GalleryScrollMemory, listAppended, listChangedInPlace, pickLayoutAnchor, resolveLayoutAnchorScrollTop,
-  resolveRestoredScrollTop, revealCardScrollTop, shouldSmoothScrollToTop,
+  resolveRestoredScrollTop, revealCardScrollTop, shouldSmoothScrollToTop, stackScrollTarget,
   type GalleryScrollRecord, type LayoutAnchor,
 } from "./gallery-scroll-memory"
 import { deriveEmptyState } from "./empty-state"
@@ -928,8 +928,8 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   }, [])
   useEffect(() => {
     const controller = new AbortController()
-    // Ordinary refreshes preserve the scrolled pages. A manual stack change
-    // invalidates their positions and starts over from the first page.
+    // A manual stack change invalidates the old cursors, not the size of
+    // the window the reader was looking at.
     const viewKey = galleryViewKey({ project, active, query: debouncedQuery, sortOrder: gallerySort, assetType, stackId, learnFilterKey })
     const windowRefresh = viewKeyRef.current === viewKey && assetsRef.current.length > GALLERY_PAGE_SIZE
     // Task 152 scroll restore: a real view switch owes the next committed load
@@ -1105,8 +1105,12 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
             }
             const revision = page.revision
             if (!revision || parseRevisionCounter(revision) == null) continue
-            if (viewedMember() || (!stackReload && windowRefresh)) {
-              await followUpPages(stackReload ? GALLERY_PAGE_SIZE : Math.max(assetsRef.current.length, GALLERY_PAGE_SIZE), revision)
+            if (viewedMember() || windowRefresh) {
+              // With the grid unmounted and no scroll position to restore,
+              // the viewer only needs pages through its current member.
+              const target = stackReload && viewedMember() && !liveScrollRef.current
+                ? GALLERY_PAGE_SIZE : Math.max(assetsRef.current.length, GALLERY_PAGE_SIZE)
+              await followUpPages(target, revision)
               if (controller.signal.aborted) return
               if (page.revision !== revision) continue
             }
@@ -2378,7 +2382,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     rowModelRef.current = { key: signature, model }
     return model
   }
-  const updateGalleryWindow = () => {
+  const updateGalleryWindow = (targetScrollTop?: number) => {
     const grid = gridRef.current
     if (!grid) return
     const model = galleryRowModel()
@@ -2402,7 +2406,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     // window of placeholders. Derive for the clamped position the browser is
     // about to land on instead.
     const maxScroll = Math.max(0, model.totalHeight - grid.clientHeight)
-    const scrollTop = Math.min(grid.scrollTop, maxScroll)
+    const scrollTop = Math.min(targetScrollTop ?? grid.scrollTop, maxScroll)
     // The card keyboard focus is being handed back to stays mounted wherever it is.
     const pinned = focusPinRef.current && focusPinRef.current === selectionRef.current.selected
       ? assets.findIndex(item => item.id === focusPinRef.current) : -1
@@ -2520,17 +2524,19 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     setShowToTop(grid.scrollTop > grid.clientHeight)
   }
   // The ids the last layout pass laid out, with the view they belonged to.
-  const laidOutListRef = useRef<{ viewKey: string; ids: string[] }>({ viewKey: "", ids: [] })
+  const laidOutListRef = useRef<{ viewKey: string; ids: string[]; generation: number }>({ viewKey: "", ids: [], generation: 0 })
   useLayoutEffect(() => {
     const viewKey = committedViewKeyRef.current
     const ids = assets.map(item => item.id)
     const previous = laidOutListRef.current
-    laidOutListRef.current = { viewKey, ids }
+    const generation = loadGenerationRef.current
+    laidOutListRef.current = { viewKey, ids, generation }
     const owed = pendingScrollRestoreRef.current
     const before = scrollBeforeListRef.current?.scrollTop ?? 0
     // A restore owed to the viewer closing (reveal) keeps priority; at the
     // top there is nothing to hold.
-    const hold = viewKey && previous.viewKey === viewKey && listChangedInPlace(previous.ids, ids)
+    const stackRefresh = manualStack && previous.generation !== generation
+    const hold = viewKey && previous.viewKey === viewKey && (stackRefresh || listChangedInPlace(previous.ids, ids))
       && !owed?.reveal && before > 0
     // A page appended at the end leaves every earlier card where it was, so
     // the reader's place is the same scrollTop. On the macOS runners the
@@ -2542,13 +2548,20 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     // A restore owed to the view decides the place itself.
     const holdAppend = !hold && viewKey && previous.viewKey === viewKey && listAppended(previous.ids, ids)
       && !owed && before > 0
+    let targetScrollTop: number | undefined
     if (hold || holdAppend) {
       // A plain restore still owed to this view is stale: the user has
       // scrolled here since, and it would land on an anchor the change moved.
       if (owed?.viewKey === viewKey) pendingScrollRestoreRef.current = null
-      pendingHoldRef.current = { viewKey, scrollTop: before }
+      // Local trash can remove the row before the server reload lands.
+      // Anchor both commits, but leave an immediate drag reorder alone.
+      const oldModel = shownModelRef.current
+      const model = hold && (stackRefresh || (manualStack && ids.length < previous.ids.length)) ? galleryRowModel() : null
+      if (oldModel && model) targetScrollTop = stackScrollTarget(oldModel, previous.ids, model, ids, before)
+      pendingHoldRef.current = { viewKey, scrollTop: targetScrollTop ?? before }
     }
-    updateGalleryWindow()
+    // Mount the destination cards even if the old spacer cannot reach them yet.
+    updateGalleryWindow(targetScrollTop)
     consumeGalleryScrollRestore()
     if (hold) {
       applyGalleryHold()
