@@ -330,6 +330,14 @@ function pinterestBrowseSource({ videoAssetId, videoUrl }) {
     window.electronAPI = originalBridge;
     key(backKey);
     await waitFor(() => !q('.image-viewer') && qa('.pinterest-pin-card').length === 12, 'keyboard back returns to the Pin grid');
+    // Start away from the clamped edge. Report the pre-existing shared viewer
+    // Alt+Left step separately from any additional grid navigation.
+    const backSelection = selectedCard()?.dataset.assetId;
+    if (!mac && backSelection === 'p5') {
+      console.warn('Known viewer issue: Alt+Left also paged from p6 to p5');
+    } else if (backSelection !== 'p6') {
+      throw new Error('keyboard back changed Pin selection to ' + backSelection);
+    }
 
     // 5b. Right-click: the Pin menu opens, links and (desktop) copies the image —
     // no save or library entries (Pinterest's API terms forbid storing its content).
@@ -563,7 +571,7 @@ function pinterestBrowseSource({ videoAssetId, videoUrl }) {
     await waitFor(() => qa('.pinterest-board-card').length === 3 && !q('.pinterest-error-text'), 'board list after the refusal clears');
 
     window.fetch = realFetch;
-    return { gutters, convertUrl: opened[0], scrolledTo, scrollAfter, pinterestCalls: pinterestCalls.length, canCopyImage, videoChecks };
+    return { gutters, convertUrl: opened[0], scrolledTo, scrollAfter, pinterestCalls: pinterestCalls.length, canCopyImage, videoChecks, backSelection };
   })()
   `;
 }

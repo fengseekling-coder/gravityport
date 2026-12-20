@@ -6842,7 +6842,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
             columns={columns}
             fullscreen={viewerFullscreen}
             onToggleFullscreen={() => setViewerFullscreen(v => !v)}
-            suspended={Boolean(settings || deleting || menu || renameNoticeOpen || schemaNoticeOpen || authorizationActive)}
+            suspended={Boolean(settings || deleting || menu || groupStats || renameNoticeOpen || schemaNoticeOpen || authorizationActive)}
             onSelectPin={() => setDetail(true)}
             onChrome={setPinterestChrome}
             onStatusChange={reportPinterestStatus}
