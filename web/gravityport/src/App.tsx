@@ -933,6 +933,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     // committed view key, not this one: until the new data commits, the grid
     // still shows the outgoing view.
     const isViewSwitch = viewKeyRef.current !== viewKey
+    const revealMember = isViewSwitch && stackId ? pendingInspectRef.current : ""
     if (isViewSwitch) {
       const leavingKey = committedViewKeyRef.current
       // Return cache — before reset(), while the baseline still belongs to
@@ -980,7 +981,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         })
       }
       liveScrollRef.current = null
-      if (leavingKey) pendingScrollRestoreRef.current = { viewKey, reveal: false }
+      if (leavingKey) pendingScrollRestoreRef.current = { viewKey, reveal: Boolean(revealMember) }
     }
     viewKeyRef.current = viewKey
     // Selection is bound to the view it was made in. A project, search,
@@ -1038,12 +1039,14 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
           // gallery to 3,100 items on every same-view SSE refresh. Derive the
           // work budget from the previously loaded window instead, allowing
           // partial/duplicate pages without permitting an unbounded loop.
-          const maxFollowupPages = Math.max(30, Math.ceil(target / GALLERY_PAGE_SIZE) * 2)
+          const budget = revealMember ? Math.max(target, page.stack?.count ?? 0) : target
+          const maxFollowupPages = Math.max(30, Math.ceil(budget / GALLERY_PAGE_SIZE) * 2)
           const seenIds = new Set(collected.map(item => item.id))
           const seenCursors = new Set<string>()
           let cursor: string | undefined = page.nextCursor ?? undefined
           let followupPages = 0
-          while (cursor && collected.length < target) {
+          // A search result can point past the first page of its stack.
+          while (cursor && (collected.length < target || (revealMember && !seenIds.has(revealMember)))) {
             if (followupPages >= maxFollowupPages || seenCursors.has(cursor)) {
               throw new Error("Gallery refresh pagination could not restore the previously loaded window")
             }
@@ -1053,7 +1056,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
             // page overshot the old window size (4,249 -> 4,250) and would
             // make the next cursor skip unseen results if we sliced locally.
             page = await fetchAssetPage(buildQuery(cursor), {
-              cursor, limit: Math.min(GALLERY_PAGE_SIZE, target - collected.length),
+              cursor, limit: collected.length >= target ? GALLERY_PAGE_SIZE : Math.min(GALLERY_PAGE_SIZE, target - collected.length),
               signal: controller.signal,
             })
             if (controller.signal.aborted) return
@@ -1070,7 +1073,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         } else if (isViewSwitch && !reuse) {
           const remembered = scrollMemoryRef.current.get(viewKey)
           const target = Math.max(GALLERY_PAGE_SIZE, remembered?.loaded ?? 0)
-          if (target > collected.length) await followUpPages(target)
+          if (target > collected.length || revealMember) await followUpPages(target)
         }
         if (controller.signal.aborted) return
         // Decode the thumbnails the view's first frame shows before the swap,
@@ -5885,7 +5888,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       if (clicked) focusAsset(clicked.id)
       openVersionCanvas(clicked)
     }
-    else if (id === "show-in-library") showInLibrary(clicked)
+    else if (id === "show-in-library") void showInLibrary(clicked)
     // 任务 389（中13 后半）：卡片右键菜单的「在访达中显示」与检视器里的
     // onOpenLocation 走同一个 revealAssetPath（openLibraryFolder，失败复制路径）。
     // asset 即右键那张：onContextMenu 在开菜单前已用 applySelection/focusAsset
@@ -6048,20 +6051,36 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     // The user's 刷新 reads everything again, texts included.
     else if (id === "refresh" || id === "refresh-library") { notify("正在刷新…"); reloadWithFreshTexts() }
   }
-  const showInLibrary = (target: MosaAsset | undefined = asset) => {
-    setMenu(null)
-    setPreview(false)
-    setStackId("")
-    setStackName("")
-    setQuery("")
-    setDebouncedQuery("")
-    setActive("所有素材")
-    if (target) {
-      // The filter reset is a view change, which resets the selection; hand
-      // the target through so the inspector still lands on this asset.
-      pendingInspectRef.current = target.id
-      applySelection([], target.id)
+  const showInLibrary = async (target: MosaAsset | undefined) => {
+    if (!target) return
+    let destination = stackId
+    let name = stackName
+    // Search and learning libraries flatten stacks, including their cover.
+    // Resolve just this card against the unfiltered, collapsed library.
+    if (!stackId && (debouncedQuery.trim() || learningLibraryId)) {
+      const moment = currentMenuMoment()
+      const request = ++menuRequestRef.current
+      const current = () => request === menuRequestRef.current && menuTargetStillValid(moment, currentMenuMoment())
+      try {
+        const { rows, rowByAssetId } = await fetchGalleryRows({
+          project, scope: "all", query: "", sort: sortOrder, mediaKind: "all",
+        }, [target.id], null)
+        if (!current()) return
+        const card = rows.find(row => row.id === rowByAssetId[target.id])
+        if (card?.stack) {
+          destination = card.stack.id
+          name = card.stack.name || card.name
+        }
+      } catch (error) {
+        if (current()) notify(errorMessage(error, language))
+        return
+      }
     }
+    const type = destination ? "all" : assetType
+    const switching = active !== "所有素材" || stackId !== destination || Boolean(debouncedQuery) || type !== assetType
+    pendingInspectRef.current = switching ? target.id : ""
+    goTo({ active: "所有素材", stackId: destination, stackName: name, query: "", assetType: type })
+    if (!switching) applySelection([], target.id)
   }
   const addToActiveGroup = () => {
     if (!asset) return

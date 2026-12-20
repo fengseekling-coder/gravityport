@@ -300,6 +300,24 @@ test("a card says whether the request prompt differs, judged on the whole texts"
   assert.deepEqual(Object.fromEntries(reconcile.rows.map((card) => [card.id, card.request_prompt_differs === true])), verdicts, "reconciliation rows carry the same verdict");
 });
 
+test("a flat search hit resolves to its stack via the collapsed gallery, while a loose card stays loose", async (t) => {
+  const { store, stackId } = await seededStore(t);
+  const search = await store.listAssetPage({ projectId: PROJECT, query: "member", stackCoverAnnotations: false, cardRows: true });
+  const hit = search.assets.find(row => row.id === "stack-b");
+  assert.ok(hit && !hit.stack);
+  const lookup = async id => {
+    const { rows, rowByAssetId } = await store.listGalleryRowsForAssets({
+      projectId: PROJECT, collapseStacks: true, cardRows: true,
+    }, [id]);
+    return rows.find(row => row.id === rowByAssetId[id]);
+  };
+  assert.equal((await lookup(hit.id)).stack.id, stackId);
+  assert.equal((await lookup("stack-a")).stack.id, stackId);
+  const loose = await lookup("plain-3");
+  assert.equal(loose.id, "plain-3");
+  assert.ok(!loose.stack);
+});
+
 test("reconciliation rows are card rows when the gallery asks for cards", async (t) => {
   const { store, stackId } = await seededStore(t);
   const ids = ["long-1", "short-2", "stack-a", "stack-b", "plain-3"];
