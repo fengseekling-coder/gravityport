@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { appFragment } from "./helpers/app-fragment.mjs";
 
 const repositoryRoot = resolve(import.meta.dirname, "..");
 const uiRoot = join(repositoryRoot, "web", "gravityport");
@@ -36,6 +37,60 @@ after(async () => {
  * ratio lists. */
 const build = (ratios, columns = 1, colWidth = 100, gap = 10) =>
   masonry.buildMasonryModel(ratios, columns, colWidth, gap, { spanWide: false });
+
+describe("manual stack scroll hold", () => {
+  // Run both layout passes and the final frame of App's hold. The first
+  // spacer can only accommodate the old scrollTop, even for a longer list.
+  function reload(previous, next, before, { manualStack = true, generation = 2 } = {}) {
+    const oldModel = build(previous.map(() => 1));
+    const model = build(next.map(() => 1));
+    const grid = { scrollTop: before, clientHeight: 200, scrollHeight: before + 200 };
+    const effects = [];
+    const frames = [];
+    const windows = [];
+    const shownModelRef = { current: oldModel };
+    appFragment("const pendingHoldRef =", "// The observer is bound", {
+      ...memory, manualStack, assets: next.map(id => ({ id })), gridRef: { current: grid },
+      scrollBeforeListRef: { current: { scrollTop: before } }, committedViewKeyRef: { current: "stack" },
+      pendingScrollRestoreRef: {}, loadGenerationRef: { current: generation }, shownModelRef,
+      galleryRowModel: () => model,
+      updateGalleryWindow(target) { windows.push(target ?? grid.scrollTop); shownModelRef.current = model; },
+      recordLiveGalleryScroll() {}, setShowToTop() {}, consumeGalleryScrollRestore() {},
+      columns: 1, windowingActive: true, preview: false, gridNode: grid, galleryWindow: { model },
+      useRef: initial => ({ current: initial && { viewKey: "stack", ids: previous, generation: 1 } }),
+      useLayoutEffect: effect => effects.push(effect), requestAnimationFrame: callback => frames.push(callback),
+    }, "null");
+    effects[0]();
+    grid.scrollHeight = model.totalHeight;
+    effects[1]();
+    const landed = grid.scrollTop;
+    grid.scrollTop = 0; // Same disturbance as trash-keeps-scroll's injected jump.
+    frames[0]();
+    assert.equal(grid.scrollTop, landed);
+    assert.equal(windows[0], landed, "mount the destination before paint");
+    return landed;
+  }
+
+  it("keeps the top card at -15px through a reorder and a late spacer commit", () => {
+    assert.equal(reload([..."abcdefg"], [..."abdecfg"], 235), 455);
+  });
+
+  it("uses the surviving neighbor's own offset when the anchor and its predecessor leave", () => {
+    // c was at -15, d at +95. Its new top is 110.
+    assert.equal(reload([..."abcdefg"], [..."adefg"], 235), 15);
+  });
+
+  it("anchors the local removal before the reload, preferring the previous card on ties", () => {
+    // Remove a and c. The new b is 110px higher, d is 220px higher.
+    assert.equal(reload([..."abcdefg"], [..."bdefg"], 235, { generation: 1 }), 125);
+  });
+
+  it("keeps the raw position for trash below the edge, local drags and non-manual views", () => {
+    assert.equal(reload([..."abcdefg"], [..."abcdfg"], 235), 235);
+    assert.equal(reload([..."abcdefg"], [..."abdecfg"], 235, { generation: 1 }), 235);
+    assert.equal(reload([..."abcdefg"], [..."abdecfg"], 235, { manualStack: false }), 235);
+  });
+});
 
 describe("pickScrollAnchor", () => {
   const ratios = [1, 2, 0.5]; // tops 0 (h100), 110 (h200), 320 (h50)
