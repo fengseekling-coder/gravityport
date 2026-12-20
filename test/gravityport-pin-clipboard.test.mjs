@@ -61,3 +61,55 @@ test("holding the copy key consumes repeat events without starting another Pin d
   assert.equal(prevented, 3);
   assert.deepEqual(actions, [[selected, "pinterest-copy-image"]]);
 });
+
+test("a delayed file result, including a rejection, cannot replace the latest notice", async () => {
+  for (const outcome of ["success", "error", "superseded"]) {
+    const pending = Promise.withResolvers();
+    let turn = 0;
+    const notices = [];
+    const copyFiles = appFragment("const copyFiles =", "const copyPaths =", {
+      desktopAPI: () => ({ writeClipboardFiles: () => pending.promise }),
+      takeClipboardTurn: () => ++turn,
+      isClipboardTurn: current => current === turn,
+      NATIVE_DRAG_MAX_FILES: 5,
+      tr: text => text,
+      notify: text => notices.push(text),
+    }, "copyFiles");
+    const copy = copyFiles(async () => ({ paths: ["first"] }));
+    await Promise.resolve();
+    if (outcome !== "superseded") turn++;
+    if (outcome === "error") pending.reject(new Error("old failure"));
+    else pending.resolve(outcome === "success" ? { ok: true, count: 1 } : { ok: false, reason: "superseded" });
+    await copy;
+    assert.deepEqual(notices, [], outcome);
+  }
+});
+
+test("both native copy and cut notify main in capture before default clipboard behavior", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { default: ts } = await import("typescript");
+  const calls = [];
+  const window = { electronAPI: { beginClipboardWrite: () => { calls.push("main"); return true; } } };
+  const source = readFileSync(new URL("../web/gravityport/src/desktop.ts", import.meta.url), "utf8");
+  const { outputText } = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  });
+  const desktop = new Function("exports", "window", outputText + "\nreturn exports")({}, window);
+  const listeners = new Map();
+  const document = {
+    addEventListener: (kind, callback, capture) => { if (capture) listeners.set(kind, callback); },
+  };
+  appFragment("useEffect(() => { takeClipboardTurn() }, [project])", "const shownAssetNow =", {
+    ...desktop, useEffect: callback => callback(), project: "fixture", document,
+    cutIdsRef: { current: [] },
+  }, "null");
+  for (const type of ["copy", "cut"]) {
+    const before = desktop.takeClipboardTurn();
+    const event = new Event(type, { cancelable: true });
+    listeners.get(type)(event);
+    assert.equal(event.defaultPrevented, false, "leave native selection and cut/undo intact");
+    assert.equal(desktop.isClipboardTurn(before), false);
+    calls.push(type);
+  }
+  assert.deepEqual(calls, ["main", "copy", "main", "cut"]);
+});

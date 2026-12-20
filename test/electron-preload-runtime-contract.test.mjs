@@ -81,7 +81,9 @@ test("preload path, module format, security settings, and API surface are stable
   assert.doesNotMatch(preload, /^\s*shell\s*:/m, "shell is not exposed as an API value");
   // 任务 147：open-external-link 是带 URL 白名单的受控通道（open-external-link.mjs
   // 校验后由主进程代开），不算 generic shell；这里仍然禁止裸 openExternal。
-  assert.doesNotMatch(preload, /openExternal(?![A-Za-z])|sendSync|\.send\(/, "generic IPC is not exposed");
+  const nativeCopy = 'beginClipboardWrite: () => ipcRenderer.sendSync("begin-clipboard-write"),';
+  assert.ok(preload.includes(nativeCopy), "native copy has one fixed no-argument barrier");
+  assert.doesNotMatch(preload.replace(nativeCopy, ""), /openExternal(?![A-Za-z])|sendSync|\.send\(/, "generic IPC is not exposed");
   // The preload exposes only narrow, named request channels. Update actions
   // accept no URL from the renderer; the main process owns the fixed website.
   // 任务 96（A6）：第 18 条批准通道 set-window-full-screen（大图页全屏与窗口

@@ -313,12 +313,29 @@ function pinterestBrowseSource({ videoAssetId, videoUrl }) {
     const backKey = mac ? { key: '[', metaKey: true } : { key: 'ArrowLeft', altKey: true };
     const originalBridge = window.electronAPI;
     const copies = [];
-    const fakeBridge = { writeClipboardRemoteImage: async (url) => { copies.push(url); return { ok: true }; } };
+    let nativeCopies = 0;
+    const fakeBridge = {
+      beginClipboardWrite: () => { nativeCopies++; return true; },
+      writeClipboardRemoteImage: async (url) => { copies.push(url); return { ok: true }; },
+    };
     window.electronAPI = fakeBridge;
     q('.pinterest-pin-card[data-asset-id="p3"]').click();
     await waitFor(() => selectedCard()?.dataset.assetId === 'p3', 'select a non-first Pin to copy');
     key(copyKey);
     if (key({ ...copyKey, repeat: true }) || copies.length !== 1) throw new Error('held Pin shortcut can issue another copy');
+    // Synthetic events in an editable element exercise both capture and
+    // bubble without touching the system clipboard or fetching a real Pin.
+    const field = document.createElement('input');
+    field.value = 'native selection';
+    document.body.append(field);
+    for (const type of ['copy', 'cut']) {
+      const before = nativeCopies;
+      if (!field.dispatchEvent(new ClipboardEvent(type, { bubbles: true, cancelable: true }))
+          || nativeCopies !== before + 1 || copies.length !== 1) {
+        throw new Error('native ' + type + ' must advance the write turn and leave the field action intact');
+      }
+    }
+    field.remove();
     q('.pinterest-pin-card[data-asset-id="p6"]').click();
     await waitFor(() => selectedCard()?.dataset.assetId === 'p6', 'change the selection before menu copy');
     window.dispatchEvent(new ClipboardEvent('copy', { bubbles: true, cancelable: true }));

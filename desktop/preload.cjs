@@ -2,6 +2,9 @@ const { contextBridge, ipcRenderer, webUtils } = require("electron");
 
 contextBridge.exposeInMainWorld("electronAPI", {
   pasteImage: () => ipcRenderer.invoke("paste-image"),
+  // No payload. Chromium must not perform the default copy/cut until the
+  // main process has fenced older writers, including a running OS helper.
+  beginClipboardWrite: () => ipcRenderer.sendSync("begin-clipboard-write"),
   writeClipboardText: (text) => ipcRenderer.invoke("write-clipboard-text", text),
   writeClipboardImage: (path) => ipcRenderer.invoke("write-clipboard-image", path),
   writeClipboardRemoteImage: (url) => ipcRenderer.invoke("write-clipboard-remote-image", url),

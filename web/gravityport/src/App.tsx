@@ -24,7 +24,7 @@ import { runImport, collectDroppedFiles, excludeLibraryFiles } from "./import-pi
 import { groupNameForActive } from "./import-target"
 import { importVisibleInActiveView, pasteImportDecision, renameSynthesizedPasteFiles } from "./paste-import"
 import { trashRemainingDays } from "./trash-ui"
-import { desktopAPI, isClipboardTurn, takeClipboardTurn, type UpdateReadyState } from "./desktop"
+import { desktopAPI, isClipboardTurn, takeClipboardTurn, writeTextToClipboard as writeText, type UpdateReadyState } from "./desktop"
 import { AnnouncementLayer } from "./AnnouncementLayer"
 import { useAnnouncements } from "./use-announcements"
 import { focusSelection, logicalSelection, pruneSelection, replaceSelection, toggleModifierSelection } from "./selection"
@@ -1876,7 +1876,9 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   // menu's 拷贝) outdate a text copy still loading (copyCompleteText).
   useEffect(() => { takeClipboardTurn() }, [project])
   useEffect(() => {
-    const outdate = () => { takeClipboardTurn() }
+    const outdate = (event: ClipboardEvent) => {
+      if (!isClipboardTurn(takeClipboardTurn("prepare"))) event.preventDefault()
+    }
     document.addEventListener("copy", outdate, true)
     document.addEventListener("cut", outdate, true)
     return () => {
@@ -5297,17 +5299,6 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       })
       .catch(error => notify(errorMessage(error, language)))
   }
-  const writeText = async (text: string) => {
-    takeClipboardTurn()
-    const api = desktopAPI()
-    if (api?.writeClipboardText) {
-      // The bridge refuses oversized text (a huge path list) with ok: false.
-      const result = await api.writeClipboardText(text) as { ok?: boolean } | undefined
-      if (result?.ok === false) throw new Error("clipboard write refused")
-      return
-    }
-    await navigator.clipboard?.writeText(text)
-  }
   // A card's texts are prefixes (MosaAsset.complete): copies read the
   // complete row. One still loading it gives way to any clipboard write made
   // in the meantime (a later copy, another card, another project).
@@ -5315,12 +5306,11 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     target: MosaAsset,
     pick: (full: MosaAsset) => string,
     notices: { done: string; empty: string; failed: string },
-    write: (text: string) => Promise<void> = writeText,
   ) => {
     // Project switches and every other write in the window (writeText,
     // images, files, the web copy event, the version canvas, settings cards:
     // desktop.ts takeClipboardTurn) move the turn on.
-    const turn = takeClipboardTurn()
+    const turn = takeClipboardTurn("prepare")
     // A menu's card is only where to look: the row as it is now is read, and
     // read again when its texts are from before the library changed.
     const current = assetsRef.current.find(item => item.id === target.id && item.project_id === target.project_id) ?? target
@@ -5330,8 +5320,8 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     if (!isClipboardTurn(turn)) return
     const text = pick(full)
     if (!text) { notify(notices.empty); return }
-    try { await write(text) } catch { notify(notices.failed); return }
-    notify(notices.done)
+    try { await writeText(text, turn) } catch { if (isClipboardTurn(turn)) notify(notices.failed); return }
+    if (isClipboardTurn(turn)) notify(notices.done)
   }
   // A card's empty prefix says nothing about the whole prompt; only a
   // complete row's does.
@@ -5342,9 +5332,9 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   // `target` is the card a menu was opened on; without one it is the inspected card.
   const copyImage = async (target: MosaAsset | undefined = asset) => {
     if (!target) return
-    const turn = takeClipboardTurn()
+    const api = desktopAPI()
+    const turn = takeClipboardTurn(api?.writeClipboardImage && target.image_path ? undefined : "prepare")
     try {
-      const api = desktopAPI()
       if (api?.writeClipboardImage && target.image_path) {
         const result = await api.writeClipboardImage(target.image_path)
         if (!isClipboardTurn(turn) || result?.reason === "superseded") return
@@ -5356,8 +5346,8 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         if (!isClipboardTurn(turn)) return
         await navigator.clipboard.write([new ClipboardItem({ [blob.type]: blob })])
       }
-      notify("已复制图片")
-    } catch { notify("无法复制图片") }
+      if (isClipboardTurn(turn)) notify("已复制图片")
+    } catch { if (isClipboardTurn(turn)) notify("无法复制图片") }
   }
   // Menu commands pass their frozen targets. Keyboard and native clipboard
   // events use the displayed picture in the viewer, even after Select All.
@@ -5389,12 +5379,13 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   const copyFiles = async (collect: (limit: number) => Promise<{ paths: string[]; overLimit: boolean }>) => {
     const api = desktopAPI()
     if (!api?.writeClipboardFiles) return
-    const turn = takeClipboardTurn()
+    const turn = takeClipboardTurn("prepare")
     try {
       const { paths, overLimit } = await collect(NATIVE_DRAG_MAX_FILES)
       // A copy made while the paths were collected wins.
       if (!isClipboardTurn(turn)) return
       const result = paths.length ? await api.writeClipboardFiles(paths) : null
+      if (!isClipboardTurn(turn) || result?.reason === "superseded") return
       const count = Number(result?.count) || 0
       if (!result?.ok || !count) { notify("无法复制文件"); return }
       const skipped = Number(result.skipped) || 0
@@ -5405,19 +5396,20 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         ? fillNamed("已复制 1 个素材，{skipped} 个无法复制", { skipped })
         : fillNamed("已复制 {count} 个素材，{skipped} 个无法复制", { count, skipped }))
       else notify(count === 1 ? tr("已复制 1 个素材") : fillNamed("已复制 {count} 个素材", { count }))
-    } catch { notify("无法复制文件") }
+    } catch { if (isClipboardTurn(turn)) notify("无法复制文件") }
   }
   // Paths as text, one per line, same order and expansion as the files.
   const copyPaths = async (collect: () => Promise<{ paths: string[] }>) => {
-    const turn = takeClipboardTurn()
+    const turn = takeClipboardTurn("prepare")
     try {
       const { paths } = await collect()
       // A copy made while the paths were collected wins.
       if (!isClipboardTurn(turn)) return
       if (!paths.length) { notify("无法复制路径"); return }
-      await writeText(paths.join("\n"))
+      await writeText(paths.join("\n"), turn)
+      if (!isClipboardTurn(turn)) return
       notify(paths.length === 1 ? tr("已复制 1 条路径") : fillNamed("已复制 {count} 条路径", { count: paths.length }))
-    } catch { notify("无法复制路径") }
+    } catch { if (isClipboardTurn(turn)) notify("无法复制路径") }
   }
   const exportAsset = (target: MosaAsset | undefined = asset) => {
     if (!target) return
@@ -5686,7 +5678,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       const report = (ok?: boolean) => {
         if (isClipboardTurn(turn)) notify(ok ? "已复制图片" : "无法复制图片")
       }
-      copy(url).then(result => report(result?.ok), () => report(false))
+      copy(url).then(result => { if (result?.reason !== "superseded") report(result?.ok) }, () => report(false))
     }
     else if (id === "pinterest-copy-pin-link") {
       cutIdsRef.current = []
@@ -7072,7 +7064,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
           <InspectorDetails
             asset={asset}
             completeTextFailed={Boolean(inspectorCardKey) && completeLoadFailed?.key === inspectorCardKey}
-            copyCompleteText={(pick, notices, write) => copyCompleteText(asset, pick, notices, write)}
+            copyCompleteText={(pick, notices) => copyCompleteText(asset, pick, notices)}
             language={language}
             tr={tr}
             fillNamed={fillNamed}
