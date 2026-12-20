@@ -22,7 +22,7 @@ before(async () => {
   ({ createLibrarySync } = await import(join(out, "library-sync.js")));
 });
 
-async function fixture(t, members, auto = false) {
+async function fixture(t, members, auto = false, limit = 100) {
   const dir = await mkdtemp(join(tmpdir(), "gp-stack-sync-"));
   deferTestPathRemoval(dir, { recursive: true, force: true });
   const projectRoot = join(dir, "project");
@@ -53,7 +53,7 @@ async function fixture(t, members, auto = false) {
   const page = async cursor => {
     const query = buildQuery(cursor);
     assert.equal(query.sort, "manual");
-    const result = await store.listAssetStackAssets(query.project, query.stackId, { sort: query.sort, cursor: query.cursor, limit: 100, cardRows: true });
+    const result = await store.listAssetStackAssets(query.project, query.stackId, { sort: query.sort, cursor: query.cursor, limit, cardRows: true });
     scope.assetsRef.current = cursor ? [...scope.assetsRef.current, ...result.assets] : result.assets;
     scope.nextCursorRef.current = result.page.nextCursor;
   };
@@ -110,4 +110,27 @@ test("a stale permutation cannot overwrite a newer order with the very same memb
   const { store, stackId } = await fixture(t, ["A", "Z", "B"]);
   await assert.rejects(store.reorderAssetStack(project, stackId, ["B", "A", "Z"], ["A", "B", "Z"]), { code: "STACK_ORDER_MISMATCH" });
   assert.deepEqual(ids((await store.listAssetStackAssets(project, stackId)).assets), ["A", "Z", "B"]);
+});
+
+test("manual pagination refreshes the cursor when the next row moves onto its boundary", async t => {
+  const members = Array.from({ length: 102 }, (_, i) => "id" + (500 - i));
+  const { store, stackId, reconcile, readView, page } = await fixture(t, members);
+  assert.equal(readView().cards.length, 100);
+  await store.removeAssetsFromStack(project, stackId, ["id499"]);
+  await reconcile();
+  assert.ok(readView().nextCursor);
+  await page(readView().nextCursor);
+  assert.equal(readView().nextCursor, null);
+  assert.deepEqual(ids(readView().cards), members.filter(id => id !== "id499"));
+});
+
+test("reconcile also repairs an exhausted stale cursor if pagination won the race", async t => {
+  const members = ["id500", "id499", "id498", "id497", "id496"];
+  const { store, stackId, reconcile, readView, page } = await fixture(t, members, false, 3);
+  await store.removeAssetsFromStack(project, stackId, ["id499"]);
+  await page(readView().nextCursor);
+  assert.equal(readView().nextCursor, null);
+  await reconcile();
+  if (readView().nextCursor) await page(readView().nextCursor);
+  assert.deepEqual(ids(readView().cards), members.filter(id => id !== "id499"));
 });

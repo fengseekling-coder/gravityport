@@ -78,6 +78,7 @@ export type LibrarySyncFallbackReason =
   | "library-changed-detail"
   | "too-many-ids"
   | "rows-failed"
+  | "stack-window"
   | "data-version-only"
 
 export type LibrarySyncStats = Record<string, number | string>
@@ -392,7 +393,13 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
         // The journal names the changed members and covers, not the shifted rows.
         const renumbered = view.query.sort === "manual" && view.query.stackId && envelope.changes.some(change =>
           change.entityType === "stack" && change.entityId === view.query.stackId
-          && (change.kind === "stack-members-changed" || change.kind === "stack-cover-changed"))
+          && (change.kind === "stack-members-changed" || change.kind === "stack-cover-changed" || change.kind === "stack-order-changed"))
+        // A manual cursor encodes a position, not an immutable boundary.
+        // Rebuild the loaded window and its cursor together after a shift.
+        if (renumbered && view.nextCursor) {
+          fallback("stack-window", envelope.changes)
+          break
+        }
         const fetchIds = renumbered ? [...new Set([...touched, ...view.loadedCardIds])] : touched
         if (fetchIds.length > MAX_FETCH_IDS) {
           fallback("too-many-ids", envelope.changes)
@@ -476,6 +483,13 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
           })
           : { cards: [...view.cards], removedIds: [] as string[], replacedStackCards: {} as Record<string, string> }
         const nextIds = reconcile.cards.map(card => card.id)
+        // Pagination may have exhausted the old cursor before this batch
+        // arrived. An omitted row is then absent from both the window and
+        // the journal, so even a re-read of all known ids cannot recover it.
+        if (renumbered && rows?.total != null && nextIds.length < rows.total) {
+          fallback("stack-window", envelope.changes)
+          break
+        }
         // A pin expires once the card matches the view again (it has a fresh
         // row); a rowless pinned card stays until the viewer closes.
         const freshRowIds = new Set((rows?.rows ?? []).map(row => row.id))
