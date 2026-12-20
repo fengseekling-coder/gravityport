@@ -9,6 +9,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import sharp from "sharp";
+import Database from "better-sqlite3";
+import { imageDecoder } from "../lib/image-decode-client.js";
 import { createSqliteAssetStore, sqliteDatabasePath } from "../lib/sqlite-asset-store.mjs";
 import { startMosaRuntime } from "../lib/mosa-runtime.mjs";
 import { finalizeCopiedSqliteLibrary } from "../lib/library-relocation.mjs";
@@ -267,4 +269,65 @@ test("poster file follows permanent deletion and library relocation", async (t) 
   assert.ok(relocated.thumbnail_path.startsWith(resolve(destinationLibraryDir)), `poster path rebased into destination, got ${relocated.thumbnail_path}`);
   assert.ok(existsSync(relocated.thumbnail_path), "poster file must exist at the rebased path");
   assert.match(relocated.thumbnail_url, /^\/library\/default\/thumbnails\/poster-follow-2\.webp\?v=[0-9a-f]{12}$/);
+});
+
+async function createMatroska(t) {
+  const context = await createStore(t, "mosa-poster-concurrent-");
+  const imagePath = join(context.generated, "source.mkv");
+  await copyFile(join(import.meta.dirname, "fixtures", "media-signature", "sample.mkv"), imagePath);
+  const asset = await context.store.createAsset({ imagePath, prompt: "poster" });
+  return { ...context, asset };
+}
+
+// Pause one real encode deterministically, leaving subsequent requests free
+// to finish. No timer ordering assumptions or fake database transactions.
+function pauseFirstEncode(t) {
+  const entered = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  const encode = imageDecoder.encodeVideoPoster.bind(imageDecoder);
+  t.mock.method(imageDecoder, "encodeVideoPoster", async (...args) => {
+    entered.resolve();
+    await resume.promise;
+    return encode(...args);
+  }, { times: 1 });
+  return { entered: entered.promise, resume: resume.resolve };
+}
+
+test("concurrent poster uploads keep the winning frame and its own metadata together", async (t) => {
+  const { store, asset } = await createMatroska(t);
+  const gate = pauseFirstEncode(t);
+  const first = store.saveVideoPoster("default", asset.id, await makePosterJpeg(200, 100), {
+    originalName: asset.asset, videoWidth: 333, duration: 2,
+  });
+  await gate.entered;
+  const winner = await store.saveVideoPoster("default", asset.id, await makePosterJpeg(300, 200), {
+    originalName: asset.asset, videoWidth: 555, duration: 3,
+  });
+  gate.resume();
+  await assert.rejects(first, { code: "VIDEO_POSTER_EXISTS", statusCode: 409 });
+  const saved = await store.getAsset("default", asset.id);
+  assert.equal(saved.business_fields.width, 555);
+  assert.equal(saved.business_fields.duration_seconds, 3);
+  assert.equal((await sharp(winner.thumbnail_path).metadata()).width, 300);
+});
+
+test("poster upload preserves edits made during encoding", async (t) => {
+  const { root, store, asset } = await createMatroska(t);
+  const gate = pauseFirstEncode(t);
+  const pending = store.saveVideoPoster("default", asset.id, await makePosterJpeg(), {
+    originalName: asset.asset, videoWidth: 123, duration: 4,
+  });
+  await gate.entered;
+  const db = new Database(sqliteDatabasePath(join(root, "library")));
+  try {
+    db.prepare("UPDATE assets SET business_fields_json = ? WHERE id = ?")
+      .run(JSON.stringify({ width: 987, note: "edited" }), asset.id);
+  } finally {
+    db.close();
+    gate.resume();
+  }
+  const updated = await pending;
+  assert.equal(updated.business_fields.width, 987);
+  assert.equal(updated.business_fields.note, "edited");
+  assert.equal(updated.business_fields.duration_seconds, 4);
 });
