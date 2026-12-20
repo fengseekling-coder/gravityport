@@ -506,6 +506,24 @@ describe("generation display resolution", () => {
 });
 
 describe("legacy feature parity helpers", () => {
+  it("preserves Unicode, spaces and punctuation in group manifest names", () => {
+    const { groupExportFilename } = modules.featureParity;
+    assert.equal(groupExportFilename("中文 分组・🎵-1.2"), "gravityport-group-中文 分组・🎵-1.2.json");
+    assert.equal(groupExportFilename('A<>:"/\\|?*\u0000\u001fB'), "gravityport-group-AB.json");
+    assert.equal(groupExportFilename("/"), "gravityport-group-group.json");
+  });
+
+  it("fits the whole manifest filename in 255 UTF-8 bytes without splitting a grapheme", () => {
+    const { groupExportFilename } = modules.featureParity;
+    const longName = groupExportFilename("图".repeat(80));
+    assert.ok(Buffer.byteLength(longName) <= 255, String(Buffer.byteLength(longName)));
+    assert.equal(longName, `gravityport-group-${"图".repeat(77)}.json`);
+    const full = groupExportFilename("图".repeat(76) + "🎵尾");
+    assert.equal(Buffer.byteLength(full), 255);
+    assert.equal(full, `gravityport-group-${"图".repeat(76)}🎵.json`);
+    assert.equal(groupExportFilename("图".repeat(75) + "👩‍🎨"), `gravityport-group-${"图".repeat(75)}.json`);
+  });
+
   it("group export removes local paths and media URLs without rewriting authored text", () => {
     const input = {
       id: "asset-1", prompt: "/Users/this-is-user-authored-text",

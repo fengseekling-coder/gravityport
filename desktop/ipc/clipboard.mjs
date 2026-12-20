@@ -75,6 +75,14 @@ export function registerClipboardIpc(deps) {
     return true;
   });
 
+  // A Pin copy can still be awaiting download or decode when a newer
+  // clipboard write arrives. Abort the request and fence the write itself.
+  let pendingPin;
+  const cancelPin = () => {
+    pendingPin?.abort();
+    pendingPin = undefined;
+  };
+
   // Text copy uses Electron's native clipboard rather than the renderer Web
   // Clipboard API. Browser permissions are intentionally denied for the app's
   // local HTTP renderer, so navigator.clipboard.writeText() is not a reliable
@@ -86,6 +94,7 @@ export function registerClipboardIpc(deps) {
       return { ok: false, reason: "invalid" };
     }
     writeTurn += 1;
+    cancelPin();
     clipboard.writeText(text);
     return { ok: true };
   });
@@ -106,6 +115,7 @@ export function registerClipboardIpc(deps) {
       if (image.isEmpty()) image = await clipboardImageViaPng(nativeImage, target.path);
       if (turn !== writeTurn) return { ok: false, reason: "superseded" };
       if (!image || image.isEmpty()) return { ok: false, reason: "unsupported" };
+      cancelPin();
       clipboard.writeImage(image);
       return { ok: true };
     } catch {
@@ -120,22 +130,27 @@ export function registerClipboardIpc(deps) {
   ipcMain.handle("write-clipboard-remote-image", async (event, url) => {
     if (!trustedRendererEvent(event)) return { ok: false, reason: "unavailable" };
     if (typeof remoteImageFetch !== "function") return { ok: false, reason: "unavailable" };
+    cancelPin();
+    const request = new AbortController();
+    pendingPin = request;
     const turn = ++writeTurn;
     let bytes;
     try {
-      bytes = await fetchRemoteImageBytes(url, { fetch: remoteImageFetch });
-    } catch (error) {
-      return { ok: false, reason: error?.code || "unavailable" };
-    }
-    try {
+      bytes = await fetchRemoteImageBytes(url, { fetch: remoteImageFetch, signal: request.signal });
+      if (request.signal.aborted) return { ok: false, reason: "superseded" };
       let image = nativeImage.createFromBuffer(bytes);
       if (image.isEmpty()) image = await clipboardImageViaPng(nativeImage, bytes);
-      if (turn !== writeTurn) return { ok: false, reason: "superseded" };
+      if (request.signal.aborted || turn !== writeTurn || !trustedRendererEvent(event)) {
+        return { ok: false, reason: "superseded" };
+      }
       if (!image || image.isEmpty()) return { ok: false, reason: "unsupported" };
       clipboard.writeImage(image);
       return { ok: true };
-    } catch {
-      return { ok: false, reason: "unsupported" };
+    } catch (error) {
+      if (request.signal.aborted) return { ok: false, reason: "superseded" };
+      return { ok: false, reason: bytes ? "unsupported" : error?.code || "unavailable" };
+    } finally {
+      if (pendingPin === request) pendingPin = undefined;
     }
   });
 
@@ -181,6 +196,7 @@ export function registerClipboardIpc(deps) {
     const { files, skipped } = allowedLibraryFiles(requestedPaths);
     if (!files.length) return { ok: false, reason: "missing", skipped };
     writeTurn += 1;
+    cancelPin();
     try {
       const written = await writeClipboardFiles(files, { clipboard });
       return written ? { ok: true, count: files.length, skipped } : { ok: false, reason: "unsupported" };

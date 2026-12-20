@@ -51,7 +51,7 @@ export async function run(ctx) {
 
     // Node-side re-verification of the final server state: the loose group
     // assignment from the sidebar drops, the surviving stack (cover B), the
-    // reordered seed stack (cover m3), and nothing favorite/trashed.
+    // reordered seed stack (cover m2), and nothing favorite/trashed.
     const root = await ctx.api(server.origin, "GET", "/api/assets?project=default&limit=250");
     const byId = new Map((root.assets || []).map(asset => [asset.id, asset]));
     const expectGroup = (id, group) => {
@@ -74,19 +74,16 @@ export async function run(ctx) {
     if (JSON.stringify(survivingOrder) !== JSON.stringify(survivingExpected)) {
       throw new Error(`surviving stack members mismatch: ${JSON.stringify(survivingOrder)} != ${JSON.stringify(survivingExpected)}`);
     }
-    // The page read the stack view's display order off the grid DOM (the sort
-    // is not the stack order); "third to the front" is expressed in that
-    // order, so the server rotation is verified against it.
-    const seedShown = result.seedShown || [];
-    if (seedShown.length !== 3) throw new Error(`page did not report the stack display order: ${JSON.stringify(seedShown)}`);
-    const expectedSeedOrder = [seedShown[2], seedShown[0], seedShown[1]];
+    const expectedSeedOrder = [members[1], members[2], members[0]];
     const finalStackOrder = ((await ctx.api(server.origin, "GET", `/api/asset-stacks/${config.orderStackId}/assets?project=default&limit=250`)).assets || []).map(asset => asset.id);
     if (JSON.stringify(finalStackOrder) !== JSON.stringify(expectedSeedOrder)) {
       throw new Error(`seed stack order mismatch: ${JSON.stringify(finalStackOrder)} != ${JSON.stringify(expectedSeedOrder)}`);
     }
-    if (byId.get(seedShown[2])?.stack?.id !== config.orderStackId) {
-      throw new Error(`seed stack cover should be the dragged card: ${JSON.stringify(byId.get(seedShown[2])?.stack)}`);
+    if (byId.get(members[1])?.stack?.id !== config.orderStackId) {
+      throw new Error(`seed stack cover should be the dragged card: ${JSON.stringify(byId.get(members[1])?.stack)}`);
     }
+    // A fresh renderer cannot reuse the old gallery's in-memory window.
+    await ctx.runInPage(server, cardDragSource({ ...config, reloadOrder: expectedSeedOrder }));
     const favorites = (await ctx.api(server.origin, "GET", "/api/assets?project=default&favorite=1&limit=250")).assets || [];
     if (favorites.length) throw new Error(`unexpected favorites: ${JSON.stringify(favorites.map(a => a.id))}`);
     const trash = (await ctx.api(server.origin, "GET", "/api/assets?project=default&trash=1&limit=250")).assets || [];
@@ -347,6 +344,17 @@ function cardDragSource(config) {
       .map(c => c.getAttribute('data-asset-id') + '[' + c.className + ']')
       .join(' ');
 
+    const visibleIds = () => Array.from(document.querySelectorAll('.asset-grid .asset-card:not(.asset-card-virtual-placeholder)'))
+      .map(c => c.getAttribute('data-asset-id'));
+    const expectVisible = async expected => {
+      await waitFor(() => JSON.stringify(visibleIds()) === JSON.stringify(expected), 'grid order ' + JSON.stringify(expected));
+    };
+    if (config.reloadOrder) {
+      await waitFor(() => cardFor(config.reloadOrder[0])?.querySelector('.stack-mark'), 'saved cover after reload');
+      await enterStack();
+      await expectVisible(config.reloadOrder);
+      return { reloaded: visibleIds() };
+    }
     await waitFor(() => cardFor(config.looseIds[0]) && cardFor(config.memberIds[0]), 'seeded cards render');
 
     // ── 1) Press + tiny move (<8px) + release: no drag happens and the click
@@ -525,16 +533,9 @@ function cardDragSource(config) {
       return true;
     });
 
-    // ── 8) Inside the 3-member stack: drag the third visible card onto the
-    // ── left half of the first. The stack view renders in its own display
-    // ── order (the sort is not the stack order), so "third" and "first" are
-    // ── read off the grid DOM, and the server order must become 3,1,2.
-    await step('stack reorder puts the third card first and flips the cover', async () => {
-      await enterStack();
-      const visibleIds = () => Array.from(document.querySelectorAll('.asset-grid .asset-card:not(.asset-card-virtual-placeholder)'))
-        .map(c => c.getAttribute('data-asset-id'));
+    // ── 8) Two rotations, with no navigation between the drags.
+    const rotateStack = async expected => {
       const shown = visibleIds();
-      config.seedShown = shown;
       if (shown.length !== 3) throw new Error('stack view should show 3 members: ' + JSON.stringify(shown));
       const first = shown[0];
       const third = shown[2];
@@ -569,18 +570,57 @@ function cardDragSource(config) {
         await leaveStack(coverBefore).catch(() => {});
         throw error;
       }
-      const expected = [third, first, shown[1]];
       const order = await waitForApi(async () => {
         const current = await stackOrder(config.orderStackId);
         return JSON.stringify(current) === JSON.stringify(expected) ? current : null;
-      }, () => 'stack order becomes 3,1,2 | server=' + JSON.stringify(stackOrderCache) + ' expected=' + JSON.stringify(expected));
-      await leaveStack(third);
-      return order;
+      }, () => 'stack order | server=' + JSON.stringify(stackOrderCache) + ' expected=' + JSON.stringify(expected));
+      await expectVisible(order);
+    };
+    await step('two drags preserve the grid and saved stack order', async () => {
+      const [a,b,c] = config.memberIds;
+      const fetchPage = window.fetch;
+      const path = '/api/asset-stacks/' + config.orderStackId;
+      const snapshots = [];
+      let manualPage = false, held = false, release;
+      const gate = new Promise(resolve => { release = resolve; });
+      window.fetch = async (input, init) => {
+        const url = new URL(typeof input === 'string' ? input : input.url, location.href);
+        if (url.pathname === path + '/assets' && url.searchParams.get('sort') === 'manual') manualPage = true;
+        if (url.pathname === path + '/order' && init?.method === 'PATCH') snapshots.push(JSON.parse(init.body).expectedIds);
+        const response = await fetchPage(input, init);
+        if (snapshots.length === 1 && url.pathname === '/api/gallery-rows') {
+          const query = JSON.parse(init.body).request;
+          if (query.stackId === config.orderStackId && query.sort === 'manual') {
+            held = true;
+            await gate;
+          }
+        }
+        return response;
+      };
+      try {
+        await enterStack();
+        await expectVisible([a,b,c]);
+        if (!manualPage) throw new Error('stack did not request manual sorting');
+        await rotateStack([c,a,b]);
+        // Neither the first repaint nor the second PATCH can rely on the
+        // first sync. Release its stale rows only after both writes land.
+        await waitFor(() => held, 'first stack reconciliation held');
+        await rotateStack([b,c,a]);
+        if (JSON.stringify(snapshots) !== JSON.stringify([[a,b,c],[c,a,b]])) {
+          throw new Error('wrong drag snapshots: ' + JSON.stringify(snapshots));
+        }
+      } finally {
+        release();
+        window.fetch = fetchPage;
+      }
+      await waitFor(() => !window.__mosaLibrarySync.stats().inFlight, 'delayed reconciliation settled');
+      await expectVisible([b,c,a]);
+      await leaveStack(b);
     });
 
     // ── 9) With a search term the stack must not reorder ──
     await step('search term blocks reordering', async () => {
-      await enterStack();
+      const beforeSearch = await enterStack();
       const input = await waitFor(() => document.querySelector('.search input'), 'search input');
       const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
       setter.call(input, config.searchTerm);
@@ -598,8 +638,8 @@ function cardDragSource(config) {
         },
       });
       const order = await stackOrder(config.orderStackId);
-      if (JSON.stringify(order) !== JSON.stringify(stackOrderCache)) {
-        throw new Error('search-term drag reordered the stack: ' + JSON.stringify(order) + ' != ' + JSON.stringify(stackOrderCache));
+      if (JSON.stringify(order) !== JSON.stringify(beforeSearch)) {
+        throw new Error('search-term drag reordered the stack: ' + JSON.stringify(order) + ' != ' + JSON.stringify(beforeSearch));
       }
       setter.call(input, '');
       input.dispatchEvent(new Event('input', { bubbles: true }));
@@ -638,6 +678,6 @@ function cardDragSource(config) {
     });
 
     if (failedSteps.length) throw new Error('failed steps: ' + JSON.stringify(failedSteps));
-    return { steps: steps.length, retries, finalStackId: config.finalStackId, seedShown: config.seedShown || [] };
+    return { steps: steps.length, retries, finalStackId: config.finalStackId };
   })()`;
 }

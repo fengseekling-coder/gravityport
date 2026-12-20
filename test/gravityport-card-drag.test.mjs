@@ -4,20 +4,23 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { appFragment } from "./helpers/app-fragment.mjs";
 
 const repositoryRoot = resolve(import.meta.dirname, "..");
 const srcRoot = join(repositoryRoot, "web", "gravityport", "src");
 
 let cardDragModule;
+let operationTarget;
 let tempRoot;
 before(async () => {
   tempRoot = await mkdtemp(join(tmpdir(), "mosa-gp-card-drag-"));
   const entry = join(srcRoot, "card-drag.ts");
   execFileSync(join(repositoryRoot, "node_modules", ".bin", "tsc"), [
-    entry, "--outDir", tempRoot, "--module", "esnext", "--target", "es2022",
+    entry, join(srcRoot, "operation-target.ts"), "--outDir", tempRoot, "--module", "esnext", "--target", "es2022",
     "--moduleResolution", "bundler", "--skipLibCheck",
   ], { stdio: "pipe" });
   cardDragModule = await import(join(tempRoot, "card-drag.js"));
+  operationTarget = await import(join(tempRoot, "operation-target.js"));
 });
 after(async () => {
   await rm(tempRoot, { recursive: true, force: true });
@@ -149,6 +152,21 @@ describe("nativeDragPaths", () => {
 });
 
 describe("moveBlockRelative", () => {
+  it("starts the second drag from the saved first move, preserving trash slots and rejecting stale replies", () => {
+    const cards = ["a", "b", "c"].map((id, i) => ({ id, stack_position: [0, 2, 3][i] }));
+    const rotate = rows => {
+      const ids = rows.map(row => row.id);
+      const saved = cardDragModule.moveBlockRelative(ids, [ids[2]], ids[0], "before");
+      return cardDragModule.applySavedStackOrder(rows, ids, saved);
+    };
+    const first = rotate(cards);
+    assert.deepEqual(first.map(row => row.id), ["c", "a", "b"]);
+    const second = rotate(first);
+    assert.deepEqual(second.map(row => row.id), ["b", "c", "a"]);
+    assert.deepEqual(second.map(row => row.stack_position), [0, 2, 3]);
+    assert.equal(cardDragModule.applySavedStackOrder(second, ["a", "b", "c"], ["c", "a", "b"]), second);
+  });
+
   it("moves a single card before the target", () => {
     assert.deepEqual(
       cardDragModule.moveBlockRelative(["a", "b", "c", "d"], ["c"], "a", "before"),
@@ -373,4 +391,73 @@ describe("planStackMerge", () => {
       sources: [{ name: "甲", memberIds: ["coverA", "a2", "a3"] }],
     });
   });
+});
+
+describe("App manual stack gestures", () => {
+  const view = {
+    project: "default", active: "所有素材", stackId: "stack", debouncedQuery: "", query: "",
+    assetType: "all", sortOrder: "newest", learnFilterKey: "", scope: "all", mediaKind: "all",
+    source: "", group: "", learningLibraryId: "",
+  };
+
+  it("does not prepend an import batch to a manual stack but still prepends to newest at root", () => {
+    for (const stackId of ["stack", ""]) {
+      const scope = { ...view, stackId, galleryViewKey: operationTarget.galleryViewKey };
+      const gallerySort = appFragment("const manualStack =", "// ── Review 2-6:", scope, "gallerySort");
+      const key = appFragment("const viewKey = galleryViewKey(", "const windowRefresh =", { ...scope, gallerySort }, "viewKey");
+      const requested = appFragment("const requestedViewKey = galleryViewKey(", "const viewState =", { ...scope, gallerySort }, "requestedViewKey");
+      assert.equal(key, requested);
+      const insert = appFragment("const importLiveInsertView =", "// Only a viewport-top", {
+        ...scope, viewKeyRef: { current: key },
+      }, "importLiveInsertView");
+      assert.equal(insert([{ id: "D", mediaKind: "image" }]), !stackId);
+    }
+  });
+
+  it("blocks reorder through import and its outstanding sync, then accepts the settled view", () => {
+    const importingRef = { current: true };
+    let ready = true;
+    const allowed = appFragment("const stackReorderAllowed =", "const flushCardDragMove =", {
+      manualStack: true, cardsLiveNow: () => true, query: "", nextCursor: null,
+      assets: [{ id: "A" }, { id: "B" }], pageTotal: 2, importingRef,
+      galleryLoadingRef: { current: false }, librarySyncRef: { current: { canReorderStack: () => ready } },
+    }, "stackReorderAllowed");
+    assert.equal(allowed(), false, "import still running");
+    importingRef.current = false;
+    ready = false;
+    assert.equal(allowed(), false, "import finished, membership still pending");
+    ready = true;
+    assert.equal(allowed(), true);
+  });
+});
+
+it("Shift selects from the dragged card in its saved position", async () => {
+  const assetsRef = { current: ["A", "B", "C", "D"].map((id, stack_position) => ({ id, stack_position })) };
+  const selectionRef = { current: { selected: "", selectedIds: [] } };
+  const anchor = { current: -1 };
+  const scope = {
+    anchorIndexRef: anchor, anchorIdRef: anchor, selectionRef, assetsRef,
+    applySelection: (selectedIds, selected) => { selectionRef.current = { selectedIds, selected }; },
+    replaceSelection: ids => ids[0], setDetail: () => {},
+  };
+  const select = (id, shiftKey) => appFragment("const selectCard =", "// Select-all takes", {
+    ...scope, assets: assetsRef.current,
+  }, "selectCard")(id, { shiftKey });
+  select("C", false);
+  const writes = [];
+  const drop = appFragment("const runReorderDrop =", "cardDragFinishRef.current =", {
+    ...scope, ...cardDragModule, project: "default", stackId: "stack", stackReorderAllowed: () => true,
+    cardDragMutationRef: {}, viewKeyRef: { current: "stack" }, cardsLiveNow: () => true,
+    setAssets: update => { assetsRef.current = update(assetsRef.current); },
+    reorderStack: async (_project, _stack, ordered, expected) => { writes.push({ ordered, expected }); },
+    scheduleSync: () => {},
+  }, "runReorderDrop");
+  await drop({ cardId: "A", placement: "before" }, { dragIds: ["C"] });
+  select("B", true);
+  assert.deepEqual(selectionRef.current.selectedIds, ["C", "A", "B"]);
+  await drop({ cardId: "C", placement: "before" }, { dragIds: ["D"] });
+  assert.deepEqual(writes, [
+    { expected: ["A", "B", "C", "D"], ordered: ["C", "A", "B", "D"] },
+    { expected: ["C", "A", "B", "D"], ordered: ["D", "C", "A", "B"] },
+  ]);
 });

@@ -147,6 +147,7 @@ const english: Record<string, string> = {
   // ── 工具栏 ──
   "素材类型": "Asset type", "全部类型": "All types", "图片": "Images", "视频": "Videos",
   "排序": "Sort", "类型与排序": "Type and sort", "名称排序": "Name", "最新优先": "Newest first", "搜索素材": "Search assets",
+  "手动排序": "Manual order",
   "清空回收站": "Empty Trash",
 
   // ── 空状态（区域三 EMPTY）──
@@ -250,6 +251,9 @@ const english: Record<string, string> = {
   "无法复制颜色": "Couldn’t copy color",
   "已复制": "Copied",
   "已导出": "Exported",
+  "已导出分组": "Group exported",
+  "已生成分组清单": "Group manifest generated",
+  "无法导出": "Couldn’t export",
   "无法打开所在位置，已复制路径": "Couldn’t open location. Copied path.",
   "无法打开此位置": "Couldn’t open this location",
   "已剪切 1 个素材": "Cut 1 asset",

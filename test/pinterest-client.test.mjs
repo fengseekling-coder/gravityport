@@ -775,6 +775,8 @@ test("Pinterest pins: image, multiple_images and media-less Pins are unchanged a
   assert.equal(image.video, null);
   assert.equal(image.video_cover_url, "");
   const multi = normalizePinterestPin({ id: "i2", media: { media_type: "multiple_images", items: [imageItem("a"), imageItem("b")] } });
+  assert.equal(multi.image_count, 2);
+  assert.equal(image.image_count, undefined);
   assert.equal(multi.image.url, "https://i.pinimg.com/1200x/a.jpg");
   assert.equal(multi.video, null);
   const bare = normalizePinterestPin({ id: "i3" });

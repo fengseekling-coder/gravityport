@@ -331,3 +331,10 @@
     min-height: var(--space-10);
   }
 }/*Inspector: summary first, quiet metadata, readable expandable content.*/
+
+/* Shortcut hints stay separate from the menu command's text. */
+.app .context-menu small[data-shortcut]::after {
+  content: attr(data-shortcut);
+  white-space: nowrap;
+  color: var(--ui-secondary);
+}

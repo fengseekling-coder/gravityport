@@ -5,7 +5,7 @@ import ToolbarSelect from "./ToolbarSelect"
 import ColumnControl from "./ColumnControl"
 import ImageViewer from "./ImageViewer"
 import { clearWarmedViewerPreviews, neighborPreviewSources, neighborThumbSources, type ViewerWarmItem } from "./viewer-preload"
-import { PINTEREST_CHROME_IDLE, PinterestPinDetail, PinterestView, type PinterestChrome, type PinterestViewHandle } from "./PinterestView"
+import { PINTEREST_CHROME_IDLE, PinterestPinDetail, PinterestView, pinImageCountText, type PinterestChrome, type PinterestViewHandle } from "./PinterestView"
 import { openExternalPinterestLink } from "./pinterest-links"
 import { pinterestFormat, pinterestText } from "./pinterest-strings"
 import { canCopyPinterestImage, fetchPinterestStatus, type PinterestPin, type PinterestStatus } from "./pinterest-api"
@@ -16,7 +16,7 @@ import { planStackDropUndo, runStackDropUndo } from "./stack-drop-undo"
 import { describeError, importFailureTail, messageForErrorCode, errorMessage } from "./error-messages"
 import {
   dragIdsForCard, dragGhostCount, pointOutsideWindow, nativeDragPaths,
-  createNativeDragController, moveBlockRelative, stackMemberPaths, undoPlanForStackDrop, planStackMerge,
+  applySavedStackOrder, createNativeDragController, moveBlockRelative, stackMemberPaths, undoPlanForStackDrop, planStackMerge,
   collectDragOutPaths, type DragOutUnit,
   type StackUndoPlan,
 } from "./card-drag"
@@ -39,7 +39,7 @@ import { LEARNING_LIBRARY_ENTRY, learningLibraryIdForActive, learningLibraryIdFr
 import { learningFilterParams, type LearningFilter } from "./learning-guide-model"
 import { LearningLibraryPanel } from "./LearningLibraryPanel"
 import { computeConversationRounds } from "./conversation-rounds"
-import { sanitizeAssetForExport } from "./feature-parity"
+import { groupExportFilename, sanitizeAssetForExport } from "./feature-parity"
 import { describeSource, inspectorHeaderLine, promptNotice, trashReasonNotice, SOURCE_LABEL_MAP, humanSize } from "./inspector-info"
 import { vendorLabelFor, visibleTags, fitTagsInTwoLines } from "./tag-display"
 import {
@@ -533,7 +533,10 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   const [debouncedQuery, setDebouncedQuery] = useState("")
   const [searchComposing, setSearchComposing] = useState(false)
   const [columns, setColumns] = useState(() => resolveInitialColumns(readStoredColumns(columnsStorage()), window.innerWidth))
-  const [toast, setToast] = useState<ToastState>(null)
+  const [foregroundToast, setToast] = useState<ToastState>(null)
+  // A background save must not replace an undo action or restart its timer.
+  const [exportToasts, setExportToasts] = useState<{ text: string }[]>([])
+  const toast: ToastState = foregroundToast ?? exportToasts[0] ?? null
   const [expandedSections, setExpandedSections] = useState([true, true, true])
   const [groupRename, setGroupRename] = useState<{ original: string; draft: string } | null>(null)
   const [stackRename, setStackRename] = useState<{ stackId: string; initialName: string; draft: string } | null>(null)
@@ -866,8 +869,11 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   const learnFilterQuery = learningLibraryId ? learningFilterParams(learnFilter) : {}
   const learnFilterKey = learningLibraryId && learnFilter ? `${learnFilter.kind}:${learnFilter.id}` : ""
   const mediaKind = assetType === "image" ? "img" : assetType === "video" ? "video" : "all"
+  // Page loads, live reconciliation and drag all need the same stack order.
+  const manualStack = Boolean(stackId) && active === "所有素材" && !debouncedQuery.trim() && assetType === "all"
+  const gallerySort = manualStack ? "manual" : sortOrder as AssetQuery["sort"]
   const buildQuery = (cursor?: string): AssetQuery => ({
-    project, q: debouncedQuery, scope, mediaKind, sort: sortOrder as AssetQuery["sort"],
+    project, q: debouncedQuery, scope, mediaKind, sort: gallerySort,
     ...(source ? { source } : {}), ...(group ? { group } : {}),
     ...(learningLibraryId ? { learningLibrary: learningLibraryId, ...learnFilterQuery } : {}),
     ...(stackId ? { stackId } : {}),
@@ -920,7 +926,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     // A same-view refresh (a sync fallback, the 刷新 menu) must re-fetch the
     // WHOLE loaded window: collapsing back to the first page would throw away
     // the user's scrolled pages. Incremental syncs never come through here.
-    const viewKey = galleryViewKey({ project, active, query: debouncedQuery, sortOrder, assetType, stackId, learnFilterKey })
+    const viewKey = galleryViewKey({ project, active, query: debouncedQuery, sortOrder: gallerySort, assetType, stackId, learnFilterKey })
     const windowRefresh = viewKeyRef.current === viewKey && assetsRef.current.length > GALLERY_PAGE_SIZE
     // Task 152 scroll restore: a real view switch owes the next committed load
     // a restore (recorded position, or the top when the view was never
@@ -930,6 +936,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     // committed view key, not this one: until the new data commits, the grid
     // still shows the outgoing view.
     const isViewSwitch = viewKeyRef.current !== viewKey
+    const revealMember = isViewSwitch && stackId ? pendingInspectRef.current : ""
     if (isViewSwitch) {
       const leavingKey = committedViewKeyRef.current
       // Return cache — before reset(), while the baseline still belongs to
@@ -977,7 +984,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         })
       }
       liveScrollRef.current = null
-      if (leavingKey) pendingScrollRestoreRef.current = { viewKey, reveal: false }
+      if (leavingKey) pendingScrollRestoreRef.current = { viewKey, reveal: Boolean(revealMember) }
     }
     viewKeyRef.current = viewKey
     // Selection is bound to the view it was made in. A project, search,
@@ -999,7 +1006,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       selectAllAbortRef.current?.abort()
       pendingSelectAllRef.current = null
       applySelection([], preserve)
-      anchorIndexRef.current = -1
+      anchorIdRef.current = ""
     }
     setLoading(true)
     galleryLoadingRef.current = true
@@ -1035,12 +1042,14 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
           // gallery to 3,100 items on every same-view SSE refresh. Derive the
           // work budget from the previously loaded window instead, allowing
           // partial/duplicate pages without permitting an unbounded loop.
-          const maxFollowupPages = Math.max(30, Math.ceil(target / GALLERY_PAGE_SIZE) * 2)
+          const budget = revealMember ? Math.max(target, page.stack?.count ?? 0) : target
+          const maxFollowupPages = Math.max(30, Math.ceil(budget / GALLERY_PAGE_SIZE) * 2)
           const seenIds = new Set(collected.map(item => item.id))
           const seenCursors = new Set<string>()
           let cursor: string | undefined = page.nextCursor ?? undefined
           let followupPages = 0
-          while (cursor && collected.length < target) {
+          // A search result can point past the first page of its stack.
+          while (cursor && (collected.length < target || (revealMember && !seenIds.has(revealMember)))) {
             if (followupPages >= maxFollowupPages || seenCursors.has(cursor)) {
               throw new Error("Gallery refresh pagination could not restore the previously loaded window")
             }
@@ -1050,7 +1059,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
             // page overshot the old window size (4,249 -> 4,250) and would
             // make the next cursor skip unseen results if we sliced locally.
             page = await fetchAssetPage(buildQuery(cursor), {
-              cursor, limit: Math.min(GALLERY_PAGE_SIZE, target - collected.length),
+              cursor, limit: collected.length >= target ? GALLERY_PAGE_SIZE : Math.min(GALLERY_PAGE_SIZE, target - collected.length),
               signal: controller.signal,
             })
             if (controller.signal.aborted) return
@@ -1067,7 +1076,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         } else if (isViewSwitch && !reuse) {
           const remembered = scrollMemoryRef.current.get(viewKey)
           const target = Math.max(GALLERY_PAGE_SIZE, remembered?.loaded ?? 0)
-          if (target > collected.length) await followUpPages(target)
+          if (target > collected.length || revealMember) await followUpPages(target)
         }
         if (controller.signal.aborted) return
         // Decode the thumbnails the view's first frame shows before the swap,
@@ -1689,7 +1698,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   // that has not returned yet, or one whose read failed, leaves the previous
   // view's cards in the grid: they stay visible (so the wait does not flash)
   // but take no gesture, and the loading or error state sits over them.
-  const requestedViewKey = galleryViewKey({ project, active, query: debouncedQuery, sortOrder, assetType, stackId, learnFilterKey })
+  const requestedViewKey = galleryViewKey({ project, active, query: debouncedQuery, sortOrder: gallerySort, assetType, stackId, learnFilterKey })
   const viewState = galleryViewState({ cardsViewKey, requestedViewKey, loadFailed: !loading && loadError !== null })
   const cardsStale = viewState !== "live"
   // A wait that ends within a beat should not flash anything: the dimming and
@@ -1959,6 +1968,11 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     if (!preview) clearWarmedViewerPreviews()
   }, [preview])
   const notify = (text: string) => setToast({ text: tr(text) })
+  const notifyExport = (text: string) => setExportToasts(queue => [...queue, { text }])
+  useEffect(() => desktopAPI()?.onExportResult?.(result => {
+    const message = result === "failed" ? "无法导出" : result === "group" ? "已导出分组" : "已导出"
+    notifyExport(translate(message, language))
+  }), [language])
   // A toast whose action stopped being valid (a note retry whose submission
   // was superseded or given up) is taken down.
   useEffect(() => assetNoteDrafts.subscribeChanges(() => {
@@ -2090,9 +2104,12 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     // the toast's own duration once the import settles. A newer toast replaces
     // the old one together with its timer (the effect re-runs on the object).
     if (!toast || importing) return
-    const timer = setTimeout(() => setToast(null), toast.duration ?? 2600)
+    const timer = setTimeout(() => {
+      if (foregroundToast) setToast(old => old === toast ? null : old)
+      else setExportToasts(queue => queue[0] === toast ? queue.slice(1) : queue)
+    }, toast.duration ?? 2600)
     return () => clearTimeout(timer)
-  }, [toast, importing])
+  }, [toast, foregroundToast, importing])
   // Collapsed tag-row fitting: measure every item's natural width in a hidden
   // copy of the row, then solve how many fit on two lines with "+N" and
   // "添加标签" trailing. Re-runs when the container resizes, the tags change,
@@ -2768,10 +2785,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         project, navHistory, stackId, stackName, active, query, debouncedQuery,
         sortOrder, assetType, selected, selectedIds, preview,
       }
-      projectRevertKeyRef.current = JSON.stringify([
-        snapshot.project, snapshot.active, snapshot.debouncedQuery,
-        snapshot.sortOrder, snapshot.assetType, snapshot.stackId,
-      ])
+      projectRevertKeyRef.current = requestedViewKey
       projectRevertRef.current = () => {
         setNavHistory(snapshot.navHistory)
         setStackId(snapshot.stackId); setStackName(snapshot.stackName)
@@ -2901,7 +2915,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   }, [debouncedQuery])
 
   // ── multi-selection ──
-  const anchorIndexRef = useRef<number>(-1)
+  const anchorIdRef = useRef("")
   // Mirror of the current selection so consecutive same-tick interactions
   // (rapid ctrl-clicks) compose instead of reading stale render state. The
   // revision counter rises on every commit; long-running selection work
@@ -2972,7 +2986,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     }
   }, [])
   const focusAssetFromKeyboard = (id: string) => {
-    anchorIndexRef.current = assetsRef.current.findIndex(card => card.id === id)
+    anchorIdRef.current = id
     // Tabbing onto the card the app had focused on its own makes it the user's
     // pick: the ring was already there, but Delete ignored it until now.
     if (id === selectionRef.current.selected && implicitFocusRef.current === id) { applySelection([], id); return }
@@ -3197,7 +3211,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     cards: assetsRef.current,
     loadedCardIds: assetsRef.current.map(item => item.id),
     query: {
-      project, scope, query: debouncedQuery, sort: sortOrder, mediaKind,
+      project, scope, query: debouncedQuery, sort: gallerySort, mediaKind,
       ...(source ? { source } : {}), ...(group ? { group } : {}),
       ...(learningLibraryId ? { learningLibrary: learningLibraryId, ...learnFilterQuery } : {}),
       ...(stackId ? { stackId } : {}),
@@ -3252,9 +3266,10 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   }, [])
   useEffect(() => { spaceDownCardRef.current = null }, [requestedViewKey])
   const selectCard = (id: string, event: { shiftKey: boolean; metaKey: boolean; ctrlKey: boolean }) => {
-    const index = assets.findIndex(a => a.id === id)
-    if (event.shiftKey && anchorIndexRef.current >= 0) {
-      const [from, to] = [Math.min(anchorIndexRef.current, index), Math.max(anchorIndexRef.current, index)]
+    const anchor = event.shiftKey ? assets.findIndex(a => a.id === anchorIdRef.current) : -1
+    if (anchor >= 0) {
+      const index = assets.findIndex(a => a.id === id)
+      const [from, to] = [Math.min(anchor, index), Math.max(anchor, index)]
       const range = assets.slice(from, to + 1).map(a => a.id)
       applySelection(range, replaceSelection(range, selectionRef.current.selected))
       return
@@ -3266,10 +3281,10 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       const base = !current.length && focused === implicitFocusRef.current ? [] : logicalSelection(current, focused)
       const toggled = toggleModifierSelection(base, focused, id)
       applySelection(toggled.selectedIds, toggled.selected)
-      anchorIndexRef.current = index
+      anchorIdRef.current = id
       return
     }
-    anchorIndexRef.current = index
+    anchorIdRef.current = id
     applySelection([], id)
     setDetail(true)
   }
@@ -3736,10 +3751,10 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   // its canonical order (no search term, "all" types, no pending page): the
   // PATCH replaces the whole order, and a partial view would drop the tail.
   const stackReorderAllowed = () => {
-    if (!stackId) return false
-    if (debouncedQuery || assetType !== "all") return false
+    if (!manualStack || query.trim() || !cardsLiveNow()) return false
+    if (importingRef.current || galleryLoadingRef.current || !librarySyncRef.current?.canReorderStack()) return false
     if (nextCursor) return false
-    return assets.length >= (pageTotal ?? assets.length)
+    return assets.length === (pageTotal ?? assets.length)
   }
   const flushCardDragMove = (drag: CardDragGesture) => {
     if (!drag.dragging || drag.awaitingPaths || cardDragRef.current !== drag) return
@@ -4059,7 +4074,13 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     if (nextIds.length === currentIds.length && nextIds.every((id, i) => id === currentIds[i])) return
     cardDragMutationRef.current = true
     try {
-      await reorderStack(project, stackId, nextIds)
+      const view = viewKeyRef.current
+      await reorderStack(project, stackId, nextIds, currentIds)
+      // A second drag can start before the change feed arrives. Publish the
+      // saved order now, unless another view or a newer list already landed.
+      if (view === viewKeyRef.current && cardsLiveNow()) {
+        setAssets(old => applySavedStackOrder(old, currentIds, nextIds))
+      }
       scheduleSync()
     } catch (error) {
       // A concurrent membership change can make the drag snapshot stale
@@ -4067,7 +4088,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       // instead of leaking the server's validation prose.
       if ((error as { code?: string })?.code === "STACK_ORDER_MISMATCH") {
         notify("堆叠内容已变化，列表已刷新。请重新排序。")
-        scheduleSync()
+        refreshNavigation()
       } else notify(errorMessage(error, language))
     } finally { cardDragMutationRef.current = false }
   }
@@ -4125,7 +4146,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     // the viewer stay live.
     const overlaysUp = Boolean(menu || deleting || renameNoticeOpen || schemaNoticeOpen || authorizationActive || settings
       || announcementAlertRef.current
-      || groupRename || stackRename || groupMerge || groupCreateWithSelection || groupDeleteConfirm
+      || groupRename || stackRename || groupMerge || groupCreateWithSelection || groupDeleteConfirm || groupStats
       || learningLibraryCreate || learningLibraryRename || learningLibraryDeleteConfirm
       || stackDissolveConfirm || stackTrashConfirm || emptyTrashConfirm || permanentDeleteIds)
     // Back inside Pinterest (⌘[ / Alt+← / mouse side button) mirrors the
@@ -4135,6 +4156,15 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       const chrome = pinterestChromeRef.current
       if (chrome.viewing || chrome.boardName !== null) pinterestViewRef.current?.back()
       else navigateHistoryRef.current(-1)
+    }
+    const copyPinterestSelection = (event: Event) => {
+      const { pin, viewing } = pinterestChromeRef.current
+      if (viewing || !pin || window.getSelection()?.toString()) return
+      if (!canCopyPinterestImage(pin, typeof desktopAPI()?.writeClipboardRemoteImage === "function")) return
+      event.preventDefault()
+      // Suppress the native copy event too when the shortcut is held down.
+      if ("repeat" in event && event.repeat) return
+      runPinterestPinMenuAction(pin, "pinterest-copy-image")
     }
     const key = (e: KeyboardEvent) => {
       if (canvasOpen) return
@@ -4176,6 +4206,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         else if (groupCreateWithSelection) setGroupCreateWithSelection(null)
         else if (groupMerge) setGroupMerge(null)
         else if (groupDeleteConfirm) setGroupDeleteConfirm(null)
+        else if (groupStats) setGroupStats(null)
         // 任务 459：学习库的三个小框加入同一条 Esc 链，每个 Esc 等于点「取消」。
         else if (learningLibraryRename) setLearningLibraryRename(null)
         else if (learningLibraryCreate) setLearningLibraryCreate(null)
@@ -4225,16 +4256,31 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       // prompt editor, ⌘A in the search field and typing anywhere must never
       // trigger a gallery shortcut.
       if (isEditableTarget(e.target)) return
-      // The Pinterest view hides the gallery: ⌘A then Delete there must not
-      // select and trash library assets nobody can see. Only back passes.
+      const plainKey = !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey
+      const copyKey = isMacPlatform() ? Boolean(e.metaKey) && !e.ctrlKey : Boolean(e.ctrlKey) && !e.metaKey
+      // Keep back and Pin actions separate from the hidden gallery.
       if (pinterestActive) {
-        if (resolveNavHistoryShortcut(e, isMacPlatform() ? "mac" : "other") === -1 && !overlaysUp) {
+        if (overlaysUp) return
+        if (resolveNavHistoryShortcut(e, isMacPlatform() ? "mac" : "other") === -1) {
           e.preventDefault()
           pinterestBack()
+          return
+        }
+        const { pin, viewing } = pinterestChromeRef.current
+        if (viewing || !pin || e.defaultPrevented || e.isComposing) return
+        if (plainKey && (e.key === "ArrowLeft" || e.key === "ArrowRight" || e.key === "ArrowUp" || e.key === "ArrowDown")) {
+          e.preventDefault()
+          pinterestViewRef.current?.selectNeighbour(e.key)
+        } else if (plainKey && e.key === "Enter") {
+          const target = e.target instanceof HTMLElement ? e.target : null
+          if (target?.closest("button, a, [role='menuitem']") && !target.closest(".pinterest-pin-card")) return
+          e.preventDefault()
+          pinterestViewRef.current?.openViewer()
+        } else if (copyKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "c") {
+          copyPinterestSelection(e)
         }
         return
       }
-      const plainKey = !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey
       const galleryIdle = !preview && !settings && !menu && !deleting && !renameNoticeOpen && !schemaNoticeOpen && !authorizationActive
       // Back/forward (task 384): ⌘[/⌘] on macOS, Alt+←/→ elsewhere. The
       // editable and Pinterest guards above already returned; the viewer stays
@@ -4283,7 +4329,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         const next = selectionRef.current.selected ? neighbourAssetId(cards, current, e.key) : current
         if (!next) return
         e.preventDefault()
-        anchorIndexRef.current = assets.findIndex(a => a.id === next)
+        anchorIdRef.current = next
         applySelection([], next)
         // The ring and the keyboard focus move together: Space or Enter right
         // after an arrow press acts on the card the ring shows.
@@ -4339,7 +4385,6 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       // ⌘C copies the selection as files (task 384). A text selection keeps
       // the browser's own copy; the desktop menu's 拷贝 role lands in the
       // `copy` listener below — one entry, either path.
-      const copyKey = isMacPlatform() ? Boolean(e.metaKey) && !e.ctrlKey : Boolean(e.ctrlKey) && !e.metaKey
       if (copyKey && (e.key === "c" || e.key === "C")) {
         if (overlaysUp || cardDragRef.current || active === "回收站") return
         if (window.getSelection()?.toString()) return
@@ -4348,11 +4393,9 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         copySelection()
         return
       }
-      // Stack cards cannot be cut (the menu greys 剪切 out for them too).
-      if ((e.metaKey || e.ctrlKey) && (e.key === "x" || e.key === "X") && selectionIds.length
-        && !splitSelectionStacks(selectionIds).stackIds.length) {
-        e.preventDefault()
-        cutSelection()
+      if ((e.metaKey || e.ctrlKey) && (e.key === "x" || e.key === "X")) {
+        if (!overlaysUp && !cardDragRef.current && cutSelection()) e.preventDefault()
+        return
       }
       if ((e.metaKey || e.ctrlKey) && (e.key === "v" || e.key === "V")) {
         if (!cutIdsRef.current.length) return
@@ -4386,8 +4429,10 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     // (plus any raw ⌘C/⌘X the keydown above did not preventDefault). Same
     // guards, one entry — a preventDefault'ed key never produces the event.
     const onCopy = (event: ClipboardEvent) => {
-      if (overlaysUp || cardDragRef.current || active === "回收站" || pinterestActive || canvasOpen || !cardsLiveNow()) return
+      if (overlaysUp || cardDragRef.current || canvasOpen) return
       if (isEditableTarget(event.target)) return
+      if (pinterestActive) return copyPinterestSelection(event)
+      if (active === "回收站" || !cardsLiveNow()) return
       if (window.getSelection()?.toString()) return
       if (!selectionIds.length && !preview) return
       event.preventDefault()
@@ -4396,9 +4441,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     const onCut = (event: ClipboardEvent) => {
       if (overlaysUp || cardDragRef.current || pinterestActive || canvasOpen || !cardsLiveNow()) return
       if (isEditableTarget(event.target)) return
-      if (!selectionIds.length || splitSelectionStacks(selectionIds).stackIds.length) return
-      event.preventDefault()
-      cutSelection()
+      if (cutSelection()) event.preventDefault()
     }
     window.addEventListener("mousedown", onMouseDown)
     window.addEventListener("mouseup", onMouseUp)
@@ -4413,7 +4456,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [settings, deleting, menu, viewerFullscreen, assets, asset, stackId, active, language, selectedIds, selected, selectionIds, preview, skipConfirm, renameNoticeOpen, schemaNoticeOpen, authorizationActive,
-    groupRename, stackRename, groupMerge, groupCreateWithSelection, groupDeleteConfirm, stackDissolveConfirm, stackTrashConfirm, emptyTrashConfirm, permanentDeleteIds, canvasOpen,
+    groupRename, stackRename, groupMerge, groupCreateWithSelection, groupDeleteConfirm, groupStats, stackDissolveConfirm, stackTrashConfirm, emptyTrashConfirm, permanentDeleteIds, canvasOpen,
     learningLibraryCreate, learningLibraryRename, learningLibraryDeleteConfirm])
   // Fullscreen belongs to the open viewer, never outlives it: the back button,
   // Esc, a view switch, a project switch or a deleted asset all close the
@@ -5312,24 +5355,28 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       notify("已复制图片")
     } catch { notify("无法复制图片") }
   }
-  // ⌘C and the web `copy` event (the desktop menu's 拷贝 role ends there) share
-  // this entry, task 384. The selection goes out as files — a single stack card
-  // expands to its members exactly like the stack menu's 复制全部图片, and the
-  // viewer with no batch copies the image being looked at. A fresh copy cancels
-  // a pending cut, Finder-style.
-  const copySelection = () => {
-    const ids = [...selectionIds]
+  // Menu commands pass their frozen targets. Keyboard and native clipboard
+  // events use the displayed picture in the viewer, even after Select All.
+  // Only gallery cards expand a stack to the files of all its members.
+  const copySelection = (ids = selectionIds, clicked?: MosaAsset) => {
+    const target = preview ? clicked ?? viewerShownAsset() : clicked
+    if (preview && !target) return
     cutIdsRef.current = []
-    if (!ids.length) { void copyImage(); return }
-    void copyFiles(limit => batchFilePaths(ids, { limit }))
+    if (target && (preview || ids.length === 1) && !desktopAPI()?.writeClipboardFiles) void copyImage(target)
+    else if (preview && target) void copyFiles(limit => stackFilePaths([{ kind: "asset", path: target.image_path }], undefined, limit))
+    else void copyFiles(limit => batchFilePaths(ids, { limit }))
   }
-  // ⌘X and the web `cut` event share this entry. Stack cards cannot be cut
-  // (same guard as the menu's 剪切).
-  const cutSelection = () => {
-    const ids = [...selectionIds]
-    if (!ids.length || splitSelectionStacks(ids).stackIds.length) return
-    cutIdsRef.current = ids
+  const cutSelection = (frozenIds?: string[]) => {
+    let ids = frozenIds ?? selectionIds
+    if (preview && !frozenIds) {
+      const shown = viewerShownAsset()
+      if (!shown) return false
+      ids = [shown.id]
+    }
+    if (active === "回收站" || !ids.length || splitSelectionStacks(ids).stackIds.length) return false
+    cutIdsRef.current = [...ids]
     notify(ids.length === 1 ? tr("已剪切 1 个素材") : fillNamed("已剪切 {count} 个素材", { count: ids.length }))
+    return true
   }
   // Several files onto the system clipboard (task 198): what pastes into
   // Finder, Explorer, chat apps and web pages as that many files. The card
@@ -5382,7 +5429,6 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     document.body.appendChild(link)
     link.click()
     link.remove()
-    notify("已导出")
   }
   const revealAssetPath = async (target: MosaAsset | null = asset) => {
     if (!target) return
@@ -5469,10 +5515,11 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   const openAssetMenu = async (clicked: MosaAsset, x: number, y: number) => {
     if (!cardsLiveNow()) return
     const request = ++menuRequestRef.current
+    const inViewer = previewRef.current
     const frozenTarget = captureMenuTarget({
       project, ...currentMenuMoment(), clickedId: clicked.id,
       // The viewer's menu is about the picture on screen alone.
-      selectionIds: !previewRef.current && selectedIds.includes(clicked.id) ? batchIds : [clicked.id],
+      selectionIds: !inViewer && selectedIds.includes(clicked.id) ? batchIds : [clicked.id],
     })
     const ids = frozenTarget.ids
     let offerCanvas = false
@@ -5501,6 +5548,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     const loaded = assets.filter(entry => ids.includes(entry.id))
     const ctx: MenuContext = {
       target: "asset",
+      inViewer,
       scope: active === "回收站" ? "trash" : "all",
       selectionCount: ids.length,
       selectionHasStacks: splitSelectionStacks(ids).stackIds.length > 0,
@@ -5534,6 +5582,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     menuRequestRef.current += 1
     const ctx: MenuContext = {
       target: "stack",
+      inViewer: false,
       scope: "all",
       selectionCount: 0,
       selectionHasStacks: false,
@@ -5569,6 +5618,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       && typeof api?.pasteFromClipboard === "function"
     const ctx: MenuContext = {
       target: inStack ? "stack-blank" : "gallery-blank",
+      inViewer: false,
       scope: active === "回收站" ? "trash" : "all",
       selectionCount: 0,
       selectionHasStacks: false,
@@ -5627,10 +5677,15 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       const url = pin.image?.url || pin.thumbnail?.url
       const copy = desktopAPI()?.writeClipboardRemoteImage
       if (!url || !copy) return
-      takeClipboardTurn()
-      copy(url).then(result => notify(result?.ok ? "已复制图片" : "无法复制图片")).catch(() => notify("无法复制图片"))
+      cutIdsRef.current = []
+      const turn = takeClipboardTurn()
+      const report = (ok?: boolean) => {
+        if (isClipboardTurn(turn)) notify(ok ? "已复制图片" : "无法复制图片")
+      }
+      copy(url).then(result => report(result?.ok), () => report(false))
     }
     else if (id === "pinterest-copy-pin-link") {
+      cutIdsRef.current = []
       writeText(pin.pin_url).then(() => notify("已复制 Pin 链接")).catch(() => notify("无法复制链接"))
     }
   }
@@ -5677,12 +5732,14 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         try {
           const link = document.createElement("a")
           link.href = url
-          link.download = `gravityport-group-${name.replace(/[^a-zA-Z0-9_-]+/g, "-").replace(/^-+|-+$/g, "") || "group"}.json`
+          link.download = groupExportFilename(name)
           document.body.appendChild(link)
           link.click()
           link.remove()
+          // Browsers can confirm manifest generation, but not a completed save.
+          if (!desktopAPI()?.onExportResult) notifyExport(tr("已生成分组清单"))
         } finally { window.setTimeout(() => URL.revokeObjectURL(url), 30_000) }
-      }).catch(error => notify(errorMessage(error, language))).finally(() => setExportingGroup(""))
+      }).catch(error => notifyExport(errorMessage(error, language))).finally(() => setExportingGroup(""))
     }
     else if (id === "group-merge") {
       const other = navigation?.groups.find(item => item.name !== name)
@@ -5885,20 +5942,14 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       if (clicked) focusAsset(clicked.id)
       openVersionCanvas(clicked)
     }
-    else if (id === "show-in-library") showInLibrary(clicked)
+    else if (id === "show-in-library") void showInLibrary(clicked)
     // 任务 389（中13 后半）：卡片右键菜单的「在访达中显示」与检视器里的
     // onOpenLocation 走同一个 revealAssetPath（openLibraryFolder，失败复制路径）。
     // asset 即右键那张：onContextMenu 在开菜单前已用 applySelection/focusAsset
     // 把焦点换到被右键的卡（App.tsx 卡片 onContextMenu 处）。
     else if (id === "reveal-in-folder") void revealAssetPath(clicked ?? null)
-    else if (id === "copy-image") {
-      if (ids.length > 1 || desktopAPI()?.writeClipboardFiles) void copyFiles(limit => batchFilePaths(ids, { limit }))
-      else void copyImage(clicked)
-    }
-    else if (id === "cut") {
-      cutIdsRef.current = ids
-      notify(ids.length === 1 ? tr("已剪切 1 个素材") : fillNamed("已剪切 {count} 个素材", { count: ids.length }))
-    }
+    else if (id === "copy-image") copySelection(ids, clicked)
+    else if (id === "cut") cutSelection(ids)
     else if (id === "copy-prompt") copyAssetPrompt(clicked)
     else if (id === "copy-path" && ids.length > 1) void copyPaths(() => batchFilePaths(ids))
     else if (id === "copy-path") {
@@ -6048,20 +6099,38 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     // The user's 刷新 reads everything again, texts included.
     else if (id === "refresh" || id === "refresh-library") { notify("正在刷新…"); reloadWithFreshTexts() }
   }
-  const showInLibrary = (target: MosaAsset | undefined = asset) => {
-    setMenu(null)
-    setPreview(false)
-    setStackId("")
-    setStackName("")
-    setQuery("")
-    setDebouncedQuery("")
-    setActive("所有素材")
-    if (target) {
-      // The filter reset is a view change, which resets the selection; hand
-      // the target through so the inspector still lands on this asset.
-      pendingInspectRef.current = target.id
-      applySelection([], target.id)
+  const showInLibrary = async (target: MosaAsset | undefined) => {
+    if (!target) return
+    // A filtered gallery can represent a stack by a matching non-cover.
+    // Its viewer still knows the stack even when there is no search term.
+    let destination = stackId || target.stack?.id || ""
+    let name = stackId ? stackName : target.stack ? target.stack.name || target.name : ""
+    // Search and learning libraries flatten stacks, including their cover.
+    // Resolve just this card against the unfiltered, collapsed library.
+    if (!destination && (debouncedQuery.trim() || learningLibraryId)) {
+      const moment = currentMenuMoment()
+      const request = ++menuRequestRef.current
+      const current = () => request === menuRequestRef.current && menuTargetStillValid(moment, currentMenuMoment())
+      try {
+        const { rows, rowByAssetId } = await fetchGalleryRows({
+          project, scope: "all", query: "", sort: sortOrder, mediaKind: "all",
+        }, [target.id], null)
+        if (!current()) return
+        const card = rows.find(row => row.id === rowByAssetId[target.id])
+        if (card?.stack) {
+          destination = card.stack.id
+          name = card.stack.name || card.name
+        }
+      } catch (error) {
+        if (current()) notify(errorMessage(error, language))
+        return
+      }
     }
+    const type = destination ? "all" : assetType
+    const switching = active !== "所有素材" || stackId !== destination || Boolean(debouncedQuery) || type !== assetType
+    pendingInspectRef.current = switching ? target.id : ""
+    goTo({ active: "所有素材", stackId: destination, stackName: name, query: "", assetType: type })
+    if (!switching) applySelection([], target.id)
   }
   const addToActiveGroup = () => {
     if (!asset) return
@@ -6381,6 +6450,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     },
   })
 
+  const pinterestImageCount = pinterestChrome.viewing && pinterestChrome.pin ? pinImageCountText(pinterestChrome.pin, language) : ""
   return (
     <div
       ref={appRef}
@@ -6624,7 +6694,13 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
             )}
           </div>
           {preview && <div className="viewer-title" data-loaded-assets={viewerList.length}><strong>{asset?.name}</strong><span>{Math.max(1, viewerList.findIndex(a => a.id === asset?.id) + 1)} / {viewTotal}</span></div>}
-          {pinterestActive && !preview && pinterestChrome.viewing && pinterestChrome.pin && <div className="viewer-title"><strong>{pinterestChrome.pin.title || pinterestChrome.boardName}</strong><span>{pinterestChrome.viewerIndex} / {pinterestChrome.viewerTotal}</span></div>}
+          {pinterestActive && !preview && pinterestChrome.viewing && pinterestChrome.pin && (
+            <div className="viewer-title">
+              <strong>{pinterestChrome.pin.title || pinterestChrome.boardName}</strong>
+              {pinterestImageCount && <span className="pinterest-image-count">{pinterestImageCount}</span>}
+              <span>{pinterestChrome.viewerIndex} / {pinterestChrome.viewerTotal}</span>
+            </div>
+          )}
           {pinterestActive && !preview && !pinterestChrome.viewing && pinterestChrome.boardName !== null && <div className="viewer-title"><strong>{pinterestChrome.boardName}</strong><span>{pinterestChrome.pinCount === 1 ? pinterestText("1 个 Pin", language) : pinterestFormat("{count} 个 Pin", { count: pinterestChrome.pinCount }, language)}</span></div>}
           {!preview && stackId && <div className="viewer-title"><strong>{stackName}</strong>{stackTitleCount != null && <span>{stackTitleCount === 1 ? tr("1 个素材") : fillNamed("{count} 个素材", { count: stackTitleCount })}</span>}</div>}
           {/* 任务 459：学习库页顶栏——名字点一下就地改名，右边一行「{n} 张 · 来自 {m} 个分组」（m 为 0 只写张数）。 */}
@@ -6721,10 +6797,10 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
                   </>
                 )}
                 <ToolbarSelect label={tr("类型与排序")}
-                  display={(assetType === "all" ? "" : `${tr(assetType === "video" ? "视频" : "图片")} · `) + tr(sortOrder === "name" ? "名称排序" : "最新优先")}
+                  display={manualStack ? tr("手动排序") : (assetType === "all" ? "" : `${tr(assetType === "video" ? "视频" : "图片")} · `) + tr(sortOrder === "name" ? "名称排序" : "最新优先")}
                   groups={[
                     { label: tr("素材类型"), value: assetType, onChange: setAssetType, options: [{ value: "all", label: tr("全部类型") }, { value: "image", label: tr("图片") }, { value: "video", label: tr("视频") }] },
-                    { label: tr("排序"), value: sortOrder, onChange: setSortOrder, options: [{ value: "newest", label: tr("最新优先") }, { value: "name", label: tr("名称排序") }] },
+                    ...(manualStack ? [] : [{ label: tr("排序"), value: sortOrder, onChange: setSortOrder, options: [{ value: "newest", label: tr("最新优先") }, { value: "name", label: tr("名称排序") }] }]),
                   ]} />
                 <ColumnControl value={columns} onChange={changeColumns} language={language} />
                 <label className="search">
@@ -6774,7 +6850,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
             columns={columns}
             fullscreen={viewerFullscreen}
             onToggleFullscreen={() => setViewerFullscreen(v => !v)}
-            suspended={Boolean(settings || deleting || menu || renameNoticeOpen || schemaNoticeOpen || authorizationActive)}
+            suspended={Boolean(settings || deleting || menu || groupStats || renameNoticeOpen || schemaNoticeOpen || authorizationActive)}
             onSelectPin={() => setDetail(true)}
             onChrome={setPinterestChrome}
             onStatusChange={reportPinterestStatus}

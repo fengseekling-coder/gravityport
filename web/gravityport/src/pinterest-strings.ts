@@ -26,6 +26,7 @@ export const PINTEREST_EN: Record<string, string> = {
 
   // Board grid / Pin grid
   "{count} 个 Pin": "{count} Pins",
+  "共 {count} 张": "{count} images",
   "1 个 Pin": "1 Pin",
   "私密": "Private",
   "视频": "Video",
