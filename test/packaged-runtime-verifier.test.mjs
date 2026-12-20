@@ -12,8 +12,10 @@ import {
   packagedAsarPath,
   packagedExecutablePath,
   packagedLipoArch,
+  PACKAGED_READ_WORKER_ENTRY,
   verifyPackagedRuntime,
 } from "../scripts/verify-packaged-runtime.mjs";
+import { READ_WORKER_ENTRY } from "../lib/sqlite-read-worker.mjs";
 import { LICENSE_FILES } from "../scripts/third-party-licenses.mjs";
 import { deferTestPathRemoval } from "./test-cleanup.mjs";
 
@@ -75,6 +77,8 @@ async function createFixture(t, { platform, arch, packedNatives = false, omitMcp
     "lib/time-range.mjs": "export const range = 1;\n",
     "lib/lazy.mjs": "export default 1;\n",
     "lib/lock.js": "export {};\n",
+    "lib/sqlite-read-worker-entry.mjs": 'import { search } from "./search.mjs";\nimport "./read-worker-methods.mjs";\n',
+    "lib/read-worker-methods.mjs": "export {};\n",
   };
   for (const [path, contents] of Object.entries(mcpModules)) {
     if (path !== omitMcpModule) await writeFixtureFile(runtimeRoot, path, contents);
@@ -387,6 +391,36 @@ test("packaged runtime verifier rejects a bundled MCP server with a missing modu
       new RegExp(`Bundled MCP server is incomplete; missing from app.asar: ${omitted.replace(/\./g, "\\.")}`),
     );
   }
+});
+
+test("packaged runtime verifier rejects a read worker with a missing module", async (t) => {
+  for (const omitted of ["lib/sqlite-read-worker-entry.mjs", "lib/read-worker-methods.mjs"]) {
+    const { projectRoot } = await createFixture(t, { platform: "darwin", arch: "arm64", omitMcpModule: omitted });
+    await assert.rejects(
+      verifyPackagedRuntime({ projectRoot, platform: "darwin", arch: "arm64" }),
+      new RegExp(`Read worker is incomplete; missing from app.asar: ${omitted.replace(/\./g, "\\.")}`),
+    );
+  }
+});
+
+test("the read worker entry and its import closure exist in the source tree", async () => {
+  const root = new URL("..", import.meta.url);
+  const sources = new Map();
+  const pending = [PACKAGED_READ_WORKER_ENTRY];
+  while (pending.length) {
+    const path = pending.pop();
+    if (sources.has(path)) continue;
+    let text;
+    try { text = await readFile(new URL(path, root), "utf8"); } catch { continue; }
+    sources.set(path, text);
+    for (const [, specifier] of text.matchAll(/(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+)["'](\.{1,2}\/[^"']+)["']/gu)) {
+      pending.push(new URL(specifier, new URL(path, root)).pathname.slice(new URL(root).pathname.length));
+    }
+  }
+  assert.ok(sources.has("lib/sqlite-asset-store.mjs"));
+  assert.deepEqual(missingMcpServerModules([...sources.keys()], (path) => sources.get(path), PACKAGED_READ_WORKER_ENTRY), []);
+  // The service side names the same file.
+  assert.ok(READ_WORKER_ENTRY.pathname.endsWith(`/${PACKAGED_READ_WORKER_ENTRY}`));
 });
 
 test("bundled MCP import closure follows the real server's relative imports", async () => {

@@ -3,13 +3,14 @@
 // migrated HTTP routes keep the service thread free while a read runs.
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
+import { cpSync, renameSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import Database from "better-sqlite3";
 
-import { READ_PATH_HEADER } from "../lib/api/read-offload.mjs";
+import { READ_PATH_HEADER, readStableSnapshot } from "../lib/api/read-offload.mjs";
 import { EncodedJson } from "../lib/http-response.mjs";
 import { startMosaRuntime } from "../lib/mosa-runtime.mjs";
 import { createSqliteAssetStore } from "../lib/sqlite-asset-store.mjs";
@@ -53,6 +54,7 @@ async function libraryFixture(t, size = 60) {
     generatedImagesDir: store.generatedImagesDir,
     codexImagesDir: store.codexImagesDir,
     cowartCanvasDir: store.cowartCanvasDir,
+    expectedDatabaseIdentity: store.databaseIdentity,
   };
   const readers = [];
   // Readers close before the writer so the writer is the last connection.
@@ -68,6 +70,8 @@ async function libraryFixture(t, size = 60) {
   };
   return { store, raw, storeOptions, startReader, projectRoot, libraryDir };
 }
+
+const counterOf = (revision) => Number(String(revision).split(":")[0]);
 
 const text = (bytes) => Buffer.from(bytes).toString("utf8");
 
@@ -171,8 +175,8 @@ test("identical queued tasks share one run, but a task already running is never 
   await reader.close();
 });
 
-test("a task every caller abandoned is dropped before it runs", async () => {
-  const { reader, workers } = fakeReader();
+test("a task every caller abandoned is dropped at once, freeing its queue slot", async () => {
+  const { reader, workers } = fakeReader({ maxQueue: 1 });
   reader.start();
   const [worker] = workers;
   worker.ready();
@@ -182,10 +186,17 @@ test("a task every caller abandoned is dropped before it runs", async () => {
   controller.abort();
   const { error } = await abandoned;
   assert.equal(error.name, "AbortError");
+  // A cancel is the client's doing: a 4xx keeps it out of the error log.
+  assert.equal(error.statusCode, 499);
+  assert.equal(reader.stats.queued, 0, "the slot is free before the worker reaches it");
+  const next = reader.call("getGroupStats", ["default", "H"]);
   worker.answer(worker.posted[0].id, {});
   await running;
   await tick();
-  assert.equal(worker.posted.length, 1, "the abandoned task was never sent");
+  assert.equal(worker.posted.length, 2, "the abandoned task was never sent");
+  assert.deepEqual(worker.posted[1].args, ["default", "H"]);
+  worker.answer(worker.posted[1].id, { ok: 1 });
+  await next;
   const already = new AbortController();
   already.abort();
   assert.equal((await settle(reader.call("listGroups", ["x"], { signal: already.signal }))).error.name, "AbortError");
@@ -200,7 +211,39 @@ test("a full queue answers 'run it on the writer' instead of waiting", async () 
   assert.equal(error.code, "READ_WORKER_UNAVAILABLE");
   assert.equal(isReadWorkerFallback(error), true);
   await reader.close();
-  for (const result of await Promise.all(pending)) assert.equal(result.error.code, "STORE_CLOSED");
+  for (const result of await Promise.all(pending)) {
+    assert.equal(result.error.code, "READ_WORKER_CLOSED");
+    assert.equal(isReadWorkerFallback(result.error), true, "the writer answers reads cut off by close");
+  }
+});
+
+test("a worker that cannot even be constructed fails reads over to the writer at once", async () => {
+  let attempts = 0;
+  let clock = 0;
+  const reader = createSqliteReadWorker({
+    storeOptions: { libraryDir: "/nonexistent-library-for-fake-worker" },
+    spawnWorker: () => {
+      attempts += 1;
+      const error = new Error("Resource temporarily unavailable");
+      error.code = "EAGAIN";
+      throw error;
+    },
+    restartLimit: 2,
+    restartWindowMs: 1000,
+    now: () => clock,
+    log: () => {},
+  });
+  reader.start();
+  assert.equal(reader.state, "down");
+  for (let round = 0; round < 2; round += 1) {
+    const { error } = await settle(reader.call("listGroups", [String(round)]));
+    assert.equal(error.code, "READ_WORKER_UNAVAILABLE");
+    assert.equal(isReadWorkerFallback(error), true);
+    assert.equal(reader.stats.queued, 0, "nothing waits for a worker nobody is starting");
+  }
+  assert.equal(attempts, 3);
+  assert.equal(reader.state, "disabled", "the restart budget covers failed constructions too");
+  await reader.close();
 });
 
 test("store errors keep their HTTP mapping; write attempts and unknown methods fall back", async () => {
@@ -268,7 +311,6 @@ test("crashing more than the restart budget within the window disables the worke
   const { error } = await settle(reader.call("listGroups", ["after"]));
   assert.equal(isReadWorkerFallback(error), true);
   assert.equal(workers.length, 3, "a disabled worker is not respawned");
-  assert.equal(reader.navigationScan("default"), null);
   await reader.close();
 
   // Spread-out failures never exhaust the budget.
@@ -295,7 +337,7 @@ test("a startup error for a library of another schema disables the worker at onc
   await reader.close();
 });
 
-test("close rejects queued reads, is idempotent, and refuses later reads with STORE_CLOSED", async () => {
+test("close hands queued and running reads to the writer, is idempotent, and gives up on a stuck worker", async () => {
   const { reader, workers } = fakeReader({ closeTimeoutMs: 50, exitOnClose: false });
   // The real worker is ref'd while closing; the fake needs a handle instead.
   const keepAlive = setTimeout(() => {}, 1000);
@@ -310,13 +352,91 @@ test("close rejects queued reads, is idempotent, and refuses later reads with ST
   assert.equal(workers[0].terminated, true);
   assert.deepEqual(workers[0].posted.at(-1), { type: "close" });
   for (const { error } of [await running, await queued]) {
-    assert.equal(error.code, "STORE_CLOSED");
-    assert.equal(isReadWorkerFallback(error), false);
+    assert.equal(error.code, "READ_WORKER_CLOSED");
+    assert.equal(isReadWorkerFallback(error), true);
   }
   const after = await settle(reader.call("listGroups", ["c"]));
-  assert.equal(after.error.code, "STORE_CLOSED");
-  assert.equal(reader.navigationScan("default"), null);
+  assert.equal(after.error.code, "READ_WORKER_CLOSED");
+  assert.equal(reader.available, false);
   assert.equal(workers.length, 1, "a closed reader never spawns");
+});
+
+// ── The revision contract of readStableSnapshot (scripted revisions) ───────
+
+function scriptedSnapshot({ revisions, workerCounters, page = { assets: [{ id: "x" }], page: { total: 1 } } }) {
+  const revisionQueue = [...revisions];
+  const counterQueue = [...workerCounters];
+  const calls = { revisions: 0, worker: 0, fallback: 0 };
+  const store = {
+    async libraryRevision() {
+      calls.revisions += 1;
+      return revisionQueue.length > 1 ? revisionQueue.shift() : revisionQueue[0];
+    },
+  };
+  const reader = {
+    available: true,
+    async call(method, args, options) {
+      assert.equal(options.snapshot, true);
+      calls.worker += 1;
+      const revisionCounter = counterQueue.length > 1 ? counterQueue.shift() : counterQueue[0];
+      return { bytes: Buffer.from(JSON.stringify(page)), revisionCounter };
+    },
+  };
+  const res = Object.assign(new EventEmitter(), {
+    headers: {},
+    headersSent: false,
+    writableEnded: false,
+    setHeader(name, value) { this.headers[name] = value; },
+  });
+  const run = (context = { readWorker: reader }) => readStableSnapshot({
+    store,
+    context,
+    res,
+    projectId: "default",
+    method: "listAssetPage",
+    args: [{}],
+    fallback: async () => { calls.fallback += 1; return structuredClone(page); },
+  });
+  const body = (result) => (result instanceof EncodedJson ? JSON.parse(text(result.bytes)) : result);
+  return { run, calls, res, body };
+}
+
+test("a worker page carries a revision only when its own snapshot proves it", async () => {
+  // Nothing changed.
+  let probe = scriptedSnapshot({ revisions: ["5:1", "5:1"], workerCounters: [5] });
+  assert.equal(probe.body(await probe.run()).revision, "5:1");
+  assert.equal(probe.res.headers[READ_PATH_HEADER], "worker");
+
+  // A journaled write landed before the snapshot: the page has it, label it so.
+  probe = scriptedSnapshot({ revisions: ["5:1", "6:1"], workerCounters: [6] });
+  assert.equal(probe.body(await probe.run()).revision, "6:1");
+  assert.equal(probe.calls.worker, 1);
+
+  // A journaled write landed after the snapshot: retry until stable.
+  probe = scriptedSnapshot({ revisions: ["5:1", "6:1", "6:1", "6:1"], workerCounters: [5, 6] });
+  assert.equal(probe.body(await probe.run()).revision, "6:1");
+  assert.equal(probe.calls.worker, 2);
+
+  // Another connection committed meanwhile (writer data_version moved).
+  probe = scriptedSnapshot({ revisions: ["5:1", "5:2", "5:2", "5:2"], workerCounters: [5] });
+  assert.equal(probe.body(await probe.run()).revision, "5:2");
+  assert.equal(probe.calls.worker, 2);
+
+  // The writer saw no change but the worker's snapshot disagrees (it read some
+  // other file): never accepted; after every attempt the page has no revision.
+  probe = scriptedSnapshot({ revisions: ["5:1"], workerCounters: [21] });
+  const refused = probe.body(await probe.run());
+  assert.equal(refused.revision, null);
+  assert.equal(probe.calls.worker, 4, "three attempts and the final unlabelled read");
+
+  // Without a worker the service-thread contract is unchanged.
+  probe = scriptedSnapshot({ revisions: ["5:1", "5:1"], workerCounters: [5] });
+  const main = await probe.run({});
+  assert.equal(main.revision, "5:1");
+  assert.equal(probe.res.headers[READ_PATH_HEADER], "main");
+  probe = scriptedSnapshot({ revisions: ["1:1", "2:1", "3:1", "4:1", "5:1", "6:1", "7:1"], workerCounters: [0] });
+  assert.equal((await probe.run({})).revision, null);
+  assert.equal(probe.calls.fallback, 4);
 });
 
 // ── Real worker on a temporary library ─────────────────────────────────────
@@ -325,6 +445,7 @@ test("the worker answers every migrated method byte-for-byte like the service th
   const { store, startReader } = await libraryFixture(t, 40);
   await store.updateMetadata("default", "a1", { prompt: "first", tags: ["Zoo", "alpha", "中文"] });
   await store.updateMetadata("default", "a1", { prompt: "second" });
+  const stack = await store.createAssetStack("default", ["a2", "a3", "a4"], { coverAssetId: "a3" });
   const reader = startReader();
   const pageFilters = (extra = {}) => ({ projectId: "default", limit: 7, includeTotal: true, sort: "newest", ...extra });
   const cases = [
@@ -333,7 +454,12 @@ test("the worker answers every migrated method byte-for-byte like the service th
     ["listAssetPage", [pageFilters({ query: "prompt 1" })]],
     ["listAssetPage", [pageFilters({ trash: true })]],
     ["listAssetPage", [pageFilters({ sort: "oldest", collapseStacks: true })]],
+    ["listAssetPage", [pageFilters({ limit: 50, collapseStacks: true })]],
+    ["listAssetStackAssets", ["default", stack.id, { limit: 2 }]],
+    ["listAssetStackAssets", ["default", stack.id, { limit: 10, sort: "name" }]],
+    ["getAssetStack", ["default", stack.id], "stack"],
     ["listGalleryRowsForAssets", [pageFilters(), ["a1", "a3", "a7", "missing"]]],
+    ["listGalleryRowsForAssets", [pageFilters({ collapseStacks: true }), ["a2", "a3", "a9"]]],
     ["listGroups", ["default"], "groups"],
     ["getGroupStats", ["default", "G"], "stats"],
     ["getAssetVersionHistory", ["default", "a1"], "history"],
@@ -345,6 +471,7 @@ test("the worker answers every migrated method byte-for-byte like the service th
     ["getAssetVersionHistory", ["default", "missing-asset"], "history"],
   ];
   const covered = new Set();
+  let successes = 0;
   for (const [method, args, wrap = null] of cases) {
     covered.add(method);
     const expected = await settle(store[method](...structuredClone(args)));
@@ -356,56 +483,73 @@ test("the worker answers every migrated method byte-for-byte like the service th
       continue;
     }
     assert.ifError(actual.error);
+    successes += 1;
     const body = wrap ? { [wrap]: expected.value } : expected.value;
     assert.equal(text(actual.value.bytes), JSON.stringify(body), `${method} ${JSON.stringify(args)}`);
   }
-  // listAssetStackAssets needs a stack; it is covered through HTTP below.
-  for (const method of READ_WORKER_METHODS) {
-    if (method !== "listAssetStackAssets") assert.ok(covered.has(method), `${method} is compared`);
-  }
+  assert.ok(successes >= cases.length - 3, `${successes} successful comparisons`);
+  for (const method of READ_WORKER_METHODS) assert.ok(covered.has(method), `${method} is compared`);
   assert.equal(reader.stats.fallbacks, 0, "no migrated method wrote on the read connection");
 });
 
-test("a read sent after a write sees it, with the writer's revision counter", async (t) => {
-  const { store, startReader } = await libraryFixture(t, 10);
+test("writes are visible to the next worker read, through its search and stack caches", async (t) => {
+  const { store, startReader } = await libraryFixture(t, 20);
+  // Starting the worker, reading and closing it never move the revision.
+  const untouched = await store.libraryRevision("default");
   const reader = startReader();
-  await reader.call("listGroups", ["default"]); // warm: the worker is ready
-  for (let round = 0; round < 5; round += 1) {
-    const prompt = `after write ${round}`;
-    await store.updateMetadata("default", "a3", { prompt });
-    const counter = Number(String(await store.libraryRevision("default")).split(":")[0]);
-    const result = await reader.call("listAssetPage", [{ projectId: "default", limit: 50 }], { snapshot: true });
-    const page = JSON.parse(text(result.bytes));
-    assert.equal(page.assets.find((asset) => asset.id === "a3").prompt, prompt);
-    assert.equal(result.revisionCounter, counter);
-  }
-  // Starting, using and closing the worker never moves the library revision.
-  const before = await store.libraryRevision("default");
-  await reader.call("listAssetPage", [{ projectId: "default", limit: 5 }]);
+  const compare = async (label, method, args) => {
+    const expected = JSON.stringify(await store[method](...structuredClone(args)));
+    const result = await reader.call(method, args, { snapshot: true });
+    assert.equal(text(result.bytes), expected, label);
+    assert.equal(result.revisionCounter, counterOf(await store.libraryRevision("default")), `${label}: counter`);
+  };
+  const search = ["listAssetPage", [{ projectId: "default", query: "needle", limit: 20 }]];
+  const gallery = ["listAssetPage", [{ projectId: "default", limit: 50, collapseStacks: true }]];
+  await compare("search before", ...search);
+  await compare("gallery before", ...gallery);
+  await compare("search again (cached)", ...search);
+  assert.equal(await store.libraryRevision("default"), untouched);
+
+  await store.updateMetadata("default", "a5", { prompt: "needle in the prompt" });
+  await compare("search after a match appears", ...search);
+  assert.equal(JSON.parse(text((await reader.call(...search)).bytes)).page.total, 1);
+  const stack = await store.createAssetStack("default", ["a6", "a8"], { coverAssetId: "a8" });
+  await compare("gallery after stacking", ...gallery);
+  await store.addAssetsToStack("default", stack.id, ["a9"]);
+  await compare("gallery after adding to the stack", ...gallery);
+  await store.updateMetadata("default", "a5", { prompt: "plain again" });
+  await compare("search after the match leaves", ...search);
+  await store.dissolveAssetStack("default", stack.id);
+  await compare("gallery after dissolving", ...gallery);
   await reader.close();
-  assert.equal(await store.libraryRevision("default"), before);
 });
 
-test("one read transaction: page, total and revision counter come from the same snapshot", async (t) => {
-  const { store, raw, storeOptions } = await libraryFixture(t, 30);
+test("the real worker reads each task in one snapshot: writes committed mid-task stay out", async (t) => {
+  const { store, raw, startReader } = await libraryFixture(t, 30);
+  const reader = startReader({ testDelayMs: 600 });
+  await reader.call("listGroups", ["default"]); // started and warm
+  const counterBefore = counterOf(await store.libraryRevision("default"));
+  const totalBefore = (await store.listAssetPage({ projectId: "default", limit: 1 })).page.total;
+  const pending = reader.call("listAssetPage", [{ projectId: "default", limit: 100 }], { snapshot: true });
+  // The worker read its snapshot's counter, then holds for 600 ms before the
+  // page queries run. Commit from both an outside connection and the writer.
+  await new Promise((resolveWait) => setTimeout(resolveWait, 150));
+  seedAssets(raw, 5, { prefix: "late", from: 1 });
+  await store.updateMetadata("default", "a2", { prompt: "changed mid-read" });
+  const result = await pending;
+  const page = JSON.parse(text(result.bytes));
+  assert.equal(result.revisionCounter, counterBefore, "the counter is the snapshot's");
+  assert.equal(page.page.total, totalBefore, "the page total is the same snapshot's");
+  assert.equal(page.assets.some((asset) => asset.id.startsWith("late")), false);
+  assert.notEqual(page.assets.find((asset) => asset.id === "a2").prompt, "changed mid-read");
+  const fresh = JSON.parse(text((await reader.call("listAssetPage", [{ projectId: "default", limit: 100 }])).bytes));
+  assert.equal(fresh.page.total, totalBefore + 5, "the next task sees both writes");
+});
+
+test("the read-only store refuses writes", async (t) => {
+  const { storeOptions } = await libraryFixture(t, 3);
   const ro = createSqliteAssetStore({ ...storeOptions, readOnly: true });
   t.after(() => ro.close());
-  const counterBefore = Number(String(await store.libraryRevision("default")).split(":")[0]);
-  const { value, revisionCounter } = await ro.runInReadSnapshot(async () => {
-    const first = await ro.listAssetPage({ projectId: "default", limit: 100 });
-    // Both an outside writer and the runtime's own writer commit mid-read.
-    seedAssets(raw, 5, { prefix: "late", from: 1 });
-    await store.updateMetadata("default", "a2", { prompt: "changed mid-read" });
-    const second = await ro.listAssetPage({ projectId: "default", limit: 100 });
-    return { first, second };
-  });
-  assert.equal(revisionCounter, counterBefore);
-  assert.equal(value.second.page.total, value.first.page.total);
-  assert.deepEqual(value.second.assets.map((asset) => asset.id), value.first.assets.map((asset) => asset.id));
-  assert.notEqual(value.second.assets.find((asset) => asset.id === "a2").prompt, "changed mid-read");
-  const fresh = await ro.listAssetPage({ projectId: "default", limit: 100 });
-  assert.equal(fresh.page.total, value.first.page.total + 5, "the next snapshot sees both writes");
-  // The read-only connection refuses writes; the worker maps that to a fallback.
   await assert.rejects(ro.updateMetadata("default", "a1", { prompt: "x" }), (error) => String(error.code).startsWith("SQLITE_READONLY"));
 });
 
@@ -418,6 +562,27 @@ test("a library of another schema version is refused by the read-only store and 
   assert.equal(isReadWorkerFallback(error), true);
   assert.equal(reader.state, "disabled");
   assert.equal(reader.stats.spawned, 1);
+});
+
+test("the worker refuses any database file other than the one the writer opened", { skip: process.platform === "win32" }, async (t) => {
+  const { store, storeOptions, startReader, libraryDir } = await libraryFixture(t, 4);
+  assert.ok(store.databaseIdentity?.ino, "the writer records the file it opened");
+  assert.throws(
+    () => createSqliteAssetStore({ ...storeOptions, readOnly: true, expectedDatabaseIdentity: { ...store.databaseIdentity, ino: "1" } }),
+    { code: "READ_ONLY_LIBRARY_MISMATCH" },
+  );
+  const reader = startReader();
+  assert.equal(text((await reader.call("listGroups", ["default"])).bytes), JSON.stringify(await store.listGroups("default")));
+  await reader.close();
+  // Swap the library folder for a copy while the writer keeps the original
+  // open, as a sync tool or a restore could. A worker (re)started now would
+  // reach the copy by path.
+  renameSync(libraryDir, `${libraryDir}-original`);
+  cpSync(`${libraryDir}-original`, libraryDir, { recursive: true });
+  const restarted = startReader();
+  const { error } = await settle(restarted.call("listGroups", ["default"]));
+  assert.equal(isReadWorkerFallback(error), true);
+  assert.equal(restarted.state, "disabled");
 });
 
 test("a real worker killed mid-task fails over, restarts on the next read, and closes cleanly", async (t) => {
@@ -443,30 +608,11 @@ test("a real worker killed mid-task fails over, restarts on the next read, and c
   assert.equal(text(again.bytes), JSON.stringify({ groups: await store.listGroups("default") }));
   assert.equal(instances.length, 2);
   const exited = new Promise((resolveExit) => instances[1].once("exit", resolveExit));
+  const closeStarted = performance.now();
   await reader.close();
   await exited;
+  assert.ok(performance.now() - closeStarted < 1500, "an idle worker exits on close without the timeout");
   assert.equal(reader.state, "closed");
-});
-
-test("navigation stats come from the resident worker and fall back to a one-shot scan when it is gone", async (t) => {
-  const { store, startReader } = await libraryFixture(t, 25);
-  const reader = startReader();
-  const expected = await store.listNavigationStats("default");
-  let scans = 0;
-  store.attachNavigationScanner((projectId) => {
-    scans += 1;
-    return reader.navigationScan(projectId);
-  });
-  seedAssets(new Database(store.databasePath), 2, { prefix: "nav", from: 1 });
-  const resident = await store.listNavigationStats("default");
-  assert.equal(scans, 1);
-  assert.equal(resident.total, expected.total + 2);
-  assert.equal(reader.stats.served >= 1, true);
-  await reader.close();
-  seedAssets(new Database(store.databasePath), 1, { prefix: "nav2", from: 1 });
-  const oneShot = await store.listNavigationStats("default");
-  assert.equal(oneShot.total, expected.total + 3, "a closed reader leaves the one-shot scan in charge");
-  store.attachNavigationScanner(null);
 });
 
 // ── HTTP: routes, read path header, service thread stays free ───────────────
@@ -517,11 +663,14 @@ async function getJson(runtime, path, post = null) {
 
 const HTTP_POST_READS = [
   ["/api/gallery-rows", { projectId: "default", assetIds: ["a1", "a2", "a9", "missing"], request: { scope: "all", sort: "newest" } }],
+  ["/api/gallery-rows", { projectId: "default", assetIds: ["a2", "a3", "a9"], request: { scope: "all", view: "gallery", sort: "newest" } }],
   ["/api/assets/canvas-state/query", { projectId: "default", assetIds: ["a1", "a2"] }],
 ];
 
 const HTTP_READS = [
   "/api/assets?limit=9",
+  "/api/assets?limit=50&view=gallery",
+  "/api/assets?limit=9&view=gallery&sort=oldest",
   "/api/assets?limit=9&group=G",
   "/api/assets?limit=5&q=prompt",
   "/api/assets?limit=9&trash=1",
@@ -616,6 +765,43 @@ test("while the worker runs a slow read, the service thread runs none of its SQL
   assert.ok(healthMs < 300, `health answered in ${Math.round(healthMs)} ms while the worker was busy`);
   assert.ok(Math.max(...gaps) < 250, `service thread timer gaps stayed short: max ${Math.round(Math.max(...gaps))} ms`);
   assert.deepEqual(migratedSql, [], "the migrated reads ran no SQL on the service thread");
+});
+
+test("stopping the runtime hands queued worker reads to the writer instead of waiting for them", async (t) => {
+  const harness = await startRuntime(t, { env: { MOSA_TEST_READ_WORKER_DELAY_MS: "1200" } });
+  const { runtime } = harness;
+  const paths = ["/api/groups", "/api/groups/G/stats", "/api/assets?limit=3", "/api/assets?limit=4", "/api/assets?limit=5"];
+  const requests = paths.map((path) => getJson(runtime, path));
+  await new Promise((resolveWait) => setTimeout(resolveWait, 300));
+  const started = performance.now();
+  await runtime.stop();
+  const stopMs = performance.now() - started;
+  const results = await Promise.all(requests);
+  for (const [index, result] of results.entries()) assert.equal(result.status, 200, `${paths[index]}: ${result.body}`);
+  assert.ok(results.some((result) => result.path === "main"), "queued reads finished on the writer");
+  // Five queued 1.2 s worker tasks would hold server.close() for 6 s; the
+  // close timeout (2 s) bounds the wait for a worker stuck in its task.
+  assert.ok(stopMs < 3500, `stop took ${Math.round(stopMs)} ms`);
+});
+
+test("a read the client abandons is not logged as a server failure", async (t) => {
+  const harness = await startRuntime(t, { env: { MOSA_TEST_READ_WORKER_DELAY_MS: "400" } });
+  const { runtime } = harness;
+  assert.equal((await getJson(runtime, "/api/groups")).path, "worker");
+  const logged = [];
+  const originalError = console.error;
+  console.error = (...args) => { logged.push(args.map(String).join(" ")); };
+  t.after(() => { console.error = originalError; });
+  const busy = getJson(runtime, "/api/groups/G/stats");
+  const controller = new AbortController();
+  const abandoned = fetch(`${runtime.url}/api/assets?limit=7`, { signal: controller.signal }).catch((error) => error);
+  await new Promise((resolveWait) => setTimeout(resolveWait, 100));
+  controller.abort();
+  await abandoned;
+  assert.equal((await busy).status, 200);
+  await new Promise((resolveWait) => setTimeout(resolveWait, 100));
+  console.error = originalError;
+  assert.deepEqual(logged.filter((line) => line.includes("MOSA request failed")), []);
 });
 
 test("EncodedJson appends the revision field exactly as JSON.stringify would", () => {
