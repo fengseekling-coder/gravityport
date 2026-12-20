@@ -240,6 +240,28 @@ describe("context-menus / asset menu", () => {
     assert.equal(withoutGroups.submenu[0].label, "用所选素材新建分组…");
   });
 
+  it("file, cut, paste and trash shortcuts follow the platform and target", () => {
+    for (const [isMac, prefix] of [[true, "⌘"], [false, "Ctrl+"]]) {
+      const menu = overrides => buildContextMenu(baseCtx({ isMac, ...overrides }));
+      for (const selectionCount of [1, 3]) {
+        const assets = menu({ selectionCount });
+        assert.equal(findItem(assets, "copy-image").shortcut, prefix + "C");
+        assert.equal(findItem(assets, "cut").shortcut, prefix + "X");
+        assert.equal(findItem(assets, "move-to-trash").shortcut, "Delete");
+      }
+      const stack = menu({ target: "stack", cutActive: true });
+      assert.equal(findItem(stack, "stack-copy-images").shortcut, prefix + "C");
+      assert.equal(findItem(stack, "stack-move-to-trash").shortcut, "Delete");
+      assert.equal(findItem(stack, "paste-into-stack").shortcut, undefined);
+      assert.equal(findItem(menu({ canCopyFiles: false }), "copy-image").shortcut, undefined);
+      for (const target of ["gallery-blank", "stack-blank"]) {
+        const blank = { target, clipboardImportable: true };
+        assert.equal(findItem(menu(blank), "paste-import").shortcut, prefix + "V");
+        assert.equal(findItem(menu({ ...blank, cutActive: true }), "paste").shortcut, prefix + "V");
+      }
+    }
+  });
+
   it("select-all shortcut follows the platform and greys out on an empty page", () => {
     const mac = findItem(buildContextMenu(baseCtx({ target: "gallery-blank", isMac: true })), "select-all");
     assert.equal(mac.shortcut, "⌘A");
