@@ -13,19 +13,20 @@ import { appFragment } from "./helpers/app-fragment.mjs";
 const root = resolve(import.meta.dirname, "..");
 const project = "default";
 const ids = rows => rows.map(row => row.id);
-let createLibrarySync, parseRevisionCounter, gallery;
+let createLibrarySync, parseRevisionCounter, gallery, selection;
 before(async () => {
   const out = await mkdtemp(join(tmpdir(), "gp-stack-sync-js-"));
   deferTestPathRemoval(out, { recursive: true, force: true });
   execFileSync(join(root, "node_modules/.bin/tsc"), [
-    join(root, "web/gravityport/src/library-sync.ts"), "--outDir", out,
+    join(root, "web/gravityport/src/library-sync.ts"), join(root, "web/gravityport/src/selection.ts"), "--outDir", out,
     "--module", "commonjs", "--target", "es2022", "--skipLibCheck",
   ]);
   ({ createLibrarySync, parseRevisionCounter } = await import(join(out, "library-sync.js")));
   gallery = await import(join(out, "gallery-reconcile.js"));
+  selection = await import(join(out, "selection.js"));
 });
 
-async function fixture(t, members, auto = false, limit = 100) {
+async function fixture(t, members, auto = false, limit = 100, assetType = "all") {
   const dir = await mkdtemp(join(tmpdir(), "gp-stack-sync-"));
   deferTestPathRemoval(dir, { recursive: true, force: true });
   const projectRoot = join(dir, "project");
@@ -43,8 +44,8 @@ async function fixture(t, members, auto = false, limit = 100) {
     ? (await store.listAssetPage({ projectId: project, collapseStacks: true })).assets[0].stack.id
     : (await store.createAssetStack(project, members)).id;
   const scope = {
-    project, stackId, active: "所有素材", debouncedQuery: "", assetType: "all", sortOrder: "newest",
-    scope: "all", mediaKind: "all", source: "", group: "", learningLibraryId: "",
+    project, stackId, active: "所有素材", debouncedQuery: "", assetType, sortOrder: "newest",
+    scope: "all", mediaKind: assetType === "image" ? "img" : "all", source: "", group: "", learningLibraryId: "",
     assetsRef: { current: [] }, nextCursorRef: { current: null }, viewKeyRef: { current: "stack" },
     loadGenerationRef: { current: 1 }, syncViewProviderRef: {}, selected: "", preview: false,
   };
@@ -52,25 +53,58 @@ async function fixture(t, members, auto = false, limit = 100) {
   const buildQuery = appFragment(start, "// ── Review 2-6:", scope, "buildQuery");
   const gallerySort = buildQuery().sort;
   appFragment("syncViewProviderRef.current = ():", "syncHooksRef.current =", { ...scope, gallerySort }, "null");
-  const readView = scope.syncViewProviderRef.current;
-  const fetchAssetPage = async (query, { cursor } = {}) => {
-    assert.equal(query.sort, "manual");
+  const selectionRef = { current: { selected: "", selectedIds: [] } };
+  const previewRef = { current: false };
+  const readView = () => ({
+    ...scope.syncViewProviderRef.current(), viewedId: selectionRef.current.selected, viewerOpen: previewRef.current,
+  });
+  const fetchAssetPage = async (query, { cursor, limit: count = limit } = {}) => {
+    assert.equal(query.sort, assetType === "image" ? "newest" : "manual");
+    assert.equal(query.mediaKind, scope.mediaKind);
     assert.equal(query.cursor, cursor);
-    const result = await store.listAssetStackAssets(query.project, query.stackId, { sort: query.sort, cursor, limit, cardRows: true });
-    return { assets: result.assets, ...result.page, revision: await store.libraryRevision() };
+    const params = new URLSearchParams({ fields: "card", sort: query.sort, limit: count, mediaKind: query.mediaKind, q: query.q });
+    if (cursor) params.set("cursor", cursor);
+    const result = await stackRequest(store, query.stackId, params);
+    return { assets: result.assets, ...result.page, revision: result.revision, stack: result.stack };
   };
-  const firstPage = async () => {
-    const result = await fetchAssetPage(buildQuery());
-    scope.assetsRef.current = result.assets;
-    scope.nextCursorRef.current = result.nextCursor;
+  const initial = await fetchAssetPage(buildQuery());
+  scope.assetsRef.current = initial.assets;
+  scope.nextCursorRef.current = initial.nextCursor;
+  let total = initial.total;
+  const paginationAbortRef = {};
+  const setters = {
+    setAssets: update => { scope.assetsRef.current = update(scope.assetsRef.current); },
+    setNextCursor: cursor => { scope.nextCursorRef.current = cursor; },
+    setPageTotal: count => { total = count; },
+    keepLoadedTexts: (_, cards) => cards, paginationAbortRef, removedLocallyRef: { current: new Set() },
   };
-  await firstPage();
+  const details = [];
+  const applySyncCommit = appFragment("const applySyncCommit =", "// Per-render wiring:", {
+    ...scope, ...setters, selectionRef, previewRef, pruneSelection: selection.pruneSelection,
+    focusAfterRemoval: gallery.focusAfterRemoval, stackViewDead: gallery.stackViewDead,
+    selectAllInFlightRef: {}, pendingSelectAllRef: { current: null }, implicitFocusRef: {},
+    applySelection: (selectedIds, selected) => { selectionRef.current = { selectedIds, selected }; },
+    focusAsset: id => { selectionRef.current.selected = id; },
+    setPreview: open => { previewRef.current = open; },
+    refreshNavigationStatsRef: { current() {} },
+    textEpochRef: {}, trackDetailRequest() {}, fetchAsset: async (_, id) => { details.push(id); return { id }; },
+    staleTextKeysRef: {}, mergeDetailAnswer: item => item,
+  }, "applySyncCommit");
   const fallbacks = [];
   const reorderDuringRead = [];
+  const windows = [];
+  const delays = {};
   const sync = createLibrarySync({
     readView, readMutationState: () => ({ pending: 0, epoch: 0 }), isPaused: () => false,
     fetchRevision: () => store.libraryRevision(),
     fetchChanges: (p, since) => store.listLibraryChangesSince(p, since),
+    fetchStackWindow: async (query, options) => {
+      windows.push(options.limit);
+      reorderDuringRead.push(sync.canReorderStack());
+      const result = await fetchAssetPage(query, options);
+      await delays.window;
+      return result;
+    },
     fetchRows: (q, assetIds, boundaryCursor) => {
       reorderDuringRead.push(sync.canReorderStack());
       return store.listGalleryRowsForAssets({
@@ -78,33 +112,39 @@ async function fixture(t, members, auto = false, limit = 100) {
       }, assetIds);
     },
     hooks: () => ({
-      onCommit: commit => { scope.assetsRef.current = commit.cards; },
+      onCommit: applySyncCommit,
       onFallback: reason => fallbacks.push(reason),
     }),
   });
   t.after(() => sync.dispose());
   await sync.ensureBaseline(project);
   const page = appFragment("const loadNextPage =", "const fetchNextPage =", {
-    ...scope, buildQuery, fetchAssetPage, parseRevisionCounter,
+    ...scope, ...setters, buildQuery, parseRevisionCounter,
+    fetchAssetPage: async (...args) => { const result = await fetchAssetPage(...args); await delays.page; return result; },
     mergeNextPage: gallery.mergeNextPage, pageTotalIsCurrent: gallery.pageTotalIsCurrent,
     librarySyncRef: { current: sync }, readMutationState: () => ({ epoch: 0 }),
-    loadingMoreRef: {}, galleryLoadingRef: {}, paginationAbortRef: {}, removedLocallyRef: { current: new Set() },
-    setLoadingMore() {}, setAssets() {}, setNextCursor() {}, setPageTotal() {},
+    loadingMoreRef: {}, galleryLoadingRef: {}, setLoadingMore() {},
     notify: assert.fail, errorMessage: error => error.message, language: "zh",
   }, "loadNextPage");
   const reconcile = async () => {
-    assert.equal(readView().query.sort, "manual");
+    assert.equal(readView().query.sort, assetType === "image" ? "newest" : "manual");
     sync.schedule();
     for (let i = 0; sync.stats().inFlight && i < 500; i++) await new Promise(resolve => setTimeout(resolve, 4));
     assert.equal(sync.stats().inFlight, undefined);
     assert.equal(sync.stats().lastError, undefined);
-    if (fallbacks.length) {
-      assert.deepEqual(fallbacks.splice(0), ["stack-window"]);
-      await sync.ensureBaseline(project);
-      await firstPage();
-    }
+    assert.deepEqual(fallbacks, [], "must commit the window directly without a fallback reload");
   };
-  return { store, stackId, add, reconcile, readView, page, reorderDuringRead, sync };
+  const view = id => {
+    if (id) selectionRef.current.selected = id;
+    previewRef.current = Boolean(id);
+    if (!id) sync.releaseViewer();
+  };
+  const drag = () => appFragment("const stackReorderAllowed =", "const flushCardDragMove =", {
+    manualStack: assetType === "all", query: "", cardsLiveNow: () => true, librarySyncRef: { current: sync },
+    importingRef: {}, galleryLoadingRef: {}, previewRef, nextCursor: readView().nextCursor,
+    pageTotal: total, assets: readView().cards,
+  }, "stackReorderAllowed()");
+  return { store, stackId, add, reconcile, readView, page, reorderDuringRead, sync, windows, details, delays, view, drag, total: () => total };
 }
 
 test("membership sync blocks writes but a confirmed drag need not wait for the matching rows", async t => {
@@ -158,7 +198,7 @@ test("manual pagination refreshes the cursor when the next row moves onto its bo
   const oldCursor = readView().nextCursor;
   await store.removeAssetsFromStack(project, stackId, ["id499"]);
   await reconcile();
-  assert.equal(reorderDuringRead.length, 0, "never send a rows request bounded by the stale cursor");
+  assert.deepEqual(reorderDuringRead, [false], "one guarded window read");
   assert.notEqual(readView().nextCursor, oldCursor);
   assert.ok(readView().nextCursor);
   assert.equal((await page()).status, "merged");
@@ -201,4 +241,123 @@ test("one bounded stack card window can exceed 250 without raising ordinary page
   assert.ok(full.page.nextCursor);
   const tail = await stackRequest(store, stackId, "fields=card&sort=manual&limit=99999&cursor=" + encodeURIComponent(full.page.nextCursor));
   assert.equal(tail.page.limit, 250);
+});
+
+for (const pageFirst of [true, false]) {
+  test(`removing the viewed boundary member restores the real tail (page first: ${pageFirst})`, async t => {
+    const members = Array.from({ length: 101 }, (_, i) => "id" + (500 - i));
+    const h = await fixture(t, members);
+    h.view("id401");
+    await h.store.removeAssetsFromStack(project, h.stackId, ["id401"]);
+    if (pageFirst) {
+      assert.equal((await h.page()).status, "merged");
+      assert.equal(h.readView().nextCursor, null);
+    }
+    await h.reconcile();
+    assert.equal(h.readView().viewerOpen, true);
+    const neighbor = h.readView().viewedId;
+    assert.equal(h.drag(), false);
+    h.view("");
+    await h.reconcile();
+    assert.deepEqual(ids(h.readView().cards), members.filter(id => id !== "id401"));
+    assert.equal(neighbor, "id400");
+    assert.equal(h.total(), 100);
+    assert.equal(h.readView().nextCursor, null);
+    assert.equal(h.drag(), true);
+    assert.deepEqual(h.windows, [100]);
+    assert.deepEqual(h.reorderDuringRead, [false]);
+  });
+}
+
+test("a membership-only cover change does not refetch the surviving viewer's detail", async t => {
+  const h = await fixture(t, ["A", "B", "C", "D"]);
+  h.view("B");
+  await h.store.removeAssetsFromStack(project, h.stackId, ["A"]);
+  await h.reconcile();
+  h.view("");
+  await h.reconcile();
+  assert.deepEqual(h.windows, [100]);
+  assert.deepEqual(h.details, []);
+  assert.equal(h.readView().viewedId, "B");
+});
+
+test("a filtered stack preserves its sort and filter while stepping back from the removed last member", async t => {
+  const h = await fixture(t, ["A", "B", "C", "D"], false, 100, "image");
+  assert.deepEqual(ids(h.readView().cards), ["D", "C", "B", "A"]);
+  h.view("A");
+  await h.store.removeAssetsFromStack(project, h.stackId, ["A"]);
+  await h.reconcile();
+  assert.equal(h.readView().viewedId, "B");
+  h.view("");
+  await h.reconcile();
+  assert.deepEqual(ids(h.readView().cards), ["D", "C", "B"]);
+  assert.equal(h.drag(), false);
+  assert.deepEqual(h.windows, [100]);
+});
+
+test("closing or paging the viewer during a membership read cannot leave a phantom member", async t => {
+  const h = await fixture(t, ["A", "B", "C", "D"]);
+  h.view("C");
+  assert.equal(h.drag(), false);
+  await h.store.removeAssetsFromStack(project, h.stackId, ["C"]);
+  let release;
+  h.delays.window = new Promise(resolve => { release = resolve; });
+  h.sync.schedule();
+  for (let i = 0; i < 200 && !h.windows.length && h.sync.stats().inFlight; ++i) await new Promise(resolve => setTimeout(resolve, 4));
+  h.view("B");
+  h.view("");
+  release();
+  await h.reconcile();
+  assert.deepEqual(ids(h.readView().cards), ["A", "B", "D"]);
+  assert.equal(h.readView().viewedId, "B");
+  assert.equal(h.drag(), true);
+  assert.equal(h.windows.length, 1);
+});
+
+test("a delayed old page cannot append its removed tail member after a stack window commit", async t => {
+  const h = await fixture(t, ["A", "B", "C", "D", "E"], false, 3);
+  let release;
+  h.delays.page = new Promise(resolve => { release = resolve; });
+  const pending = h.page();
+  await h.store.removeAssetsFromStack(project, h.stackId, ["D"]);
+  await h.reconcile();
+  release();
+  assert.equal((await pending).status, "stale");
+  assert.deepEqual(ids(h.readView().cards), ["A", "B", "C", "E"]);
+  assert.equal(h.readView().nextCursor, null);
+  assert.equal(h.drag(), true);
+});
+
+test("one change in a large manual stack performs exactly one bounded page read", async () => {
+  for (const count of [1000, 2000, 10000, 12000]) {
+    const cards = Array.from({ length: count }, (_, i) => ({ id: String(i) }));
+    const view = {
+      cards, loadedCardIds: ids(cards), viewerOpen: false, viewedId: "", project, generation: 0, viewKey: "s",
+      nextCursor: null, query: { sort: "manual", stackId: "s", project, query: "", mediaKind: "all", scope: "all" },
+    };
+    const requests = [];
+    const commits = [];
+    const sync = createLibrarySync({
+      readView: () => view, readMutationState: () => ({ pending: 0, epoch: 0 }), isPaused: () => false,
+      fetchRevision: async () => "1",
+      fetchChanges: async () => ({
+        complete: true, currentRevision: 2,
+        changes: [{ revision: 2, kind: "stack-members-changed", entityType: "stack", entityId: "s", assetIds: ["new"] }],
+      }),
+      fetchStackWindow: async (query, { limit }) => {
+        requests.push([query.stackId, query.sort, query.cursor, limit]);
+        const assets = [...cards, { id: "new" }].slice(0, limit);
+        return { assets, total: count + 1, nextCursor: assets.length <= count ? "more" : null, stack: { count: count + 1 } };
+      },
+      fetchRows: async () => { requests.push("rows"); return { rows: [] }; },
+      hooks: () => ({ onCommit: value => commits.push(value), onFallback: reason => requests.push(reason) }),
+    });
+    await sync.ensureBaseline(project);
+    sync.schedule();
+    for (let i = 0; i < 200 && sync.stats().inFlight; ++i) await new Promise(resolve => setTimeout(resolve, 4));
+    sync.dispose();
+    assert.deepEqual(requests, [["s", "manual", undefined, Math.min(count + 1, 10000)]]);
+    assert.equal(commits[0].pageTotal, count + 1);
+    assert.equal(commits[0].nextCursor, count >= 10000 ? "more" : null);
+  }
 });
