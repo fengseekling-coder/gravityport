@@ -533,7 +533,10 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   const [debouncedQuery, setDebouncedQuery] = useState("")
   const [searchComposing, setSearchComposing] = useState(false)
   const [columns, setColumns] = useState(() => resolveInitialColumns(readStoredColumns(columnsStorage()), window.innerWidth))
-  const [toast, setToast] = useState<ToastState>(null)
+  const [foregroundToast, setToast] = useState<ToastState>(null)
+  // A background save must not replace an undo action or restart its timer.
+  const [exportToasts, setExportToasts] = useState<{ text: string }[]>([])
+  const toast: ToastState = foregroundToast ?? exportToasts[0] ?? null
   const [expandedSections, setExpandedSections] = useState([true, true, true])
   const [groupRename, setGroupRename] = useState<{ original: string; draft: string } | null>(null)
   const [stackRename, setStackRename] = useState<{ stackId: string; initialName: string; draft: string } | null>(null)
@@ -1965,9 +1968,10 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     if (!preview) clearWarmedViewerPreviews()
   }, [preview])
   const notify = (text: string) => setToast({ text: tr(text) })
+  const notifyExport = (text: string) => setExportToasts(queue => [...queue, { text }])
   useEffect(() => desktopAPI()?.onExportResult?.(result => {
     const message = result === "failed" ? "无法导出" : result === "group" ? "已导出分组" : "已导出"
-    setToast({ text: translate(message, language) })
+    notifyExport(translate(message, language))
   }), [language])
   // A toast whose action stopped being valid (a note retry whose submission
   // was superseded or given up) is taken down.
@@ -2100,9 +2104,12 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     // the toast's own duration once the import settles. A newer toast replaces
     // the old one together with its timer (the effect re-runs on the object).
     if (!toast || importing) return
-    const timer = setTimeout(() => setToast(null), toast.duration ?? 2600)
+    const timer = setTimeout(() => {
+      if (foregroundToast) setToast(old => old === toast ? null : old)
+      else setExportToasts(queue => queue[0] === toast ? queue.slice(1) : queue)
+    }, toast.duration ?? 2600)
     return () => clearTimeout(timer)
-  }, [toast, importing])
+  }, [toast, foregroundToast, importing])
   // Collapsed tag-row fitting: measure every item's natural width in a hidden
   // copy of the row, then solve how many fit on two lines with "+N" and
   // "添加标签" trailing. Re-runs when the container resizes, the tags change,
@@ -5714,9 +5721,9 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
           link.click()
           link.remove()
           // Browsers can confirm manifest generation, but not a completed save.
-          if (!desktopAPI()?.onExportResult) notify("已生成分组清单")
+          if (!desktopAPI()?.onExportResult) notifyExport(tr("已生成分组清单"))
         } finally { window.setTimeout(() => URL.revokeObjectURL(url), 30_000) }
-      }).catch(error => notify(errorMessage(error, language))).finally(() => setExportingGroup(""))
+      }).catch(error => notifyExport(errorMessage(error, language))).finally(() => setExportingGroup(""))
     }
     else if (id === "group-merge") {
       const other = navigation?.groups.find(item => item.name !== name)
