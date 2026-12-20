@@ -527,6 +527,28 @@ test("a search page cache entry never answers a search in another learning libra
   assert.deepEqual(await search({ learningLibrary: first.id }), ["a2"]);
 });
 
+test("a cached recent search expires when the recent window moves past an asset", async (t) => {
+  const { store, raw } = await libraryFixture(t, 6);
+  const start = Date.parse("2026-12-20T12:00:30.000Z");
+  let clock = start;
+  t.mock.method(Date, "now", () => clock);
+  // a2 and a3 are 7 days and 30 seconds old at `start`: inside the window, which is
+  // rounded down to the minute, until the clock reaches the next minute.
+  const created = new Date(start - 7 * 24 * 60 * 60 * 1000 + 30_000).toISOString();
+  raw.prepare("UPDATE assets SET created_at = ?, created_at_epoch = ? WHERE id IN ('a2', 'a3')")
+    .run(created, Date.parse(created));
+  for (const id of ["a2", "a3"]) await store.updateMetadata("default", id, { prompt: `needle ${id}` });
+  const recentSearch = () => store.listAssetPage({ projectId: "default", query: "needle", recent: true, limit: 20 })
+    .then((page) => page.assets.map((asset) => asset.id).sort());
+  assert.deepEqual(await recentSearch(), ["a2", "a3"]);
+  assert.deepEqual(await recentSearch(), ["a2", "a3"], "the same minute may answer from the cache");
+  clock = start + 90_000;
+  assert.deepEqual(await recentSearch(), [], "two minutes later both have left the window");
+  // An explicit window is taken as given.
+  const page = await store.listAssetPage({ projectId: "default", query: "needle", recent: true, recentSince: 0, limit: 20 });
+  assert.equal(page.assets.length, 2);
+});
+
 // ── Real worker on a temporary library ─────────────────────────────────────
 
 test("the worker answers every migrated method byte-for-byte like the service thread", async (t) => {
