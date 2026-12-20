@@ -1,3 +1,5 @@
+import { mediaMimeTypes } from "./media-formats.generated.js"
+
 /**
  * Paste-to-import decision logic (pure, no React/DOM).
  *
@@ -81,22 +83,14 @@ export function importVisibleInActiveView(state: PasteVisibilityState): boolean 
  */
 export const SYNTHESIZED_PASTE_NAME = "image.png"
 
-const PASTE_EXTENSIONS: Record<string, string> = {
-  "image/png": ".png",
-  "image/jpeg": ".jpg",
-  "image/webp": ".webp",
-  "image/gif": ".gif",
-  "image/bmp": ".bmp",
-}
-
 /** Extension for a synthesized paste file: by MIME type when it is known,
  * else by the name it arrived with (almost always .png). */
 export function pasteExtensionFor(type: string, fallbackName: string): string {
-  const known = PASTE_EXTENSIONS[type.toLowerCase()]
+  const known = Object.keys(mediaMimeTypes).find(ext => mediaMimeTypes[ext] === type.toLowerCase())
   if (known) return known
   const dot = fallbackName.lastIndexOf(".")
   const fromName = dot > 0 ? fallbackName.slice(dot).toLowerCase() : ""
-  return /^(\.[a-z0-9]{1,5})$/.test(fromName) ? fromName : ".png"
+  return mediaMimeTypes[fromName] ? fromName : ".png"
 }
 
 /** "2026-10-24 05.34.47" — dots keep the name a single valid filename on

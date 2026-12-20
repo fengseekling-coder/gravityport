@@ -5299,7 +5299,9 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     try {
       const api = desktopAPI()
       if (api?.writeClipboardImage && target.image_path) {
-        await api.writeClipboardImage(target.image_path)
+        const result = await api.writeClipboardImage(target.image_path)
+        if (!isClipboardTurn(turn) || result?.reason === "superseded") return
+        if (!result?.ok) { notify("无法复制图片"); return }
       } else {
         const response = await fetch(target.preview_url || target.image_url, { credentials: "same-origin" })
         const blob = await response.blob()
@@ -5371,6 +5373,12 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     const link = document.createElement("a")
     link.href = target.image_url
     link.download = target.name
+    if (/\.svgz$/i.test(link.pathname)) {
+      const params = new URLSearchParams(link.search)
+      params.set("download", "1")
+      link.search = params.toString()
+      if (!/\.svgz$/i.test(link.download)) link.download += ".svgz"
+    }
     document.body.appendChild(link)
     link.click()
     link.remove()
@@ -6827,7 +6835,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
                     style={{ aspectRatio: `${a.width} / ${a.height}` }}
                     {...cardEventHandlers(a)}
                   >
-                    {a.thumbnail_url ? <ThumbMedia className="black-image" src={a.thumbnail_url} srcSet={galleryImageSrcSet(a) || undefined} sizes="240px" motionSrc={a.mediaKind === "video" || a.animated ? a.image_url : undefined} motionKind={a.mediaKind === "video" ? "video" : a.animated ? "image" : undefined} alt="" loading="lazy" decoding="async" draggable={false} /> : <div className="black-image" />}
+                    {a.thumbnail_url ? <ThumbMedia unavailableLabel={tr("无法预览")} className="black-image" src={a.thumbnail_url} srcSet={galleryImageSrcSet(a) || undefined} sizes="240px" motionSrc={a.mediaKind === "video" || a.animated ? a.image_url : undefined} motionKind={a.mediaKind === "video" ? "video" : a.animated ? "image" : undefined} alt="" loading="lazy" decoding="async" draggable={false} /> : <div className="black-image" />}
                     {(a.mediaKind === "video" || a.animated) && <VideoMark />}
                     {a.stack && (
                       <span className="stack-mark">
@@ -6861,7 +6869,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
                   style={placementStyle(globalIndex)}
                   {...cardEventHandlers(a)}
                 >
-                  {a.thumbnail_url ? <ThumbMedia className="black-image" src={a.thumbnail_url} srcSet={galleryImageSrcSet(a) || undefined} sizes={galleryImageSizes(model.placements[globalIndex]?.width ?? model.columnWidth)} motionSrc={a.mediaKind === "video" || a.animated ? a.image_url : undefined} motionKind={a.mediaKind === "video" ? "video" : a.animated ? "image" : undefined} alt="" loading="lazy" decoding="async" draggable={false} /> : <div className="black-image" />}
+                  {a.thumbnail_url ? <ThumbMedia unavailableLabel={tr("无法预览")} className="black-image" src={a.thumbnail_url} srcSet={galleryImageSrcSet(a) || undefined} sizes={galleryImageSizes(model.placements[globalIndex]?.width ?? model.columnWidth)} motionSrc={a.mediaKind === "video" || a.animated ? a.image_url : undefined} motionKind={a.mediaKind === "video" ? "video" : a.animated ? "image" : undefined} alt="" loading="lazy" decoding="async" draggable={false} /> : <div className="black-image" />}
                   {(a.mediaKind === "video" || a.animated) && <VideoMark />}
                   {a.stack && (
                     <span className="stack-mark">

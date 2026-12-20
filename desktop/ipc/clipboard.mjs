@@ -2,6 +2,17 @@
 
 import { fetchRemoteImageBytes } from "../remote-image-clipboard.mjs";
 
+// For formats nativeImage cannot decode directly, copy the first frame as PNG.
+async function clipboardImageViaPng(nativeImage, input) {
+  try {
+    const { default: sharp } = await import("sharp");
+    const png = await sharp(input, { animated: false }).rotate().png().toBuffer();
+    return nativeImage.createFromBuffer(png);
+  } catch {
+    return null;
+  }
+}
+
 export function registerClipboardIpc(deps) {
   const {
     ipcMain,
@@ -24,6 +35,10 @@ export function registerClipboardIpc(deps) {
     getLibraryDir,
     remoteImageFetch,
   } = deps;
+  // A later copy can arrive from any window while an image is decoding.
+  // Guard the actual write here, before reporting the result to the renderer.
+  let writeTurn = 0;
+
   ipcMain.handle("paste-image", async (event) => {
     if (!trustedRendererEvent(event)) return null;
     const image = clipboard.readImage();
@@ -70,6 +85,7 @@ export function registerClipboardIpc(deps) {
     if (typeof text !== "string" || text.length > MAX_CLIPBOARD_TEXT_LENGTH) {
       return { ok: false, reason: "invalid" };
     }
+    writeTurn += 1;
     clipboard.writeText(text);
     return { ok: true };
   });
@@ -84,9 +100,12 @@ export function registerClipboardIpc(deps) {
     if (!trustedRendererEvent(event)) return { ok: false, reason: "unavailable" };
     const target = clipboardImageTarget(path, getLibraryDir());
     if (!target.ok) return { ok: false, reason: target.reason };
+    const turn = ++writeTurn;
     try {
-      const image = nativeImage.createFromPath(target.path);
-      if (image.isEmpty()) return { ok: false, reason: "unsupported" };
+      let image = nativeImage.createFromPath(target.path);
+      if (image.isEmpty()) image = await clipboardImageViaPng(nativeImage, target.path);
+      if (turn !== writeTurn) return { ok: false, reason: "superseded" };
+      if (!image || image.isEmpty()) return { ok: false, reason: "unsupported" };
       clipboard.writeImage(image);
       return { ok: true };
     } catch {
@@ -101,6 +120,7 @@ export function registerClipboardIpc(deps) {
   ipcMain.handle("write-clipboard-remote-image", async (event, url) => {
     if (!trustedRendererEvent(event)) return { ok: false, reason: "unavailable" };
     if (typeof remoteImageFetch !== "function") return { ok: false, reason: "unavailable" };
+    const turn = ++writeTurn;
     let bytes;
     try {
       bytes = await fetchRemoteImageBytes(url, { fetch: remoteImageFetch });
@@ -109,12 +129,9 @@ export function registerClipboardIpc(deps) {
     }
     try {
       let image = nativeImage.createFromBuffer(bytes);
-      if (image.isEmpty()) {
-        // WebP / GIF / AVIF: nativeImage reads PNG and JPEG only.
-        const { default: sharp } = await import("sharp");
-        image = nativeImage.createFromBuffer(await sharp(bytes, { animated: false }).png().toBuffer());
-      }
-      if (image.isEmpty()) return { ok: false, reason: "unsupported" };
+      if (image.isEmpty()) image = await clipboardImageViaPng(nativeImage, bytes);
+      if (turn !== writeTurn) return { ok: false, reason: "superseded" };
+      if (!image || image.isEmpty()) return { ok: false, reason: "unsupported" };
       clipboard.writeImage(image);
       return { ok: true };
     } catch {
@@ -163,6 +180,7 @@ export function registerClipboardIpc(deps) {
     if (!trustedRendererEvent(event)) return { ok: false, reason: "unavailable" };
     const { files, skipped } = allowedLibraryFiles(requestedPaths);
     if (!files.length) return { ok: false, reason: "missing", skipped };
+    writeTurn += 1;
     try {
       const written = await writeClipboardFiles(files, { clipboard });
       return written ? { ok: true, count: files.length, skipped } : { ok: false, reason: "unsupported" };

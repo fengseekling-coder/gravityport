@@ -9,6 +9,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import sharp from "sharp";
+import Database from "better-sqlite3";
+import { imageDecoder } from "../lib/image-decode-client.js";
 import { createSqliteAssetStore, sqliteDatabasePath } from "../lib/sqlite-asset-store.mjs";
 import { startMosaRuntime } from "../lib/mosa-runtime.mjs";
 import { finalizeCopiedSqliteLibrary } from "../lib/library-relocation.mjs";
@@ -61,7 +63,9 @@ test("saveVideoPoster stores a thumbnail-tier webp and records it like derivativ
   assert.equal(created.thumbnail_path, null, "imported video starts without a poster");
   assert.equal(created.thumbnail_url, `/library/default/images/${encodeURIComponent(created.asset)}`);
 
-  const updated = await store.saveVideoPoster("default", "poster-store-1", await makePosterJpeg());
+  const updated = await store.saveVideoPoster("default", "poster-store-1", await makePosterJpeg(), {
+    originalName: created.asset, videoWidth: 800, videoHeight: 600, duration: 999,
+  });
   assert.equal(updated.thumbnail_ready, true);
   assert.match(updated.thumbnail_url, /^\/library\/default\/thumbnails\/poster-store-1\.webp\?v=[0-9a-f]{12}$/);
   assert.equal(updated.thumbnail_path, join(store.thumbnailsDir("default"), "poster-store-1.webp"));
@@ -75,6 +79,7 @@ test("saveVideoPoster stores a thumbnail-tier webp and records it like derivativ
   assert.equal(updated.business_fields.width, 640);
   assert.equal(updated.business_fields.height, 360);
   assert.ok(Number(updated.business_fields.duration_seconds) > 0);
+  assert.equal(updated.business_fields.duration_seconds, created.business_fields.duration_seconds);
 
   // Poster storage is maintenance, not a user edit: the only journal entry it
   // may produce is the derivative flush (assets-updated flagged derivatives).
@@ -82,6 +87,30 @@ test("saveVideoPoster stores a thumbnail-tier webp and records it like derivativ
   const delta = await store.listLibraryChangesSince("default", 0);
   const nonDerivative = delta.changes.filter((change) => !(change.kind === "assets-updated" && (change.flags || []).includes("derivatives")));
   assert.deepEqual(nonDerivative.map((change) => change.kind), ["asset-added"], "no user-edit change records beyond the import itself");
+});
+
+test("saving a Matroska poster fills only missing fields and preserves earlier edits", async (t) => {
+  const { generated, store } = await createStore(t, "mosa-video-poster-mkv-");
+  const imagePath = join(generated, "video.mkv");
+  await copyFile(join(import.meta.dirname, "fixtures", "media-signature", "sample.mkv"), imagePath);
+  const created = await store.createAsset({
+    imagePath, prompt: "Matroska", business_fields: { height: 720, width: 0, note: "keep" },
+  });
+  const poster = await makePosterJpeg();
+  for (const metadata of [
+    { videoWidth: -1 }, { videoHeight: 1.25 }, { videoWidth: 65536 },
+    { duration: 0 }, { duration: 7 * 86400 + 1 }, { duration: Infinity },
+  ]) {
+    await assert.rejects(store.saveVideoPoster("default", created.id, poster, metadata), {
+      code: "VIDEO_POSTER_INVALID_METADATA", statusCode: 400,
+    });
+  }
+  await store.saveVideoPoster("default", created.id, poster, { originalName: created.asset, videoWidth: 1280, videoHeight: 360, duration: 2.75 });
+  const { business_fields: fields } = await store.getAsset("default", created.id);
+  assert.equal(fields.width, 1280);
+  assert.equal(fields.height, 720);
+  assert.equal(fields.duration_seconds, 2.75);
+  assert.equal(fields.note, "keep");
 });
 
 test("saveVideoPoster rejects non-video assets, undecodable bytes, repeats and trashed videos", async (t) => {
@@ -149,8 +178,8 @@ test("poster API route validates content type and size, and serves the stored po
 
   // Asset creation goes through the API too (generatedImagesDir is a trusted
   // source root), which is exactly how the e2e flow seeds the fixture.
-  const videoPath = join(generated, "api-clip.mp4");
-  await copyFile(FIXTURE_VIDEO, videoPath);
+  const videoPath = join(generated, "api-clip.webm");
+  await copyFile(join(import.meta.dirname, "fixtures", "media-signature", "sample.webm"), videoPath);
   const createdResponse = await fetch(`${runtime.url}/api/assets/create`, {
     method: "POST",
     headers: { ...headers, "content-type": "application/json" },
@@ -176,9 +205,22 @@ test("poster API route validates content type and size, and serves the stored po
   assert.equal(garbage.status, 400);
   assert.equal((await garbage.json()).code, "VIDEO_POSTER_INVALID_IMAGE");
 
-  const ok = await fetch(posterUrl, { method: "POST", headers: { ...headers, "content-type": "image/jpeg" }, body: await makePosterJpeg() });
+  const upload = { method: "POST", headers: { ...headers, "content-type": "image/jpeg" }, body: await makePosterJpeg() };
+  const invalid = await fetch(`${posterUrl}?duration=NaN`, upload);
+  assert.equal(invalid.status, 400);
+  assert.equal((await invalid.json()).code, "VIDEO_POSTER_INVALID_METADATA");
+  const missing = await fetch(`${posterUrl}?videoWidth=1920`, upload);
+  assert.equal(missing.status, 400);
+  assert.equal((await missing.json()).code, "VIDEO_POSTER_MISSING_ORIGINAL");
+  const stale = await fetch(`${posterUrl}?originalName=old.webm&videoWidth=1920`, upload);
+  assert.equal(stale.status, 409);
+  assert.equal((await stale.json()).code, "VIDEO_POSTER_STALE");
+  const ok = await fetch(`${posterUrl}?originalName=${encodeURIComponent(created.asset)}&videoWidth=1920&videoHeight=1080&duration=1.25`, upload);
   assert.equal(ok.status, 201);
   const payload = await ok.json();
+  assert.equal(payload.asset.business_fields.width, 1920);
+  assert.equal(payload.asset.business_fields.height, 1080);
+  assert.equal(payload.asset.business_fields.duration_seconds, 1.25);
   assert.match(payload.asset.thumbnail_url, new RegExp(`^/library/default/thumbnails/${created.id}\\.webp\\?v=[0-9a-f]{12}$`));
 
   const repeat = await fetch(posterUrl, { method: "POST", headers: { ...headers, "content-type": "image/jpeg" }, body: await makePosterJpeg() });
@@ -233,4 +275,108 @@ test("poster file follows permanent deletion and library relocation", async (t) 
   assert.ok(relocated.thumbnail_path.startsWith(resolve(destinationLibraryDir)), `poster path rebased into destination, got ${relocated.thumbnail_path}`);
   assert.ok(existsSync(relocated.thumbnail_path), "poster file must exist at the rebased path");
   assert.match(relocated.thumbnail_url, /^\/library\/default\/thumbnails\/poster-follow-2\.webp\?v=[0-9a-f]{12}$/);
+});
+
+async function createMatroska(t) {
+  const context = await createStore(t, "mosa-poster-concurrent-");
+  const imagePath = join(context.generated, "source.mkv");
+  await copyFile(join(import.meta.dirname, "fixtures", "media-signature", "sample.mkv"), imagePath);
+  const asset = await context.store.createAsset({ imagePath, prompt: "poster" });
+  return { ...context, asset };
+}
+
+// Pause one real encode deterministically, leaving subsequent requests free
+// to finish. No timer ordering assumptions or fake database transactions.
+function pauseFirstEncode(t) {
+  const entered = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  const encode = imageDecoder.encodeVideoPoster.bind(imageDecoder);
+  t.mock.method(imageDecoder, "encodeVideoPoster", async (...args) => {
+    entered.resolve();
+    await resume.promise;
+    return encode(...args);
+  }, { times: 1 });
+  return { entered: entered.promise, resume: resume.resolve };
+}
+
+test("concurrent poster uploads keep the winning frame and its own metadata together", async (t) => {
+  const { store, asset } = await createMatroska(t);
+  const gate = pauseFirstEncode(t);
+  const first = store.saveVideoPoster("default", asset.id, await makePosterJpeg(200, 100), {
+    originalName: asset.asset, videoWidth: 333, duration: 2,
+  });
+  await gate.entered;
+  const winner = await store.saveVideoPoster("default", asset.id, await makePosterJpeg(300, 200), {
+    originalName: asset.asset, videoWidth: 555, duration: 3,
+  });
+  gate.resume();
+  await assert.rejects(first, { code: "VIDEO_POSTER_EXISTS", statusCode: 409 });
+  const saved = await store.getAsset("default", asset.id);
+  assert.equal(saved.business_fields.width, 555);
+  assert.equal(saved.business_fields.duration_seconds, 3);
+  assert.equal((await sharp(winner.thumbnail_path).metadata()).width, 300);
+});
+
+test("poster upload preserves edits made during encoding", async (t) => {
+  const { root, store, asset } = await createMatroska(t);
+  const gate = pauseFirstEncode(t);
+  const pending = store.saveVideoPoster("default", asset.id, await makePosterJpeg(), {
+    originalName: asset.asset, videoWidth: 123, duration: 4,
+  });
+  await gate.entered;
+  const db = new Database(sqliteDatabasePath(join(root, "library")));
+  try {
+    db.prepare("UPDATE assets SET business_fields_json = ? WHERE id = ?")
+      .run(JSON.stringify({ width: 987, note: "edited" }), asset.id);
+  } finally {
+    db.close();
+    gate.resume();
+  }
+  const updated = await pending;
+  assert.equal(updated.business_fields.width, 987);
+  assert.equal(updated.business_fields.note, "edited");
+  assert.equal(updated.business_fields.duration_seconds, 4);
+});
+
+test("replacement rejects both in-flight and late posters for the old original", async (t) => {
+  const { store, generated, asset } = await createMatroska(t);
+  const gate = pauseFirstEncode(t);
+  const jpeg = await makePosterJpeg();
+  const stale = { originalName: asset.asset, videoWidth: 333, videoHeight: 333, duration: 2 };
+  const pending = store.saveVideoPoster("default", asset.id, jpeg, stale);
+  await gate.entered;
+  const imagePath = join(generated, "replacement.webm");
+  await copyFile(join(import.meta.dirname, "fixtures", "media-signature", "sample.webm"), imagePath);
+  await store.replaceAssetMedia("default", asset.id, { imagePath });
+  gate.resume();
+  const conflict = { code: "VIDEO_POSTER_STALE", statusCode: 409 };
+  await assert.rejects(pending, conflict);
+  await assert.rejects(store.saveVideoPoster("default", asset.id, jpeg, stale), conflict);
+  const fresh = await store.getAsset("default", asset.id);
+  assert.notEqual(fresh.asset, asset.asset);
+  assert.equal(fresh.thumbnail_path, null);
+  assert.equal(existsSync(join(store.thumbnailsDir("default"), asset.id + ".webp")), false);
+  assert.equal(fresh.business_fields.width, undefined);
+  const saved = await store.saveVideoPoster("default", asset.id, jpeg, {
+    originalName: fresh.asset, videoWidth: 555, videoHeight: 444, duration: 3,
+  });
+  assert.equal(saved.business_fields.width, 555);
+  assert.equal(saved.business_fields.height, 444);
+  assert.equal(saved.business_fields.duration_seconds, 3);
+});
+
+test("poster upload handles a legacy JSON null business record", async (t) => {
+  const { root, store, asset } = await createMatroska(t);
+  const db = new Database(sqliteDatabasePath(join(root, "library")));
+  try {
+    db.prepare("UPDATE assets SET business_fields_json = 'null' WHERE id = ?").run(asset.id);
+  } finally {
+    db.close();
+  }
+  const saved = await store.saveVideoPoster("default", asset.id, await makePosterJpeg(), {
+    originalName: asset.asset, videoWidth: 640, duration: 10,
+  });
+  assert.equal(saved.business_fields.width, 640);
+  assert.equal(saved.business_fields.duration_seconds, 10);
+  assert.ok(existsSync(saved.thumbnail_path));
 });

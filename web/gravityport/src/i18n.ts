@@ -228,6 +228,7 @@ const english: Record<string, string> = {
   "已选择 {count} 项": "Selected {count} items",
   "已选择前 {count} 项。已达选择上限。": "Selected the first {count} items. The selection limit was reached.",
   "已复制图片": "Copied image",
+  "无法预览": "Preview unavailable",
   "无法复制图片": "Couldn’t copy image",
   "无法复制文件": "Couldn’t copy files",
   "已复制 1 个素材": "Copied 1 asset",

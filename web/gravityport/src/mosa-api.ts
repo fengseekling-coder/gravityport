@@ -1,4 +1,6 @@
+import { isVideoPath, isVideoUrl } from "./original-display.js"
 import { describeError } from "./error-messages.js"
+import { posterParams, type ExtractedVideoPoster } from "./video-poster.js"
 
 /**
  * GravityPort -> MOSA service boundary.
@@ -382,9 +384,7 @@ export function normalizeAsset(input: JsonValue, project = "default", options: {
     name: String(input.name || input.title || input.display_name || path.split(/[\\/]/).pop() || input.id || ""),
     favorite: input.favorite === true,
     width, height,
-    // Task 413: the video list mirrors VIDEO_EXTENSIONS in lib/library-location.mjs
-    // (the single source; renderer code must not import lib/) — .mkv joined it there.
-    mediaKind: kind === "video" || (/\.(?:mp4|m4v|mov|webm|mkv)$/i.test(path) && kind !== "image") ? "video" : "image",
+    mediaKind: kind === "video" || (kind !== "image" && (path ? isVideoPath(path) : isVideoUrl(image_url))) ? "video" : "image",
     animated: assetIsAnimated(fields, path),
     image_url,
     thumbnail_url: String(input.thumbnail_url || image_url),
@@ -1415,10 +1415,12 @@ export async function clearAssetCanvasPositions(
 /** Uploads a renderer-extracted video poster frame; the server re-encodes it
  * to the thumbnail tier and stores it as thumbnails/<id>.webp. Raw-body call
  * for the Blob (requestJson only speaks JSON). */
-export async function uploadVideoPoster(project: string, id: string, poster: Blob): Promise<void> {
+export async function uploadVideoPoster(project: string, id: string, frame: ExtractedVideoPoster): Promise<void> {
+  const poster = frame.blob
+  const params = posterParams(frame)
   const endMutation = beginMutation()
   try {
-    const result = await fetch(`/api/assets/${e(project)}/${e(id)}/poster`, {
+    const result = await fetch(`/api/assets/${e(project)}/${e(id)}/poster?${params}`, {
       method: "POST",
       headers: { "content-type": poster.type || "image/webp", ...(await mosaMutationHeaders("POST")) },
       body: poster,

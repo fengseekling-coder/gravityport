@@ -197,6 +197,10 @@ function pageSource(proresId, tiffB64, heicB64, heicAvailable) {
     await scrollGrid(${JSON.stringify(proresId)});
     const videoCard = await waitFor(() => document.querySelector('.asset-card[data-asset-id="${proresId}"]'), 'prores card mounts');
     videoCard.scrollIntoView({ block: 'center' });
+    await waitFor(() => {
+      const label = videoCard.querySelector('.black-image .video-unavailable');
+      return label?.textContent === '无法预览' && label.getBoundingClientRect().width > 0;
+    }, 'ProRes card shows the unavailable preview label');
     videoCard.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
     await waitFor(() => document.querySelector('.image-viewer'), 'viewer opens for the video');
     const stageText = () => document.querySelector('.viewer-missing p')?.textContent || null;

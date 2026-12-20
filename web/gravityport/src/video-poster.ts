@@ -149,13 +149,21 @@ function waitForMetadata(video: HTMLVideoElement, timeoutMs: number): Promise<nu
   });
 }
 
+export type ExtractedVideoPoster = {
+  blob: Blob;
+  originalName: string;
+  videoWidth: number | null;
+  videoHeight: number | null;
+  duration: number | null;
+};
+
 /**
- * Extracts a poster image for `videoUrl`. Resolves with a WebP blob, or null
+ * Extracts a WebP poster and the source video's display metadata, or null
  * when the video cannot be decoded, has no usable frame, or the extraction
  * blows the time budget — callers keep the existing video-frame thumbnail in
  * that case, so null is a normal outcome, not an error.
  */
-export async function extractVideoPoster(videoUrl: string, durationHint: number | null): Promise<Blob | null> {
+export async function extractVideoPoster(videoUrl: string, durationHint: number | null): Promise<ExtractedVideoPoster | null> {
   const deadline = Date.now() + EXTRACT_TIMEOUT_MS;
   const video = document.createElement("video");
   video.muted = true;
@@ -166,10 +174,7 @@ export async function extractVideoPoster(videoUrl: string, durationHint: number 
   const analysisContext = analysis.getContext("2d", { willReadFrequently: true });
   try {
     if (!analysisContext) return null;
-    const duration = await Promise.race([
-      waitForMetadata(video, SEEK_TIMEOUT_MS).catch(() => 0),
-      new Promise<number>((resolve) => setTimeout(() => resolve(0), SEEK_TIMEOUT_MS)),
-    ]);
+    const duration = await waitForMetadata(video, SEEK_TIMEOUT_MS).catch(() => 0);
     const times = posterSeekTimes(duration > 0 ? duration : durationHint);
     const samples: PosterSample<number>[] = [];
     for (const time of times) {
@@ -206,13 +211,32 @@ export async function extractVideoPoster(videoUrl: string, durationHint: number 
     if (!outputContext) return null;
     outputContext.drawImage(video, 0, 0, output.width, output.height);
     const blob = await new Promise<Blob | null>((resolve) => output.toBlob(resolve, "image/webp", POSTER_OUTPUT_QUALITY));
-    return blob || null;
+    // Optional fields outside the upload API's limits must not cost a
+    // valid poster. Keep the server validation strict for direct callers.
+    const edge = (value: number) => Number.isInteger(value) && value > 0 && value <= 65535 ? value : null;
+    return blob && {
+      blob,
+      // Replacing media assigns a unique new file name, even under the
+      // same asset ID. Bind the upload to the URL actually decoded.
+      originalName: decodeURIComponent(videoUrl.split(/[?#]/, 1)[0].split("/").pop() || ""),
+      videoWidth: edge(video.videoWidth),
+      videoHeight: edge(video.videoHeight),
+      duration: Number.isFinite(video.duration) && video.duration > 0 && video.duration <= 7 * 86400 ? video.duration : null,
+    };
   } catch {
     return null;
   } finally {
     video.removeAttribute("src");
     video.load();
   }
+}
+
+export function posterParams({ originalName, videoWidth, videoHeight, duration }: ExtractedVideoPoster): URLSearchParams {
+  const params = new URLSearchParams({ originalName });
+  if (videoWidth !== null) params.set("videoWidth", String(videoWidth));
+  if (videoHeight !== null) params.set("videoHeight", String(videoHeight));
+  if (duration !== null) params.set("duration", String(duration));
+  return params;
 }
 
 export type VideoPosterTarget = {
@@ -222,9 +246,13 @@ export type VideoPosterTarget = {
   duration_seconds: number | null;
 };
 
+function posterKey(target: VideoPosterTarget): string {
+  return `${target.project_id}/${target.id}/${target.thumbnail_url}`;
+}
+
 /**
  * Serial background queue for poster extraction. One video at a time keeps
- * the renderer off the decode path while the gallery scrolls; each asset is
+ * the renderer off the decode path while the gallery scrolls; each original is
  * attempted at most once per run (success or failure), so a broken or
  * unsupported file never loops.
  */
@@ -235,12 +263,12 @@ export class VideoPosterQueue {
   private running = false;
   private stopped = false;
 
-  constructor(private readonly upload: (target: VideoPosterTarget, blob: Blob) => Promise<void>) {}
+  constructor(private readonly upload: (target: VideoPosterTarget, poster: ExtractedVideoPoster) => Promise<void>) {}
 
   /** Returns true when the target was actually queued (not a duplicate). */
   enqueue(target: VideoPosterTarget): boolean {
     if (this.stopped) return false;
-    const key = `${target.project_id}/${target.id}`;
+    const key = posterKey(target);
     if (this.queued.has(key) || this.attempted.has(key)) return false;
     this.queued.add(key);
     this.queue.push(target);
@@ -259,15 +287,15 @@ export class VideoPosterQueue {
     try {
       while (!this.stopped && this.queue.length) {
         const target = this.queue.shift()!;
-        const key = `${target.project_id}/${target.id}`;
+        const key = posterKey(target);
         this.queued.delete(key);
         // Mark the attempt the moment work starts, not when it finishes:
         // a second enqueue for the same asset must never slip in between
         // (the gallery effect re-runs when the masonry window settles).
         this.attempted.add(key);
         try {
-          const blob = await extractVideoPoster(target.thumbnail_url, target.duration_seconds);
-          if (blob) await this.upload(target, blob);
+          const poster = await extractVideoPoster(target.thumbnail_url, target.duration_seconds);
+          if (poster) await this.upload(target, poster);
         } catch {
           // Extraction and upload failures are final for this run; the card
           // keeps its video-frame thumbnail and no retry is scheduled.
