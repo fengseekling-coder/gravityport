@@ -5299,7 +5299,8 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     try {
       const api = desktopAPI()
       if (api?.writeClipboardImage && target.image_path) {
-        await api.writeClipboardImage(target.image_path)
+        const result = await api.writeClipboardImage(target.image_path)
+        if (!result?.ok) { notify("无法复制图片"); return }
       } else {
         const response = await fetch(target.preview_url || target.image_url, { credentials: "same-origin" })
         const blob = await response.blob()

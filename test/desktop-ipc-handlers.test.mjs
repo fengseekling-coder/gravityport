@@ -185,6 +185,34 @@ test("write-clipboard-image copies a library file and refuses out-of-library pat
   assert.equal(clipboard.calls.writeImage.length, 1);
 });
 
+test("write-clipboard-image falls back to a full-size PNG and leaves the clipboard intact on decode failure", async (t) => {
+  const { default: sharp } = await import("sharp");
+  const libraryDir = await makeTempDir(t, "mosa-ipc-handlers-library-");
+  const imagePath = join(libraryDir, "sample.webp");
+  await sharp({ create: { width: 25, height: 17, channels: 3, background: "red" } }).webp().toFile(imagePath);
+  const ipc = makeFakeIpcMain();
+  const clipboard = fakeClipboard();
+  const nativeImage = fakeNativeImage();
+  nativeImage.createFromPath = () => ({ isEmpty: () => true });
+  registerClipboardIpc({
+    ipcMain: ipc,
+    trustedRendererEvent: trustByMarker,
+    clipboard,
+    nativeImage,
+    clipboardImageTarget,
+    getLibraryDir: () => libraryDir,
+  });
+  const handler = ipc.handlers.get("write-clipboard-image");
+  assert.deepEqual(await handler(trustedEvent, imagePath), { ok: true });
+  const { format, width, height } = await sharp(nativeImage.created[0]).metadata();
+  assert.deepEqual([format, width, height], ["png", 25, 17]);
+  assert.equal(clipboard.calls.writeImage.length, 1);
+
+  writeFileSync(imagePath, "invalid image");
+  assert.deepEqual(await handler(trustedEvent, imagePath), { ok: false, reason: "unsupported" });
+  assert.equal(clipboard.calls.writeImage.length, 1);
+});
+
 test("write-clipboard-remote-image copies a Pin image from i.pinimg.com in memory and refuses everything else", async () => {
   const ipc = makeFakeIpcMain();
   const clipboard = fakeClipboard();
