@@ -4390,11 +4390,9 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         copySelection()
         return
       }
-      // Stack cards cannot be cut (the menu greys 剪切 out for them too).
-      if ((e.metaKey || e.ctrlKey) && (e.key === "x" || e.key === "X") && selectionIds.length
-        && !splitSelectionStacks(selectionIds).stackIds.length) {
-        e.preventDefault()
-        cutSelection()
+      if ((e.metaKey || e.ctrlKey) && (e.key === "x" || e.key === "X")) {
+        if (!overlaysUp && !cardDragRef.current && cutSelection()) e.preventDefault()
+        return
       }
       if ((e.metaKey || e.ctrlKey) && (e.key === "v" || e.key === "V")) {
         if (!cutIdsRef.current.length) return
@@ -4440,9 +4438,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     const onCut = (event: ClipboardEvent) => {
       if (overlaysUp || cardDragRef.current || pinterestActive || canvasOpen || !cardsLiveNow()) return
       if (isEditableTarget(event.target)) return
-      if (!selectionIds.length || splitSelectionStacks(selectionIds).stackIds.length) return
-      event.preventDefault()
-      cutSelection()
+      if (cutSelection()) event.preventDefault()
     }
     window.addEventListener("mousedown", onMouseDown)
     window.addEventListener("mouseup", onMouseUp)
@@ -5354,24 +5350,28 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       notify("已复制图片")
     } catch { notify("无法复制图片") }
   }
-  // ⌘C and the web `copy` event (the desktop menu's 拷贝 role ends there) share
-  // this entry, task 384. The selection goes out as files — a single stack card
-  // expands to its members exactly like the stack menu's 复制全部图片, and the
-  // viewer with no batch copies the image being looked at. A fresh copy cancels
-  // a pending cut, Finder-style.
-  const copySelection = () => {
-    const ids = [...selectionIds]
+  // Menu commands pass their frozen targets. Keyboard and native clipboard
+  // events use the displayed picture in the viewer, even after Select All.
+  // Only gallery cards expand a stack to the files of all its members.
+  const copySelection = (ids = selectionIds, clicked?: MosaAsset) => {
+    const target = preview ? clicked ?? viewerShownAsset() : clicked
+    if (preview && !target) return
     cutIdsRef.current = []
-    if (!ids.length) { void copyImage(); return }
-    void copyFiles(limit => batchFilePaths(ids, { limit }))
+    if (target && (preview || ids.length === 1) && !desktopAPI()?.writeClipboardFiles) void copyImage(target)
+    else if (preview && target) void copyFiles(limit => stackFilePaths([{ kind: "asset", path: target.image_path }], undefined, limit))
+    else void copyFiles(limit => batchFilePaths(ids, { limit }))
   }
-  // ⌘X and the web `cut` event share this entry. Stack cards cannot be cut
-  // (same guard as the menu's 剪切).
-  const cutSelection = () => {
-    const ids = [...selectionIds]
-    if (!ids.length || splitSelectionStacks(ids).stackIds.length) return
-    cutIdsRef.current = ids
+  const cutSelection = (frozenIds?: string[]) => {
+    let ids = frozenIds ?? selectionIds
+    if (preview && !frozenIds) {
+      const shown = viewerShownAsset()
+      if (!shown) return false
+      ids = [shown.id]
+    }
+    if (active === "回收站" || !ids.length || splitSelectionStacks(ids).stackIds.length) return false
+    cutIdsRef.current = [...ids]
     notify(ids.length === 1 ? tr("已剪切 1 个素材") : fillNamed("已剪切 {count} 个素材", { count: ids.length }))
+    return true
   }
   // Several files onto the system clipboard (task 198): what pastes into
   // Finder, Explorer, chat apps and web pages as that many files. The card
@@ -5932,14 +5932,8 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     // asset 即右键那张：onContextMenu 在开菜单前已用 applySelection/focusAsset
     // 把焦点换到被右键的卡（App.tsx 卡片 onContextMenu 处）。
     else if (id === "reveal-in-folder") void revealAssetPath(clicked ?? null)
-    else if (id === "copy-image") {
-      if (ids.length > 1 || desktopAPI()?.writeClipboardFiles) void copyFiles(limit => batchFilePaths(ids, { limit }))
-      else void copyImage(clicked)
-    }
-    else if (id === "cut") {
-      cutIdsRef.current = ids
-      notify(ids.length === 1 ? tr("已剪切 1 个素材") : fillNamed("已剪切 {count} 个素材", { count: ids.length }))
-    }
+    else if (id === "copy-image") copySelection(ids, clicked)
+    else if (id === "cut") cutSelection(ids)
     else if (id === "copy-prompt") copyAssetPrompt(clicked)
     else if (id === "copy-path" && ids.length > 1) void copyPaths(() => batchFilePaths(ids))
     else if (id === "copy-path") {

@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { appFragment } from "./helpers/app-fragment.mjs";
 
 const repositoryRoot = resolve(import.meta.dirname, "..");
 const uiRoot = join(repositoryRoot, "web", "gravityport");
@@ -87,6 +88,68 @@ function assertNoBadSeparators(entries, label) {
   });
 
 describe("context-menus / asset menu", () => {
+  it("App passes the viewer target to the menu and does not advertise cut for a stack cover", async () => {
+    for (const active of ["所有素材", "回收站"]) {
+      let menu;
+      const open = appFragment("const openAssetMenu =", "const openStackMenu =", {
+        cardsLiveNow: () => true, menuRequestRef: { current: 0 }, previewRef: { current: true },
+        project: "default", currentMenuMoment: () => ({}), captureMenuTarget: ({ selectionIds }) => ({ ids: selectionIds }),
+        selectedIds: ["loose", "cover"], batchIds: ["loose", "cover"], VERSION_CANVAS_ENTRY: false,
+        assets: [{ id: "cover" }], active, scope: active === "回收站" ? "trash" : "all",
+        splitSelectionStacks: ids => ({ stackIds: ids.includes("cover") ? ["stack"] : [] }),
+        stackId: "", cutIdsRef: { current: [] }, menuGroups: () => [], pageTotal: 2, isMacPlatform: () => false,
+        navigation: null, desktopAPI: () => ({ writeClipboardFiles() {} }), learningLibraryMenuEntries: () => [],
+        learningLibraryId: "", translateMenuEntries: entries => entries, buildContextMenu, setMenu: state => { menu = state; },
+      }, "openAssetMenu");
+      await open({ id: "cover", stack: { id: "stack" } }, 100, 100);
+      assert.deepEqual(menu.frozen.target.ids, ["cover"]);
+      assert.ok(!findItem(menu.entries, "open-viewer"));
+      if (active === "所有素材") {
+        const cut = findItem(menu.entries, "cut");
+        assert.equal(cut.disabled, true);
+        assert.equal(cut.shortcut, undefined);
+      }
+    }
+  });
+
+  it("viewer copy and cut act only on the shown file, even after select-all", async () => {
+    let shown = { id: "loose", image_path: "loose.png" };
+    const cutIdsRef = { current: [] };
+    const copied = [];
+    const splitSelectionStacks = ids => ({ stackIds: ids.includes("cover") ? ["stack"] : [] });
+    const { copySelection, cutSelection } = appFragment("const copySelection =", "const copyFiles =", {
+      selectionIds: ["loose", "cover"], preview: true, active: "所有素材", viewerShownAsset: () => shown, cutIdsRef,
+      desktopAPI: () => ({ writeClipboardFiles() {} }),
+      copyFiles: collect => { copied.push(collect(100)); },
+      batchFilePaths: ids => ({ paths: ids.flatMap(id => id === "cover" ? ["cover.png", "member.png"] : [id + ".png"]) }),
+      stackFilePaths: units => ({ paths: units.map(unit => unit.path) }),
+      splitSelectionStacks, tr: text => text, notify() {},
+    }, "({ copySelection, cutSelection })");
+    copySelection();
+    assert.deepEqual((await copied[0]).paths, ["loose.png"]);
+    const onCut = appFragment("const onCut = (event: ClipboardEvent)", 'window.addEventListener("mousedown", onMouseDown)', {
+      cutSelection, overlaysUp: false, cardDragRef: { current: null }, pinterestActive: false,
+      canvasOpen: false, cardsLiveNow: () => true, isEditableTarget: () => false, active: "所有素材",
+      selectionIds: ["loose", "cover"], splitSelectionStacks,
+    }, "onCut");
+    const cut = () => {
+      const event = new Event("cut", { cancelable: true });
+      onCut(event);
+      return event.defaultPrevented;
+    };
+    assert.equal(cut(), true);
+    assert.deepEqual(cutIdsRef.current, ["loose"]);
+    shown = { id: "cover", image_path: "cover.png", stack: { id: "stack" } };
+    copySelection();
+    assert.deepEqual((await copied[1]).paths, ["cover.png"]);
+    assert.equal(cut(), false);
+    assert.deepEqual(cutIdsRef.current, []);
+    shown = null;
+    copySelection();
+    assert.equal(copied.length, 2, "no fallback to the batch while the picture is loading");
+    assert.equal(cut(), false);
+  });
+
   it("the viewer omits only the open-viewer action in both the library and trash", () => {
     for (const scope of ["all", "trash"]) {
       const ctx = baseCtx({ scope, versionCanvas: true });

@@ -174,17 +174,19 @@ function buildAssetMenu(ctx: MenuContext): MenuEntry[] {
 
   // Multi-selection copies files and paths (stack cards expand to their
   // members); the prompt copy stays single-only.
+  const cut = { kind: "item" as const, id: "cut", label: "剪切", icon: "scissors",
+    shortcut: hasStacks ? undefined : commandShortcut(ctx, "X"), disabled: hasStacks }
   const copySection = isMultiple
     ? [
         ...(ctx.canCopyFiles ? [{ kind: "item" as const, id: "copy-image", label: "复制文件", enLabel: "Copy files", icon: "image", shortcut: commandShortcut(ctx, "C") }] : []),
-        { kind: "item" as const, id: "cut", label: "剪切", icon: "scissors", shortcut: commandShortcut(ctx, "X"), disabled: hasStacks },
+        cut,
         { kind: "item" as const, id: "copy-path", label: "复制路径", enLabel: "Copy paths", icon: "link" },
       ]
     : [
         // UI 审查 11-16（用户定）：有文件剪贴板时叫「复制文件」，单张也复制成文件
         // （同多选和 ⌘C）；浏览器里没有文件剪贴板，仍复制图片画面、叫「复制图片」。
         { kind: "item" as const, id: "copy-image", label: ctx.canCopyFiles ? "复制文件" : "复制图片", icon: "image", shortcut: ctx.canCopyFiles ? commandShortcut(ctx, "C") : undefined },
-        { kind: "item" as const, id: "cut", label: "剪切", icon: "scissors", shortcut: commandShortcut(ctx, "X") },
+        cut,
         { kind: "item" as const, id: "copy-prompt", label: "复制提示词", icon: "copy" },
         { kind: "item" as const, id: "copy-path", label: "复制路径", icon: "link" },
       ]

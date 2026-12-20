@@ -7,9 +7,11 @@ export async function run(ctx) {
   await ctx.prepare();
   const server = await ctx.startServer();
   try {
+    const paths = new Map();
     const create = async (index, prompt) => {
       const imagePath = await ctx.makePng(`reveal-${index}.png`, [index + 20, 131, 72]);
       const result = await ctx.api(server.origin, "POST", "/api/assets/create", { projectId: "default", imagePath, prompt });
+      paths.set(result.asset.id, result.asset.image_path);
       return result.asset.id;
     };
     const members = [];
@@ -27,6 +29,7 @@ export async function run(ctx) {
     return await ctx.runInPage(server, `(async () => {
       ${PAGE_WAIT_SOURCE}
       const { cover, target, loose, size } = ${JSON.stringify(ids)};
+      const expected = ${JSON.stringify([paths.get(loose), paths.get(ids.target)])};
       const grid = () => document.querySelector('.asset-grid');
       const card = id => grid()?.querySelector('.asset-card[data-asset-id="' + id + '"]');
       const stack = () => card(cover)?.querySelector('.stack-mark');
@@ -63,12 +66,55 @@ export async function run(ctx) {
       };
       const position = () => document.querySelector('.viewer-title span')?.textContent;
       await waitFor(() => viewerReady() && ['1 / 2', '2 / 2'].includes(position()), 'loose asset in viewer');
+      const mac = navigator.platform.startsWith('Mac');
+      const command = key => window.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ctrlKey: !mac, metaKey: mac }));
+      const menuItem = label => document.querySelector('[role="menuitem"][aria-label="' + label + '"]');
+      const openMenu = async () => {
+        document.querySelector('.viewer-stage').dispatchEvent(new MouseEvent('contextmenu', { button: 2, bubbles: true, cancelable: true, clientX: 340, clientY: 120 }));
+        await waitFor(() => menuItem('在素材库中显示'), 'viewer menu');
+        if (menuItem('在查看器中打开')) throw new Error('viewer offers to open itself');
+      };
+      const shortcut = (label, key) => {
+        const button = menuItem(label);
+        const hint = button?.querySelector('small[data-shortcut]');
+        const expected = key === 'Delete' ? key : (mac ? '⌘' : 'Ctrl+') + key;
+        if (!hint || getComputedStyle(hint, '::after').content !== JSON.stringify(expected)
+          || getComputedStyle(hint).visibility !== 'visible' || !hint.offsetWidth
+          || hint.getBoundingClientRect().left < button.querySelector('span').getBoundingClientRect().right) {
+          throw new Error('shortcut not rendered beside ' + label + ': ' + expected);
+        }
+      };
+      const originalBridge = window.electronAPI;
+      const copies = [];
+      const bridge = { writeClipboardFiles: async files => { copies.push(files); return { ok: true, count: files.length }; } };
+      window.electronAPI = bridge;
+      if (window.electronAPI !== bridge) throw new Error('test clipboard unavailable');
+      const expectCopy = async (index, path) => {
+        const files = await waitFor(() => copies[index], 'viewer copy ' + index);
+        if (files.length !== 1 || files[0] !== path) throw new Error('viewer copied the wrong file or expanded a stack');
+      };
+      if (command('a')) throw new Error('select all not handled');
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      if (command('x')) throw new Error('viewer failed to cut the loose image in a mixed selection');
+      command('c');
+      await expectCopy(0, expected[0]);
+      await openMenu();
+      shortcut('复制文件', 'C');
+      shortcut('剪切', 'X');
+      shortcut('移到回收站', 'Delete');
+      menuItem('复制文件').click();
+      await expectCopy(1, expected[0]);
+      await waitFor(() => !menuItem('复制文件'), 'viewer menu closed');
       const first = position();
       document.querySelector(first === '1 / 2' ? '.viewer-next' : '.viewer-previous').click();
       await waitFor(() => viewerReady() && position() !== first, 'matching non-cover in viewer');
-      document.querySelector('.viewer-stage').dispatchEvent(new MouseEvent('contextmenu', { button: 2, bubbles: true, cancelable: true, clientX: 340, clientY: 120 }));
-      const action = await waitFor(() => document.querySelector('[role="menuitem"][aria-label="在素材库中显示"]'), 'viewer reveal action');
-      action.click();
+      if (!command('x')) throw new Error('cut accepted a stack cover');
+      command('c');
+      await expectCopy(2, expected[1]);
+      await openMenu();
+      if (!menuItem('剪切')?.disabled || menuItem('剪切').querySelector('small[data-shortcut]')) throw new Error('viewer advertises cut for a stack cover');
+      window.electronAPI = originalBridge;
+      menuItem('在素材库中显示').click();
       await checkMember();
       return { revealed: size, loose: true, filteredViewer: true };
     })()`);
