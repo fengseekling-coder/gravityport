@@ -7,7 +7,7 @@ import fsPromises, { copyFile, cp, mkdir, mkdtemp, utimes, writeFile } from "nod
 import fs, { existsSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { basename, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import test from "node:test";
 import sharp from "sharp";
 import Database from "better-sqlite3";
@@ -55,6 +55,12 @@ async function createVideoAsset(store, generated, assetId) {
   return store.createAsset({ assetId, imagePath: videoPath, prompt: `poster fixture ${assetId}` });
 }
 
+function versionOf(asset) {
+  const version = new URL(asset.image_url, "http://localhost").searchParams.get("v");
+  assert.ok(version, "the video URL must identify the decoded content");
+  return version;
+}
+
 function assertPosterError(error, code) {
   assert.equal(error.code, code, `expected ${code}, got ${error?.code}: ${error?.message}`);
 }
@@ -63,10 +69,14 @@ test("saveVideoPoster stores a thumbnail-tier webp and records it like derivativ
   const { root, generated, store } = await createStore(t, "mosa-video-poster-store-");
   const created = await createVideoAsset(store, generated, "poster-store-1");
   assert.equal(created.thumbnail_path, null, "imported video starts without a poster");
-  assert.equal(created.thumbnail_url, `/library/default/images/${encodeURIComponent(created.asset)}`);
+  assert.equal(created.thumbnail_url, created.image_url);
+  assert.equal(versionOf(created), created.content_sha256.slice(0, 12));
+  const { assets: [card] } = await store.listAssetPage({ projectId: "default", cardRows: true });
+  assert.equal(card.thumbnail_url, created.image_url);
+  assert.equal(card.content_sha256, undefined);
 
   const updated = await store.saveVideoPoster("default", "poster-store-1", await makePosterJpeg(), {
-    originalName: created.asset, videoWidth: 800, videoHeight: 600, duration: 999,
+    contentVersion: versionOf(created), videoWidth: 800, videoHeight: 600, duration: 999,
   });
   assert.equal(updated.thumbnail_ready, true);
   assert.match(updated.thumbnail_url, /^\/library\/default\/thumbnails\/poster-store-1\.webp\?v=[0-9a-f]{12}$/);
@@ -107,7 +117,7 @@ test("saving a Matroska poster fills only missing fields and preserves earlier e
       code: "VIDEO_POSTER_INVALID_METADATA", statusCode: 400,
     });
   }
-  await store.saveVideoPoster("default", created.id, poster, { originalName: created.asset, videoWidth: 1280, videoHeight: 360, duration: 2.75 });
+  await store.saveVideoPoster("default", created.id, poster, { contentVersion: versionOf(created), videoWidth: 1280, videoHeight: 360, duration: 2.75 });
   const { business_fields: fields } = await store.getAsset("default", created.id);
   assert.equal(fields.width, 1280);
   assert.equal(fields.height, 720);
@@ -132,14 +142,14 @@ test("saveVideoPoster rejects non-video assets, undecodable bytes, repeats and t
     assertPosterError(error, "VIDEO_POSTER_INVALID_IMAGE");
     return true;
   });
-  await assert.rejects(() => store.saveVideoPoster("default", "poster-reject-1", Buffer.from("not an image at all")), (error) => {
+  await assert.rejects(() => store.saveVideoPoster("default", "poster-reject-1", Buffer.from("not an image at all"), { contentVersion: versionOf(created) }), (error) => {
     assertPosterError(error, "VIDEO_POSTER_INVALID_IMAGE");
     return true;
   });
   assert.equal((await store.getAsset("default", "poster-reject-1")).thumbnail_path, null, "failed saves must not occupy the poster slot");
 
-  await store.saveVideoPoster("default", "poster-reject-1", posterJpeg);
-  await assert.rejects(() => store.saveVideoPoster("default", "poster-reject-1", posterJpeg), (error) => {
+  await store.saveVideoPoster("default", "poster-reject-1", posterJpeg, { contentVersion: versionOf(created) });
+  await assert.rejects(() => store.saveVideoPoster("default", "poster-reject-1", posterJpeg, { contentVersion: versionOf(created) }), (error) => {
     assertPosterError(error, "VIDEO_POSTER_EXISTS");
     return true;
   });
@@ -203,7 +213,8 @@ test("poster API route validates content type and size, and serves the stored po
   assert.equal(oversize.status, 413);
   assert.equal((await oversize.json()).code, "VIDEO_POSTER_TOO_LARGE");
 
-  const garbage = await fetch(posterUrl, { method: "POST", headers: { ...headers, "content-type": "image/jpeg" }, body: Buffer.from("junk") });
+  const versionedUrl = `${posterUrl}?contentVersion=${encodeURIComponent(versionOf(created))}`;
+  const garbage = await fetch(versionedUrl, { method: "POST", headers: { ...headers, "content-type": "image/jpeg" }, body: Buffer.from("junk") });
   assert.equal(garbage.status, 400);
   assert.equal((await garbage.json()).code, "VIDEO_POSTER_INVALID_IMAGE");
 
@@ -211,13 +222,15 @@ test("poster API route validates content type and size, and serves the stored po
   const invalid = await fetch(`${posterUrl}?duration=NaN`, upload);
   assert.equal(invalid.status, 400);
   assert.equal((await invalid.json()).code, "VIDEO_POSTER_INVALID_METADATA");
-  const missing = await fetch(`${posterUrl}?videoWidth=1920`, upload);
-  assert.equal(missing.status, 400);
-  assert.equal((await missing.json()).code, "VIDEO_POSTER_MISSING_ORIGINAL");
-  const stale = await fetch(`${posterUrl}?originalName=old.webm&videoWidth=1920`, upload);
+  for (const url of [posterUrl, `${posterUrl}?videoWidth=1920`]) {
+    const missing = await fetch(url, upload);
+    assert.equal(missing.status, 400);
+    assert.equal((await missing.json()).code, "VIDEO_POSTER_MISSING_VERSION");
+  }
+  const stale = await fetch(`${posterUrl}?contentVersion=stale&videoWidth=1920`, upload);
   assert.equal(stale.status, 409);
   assert.equal((await stale.json()).code, "VIDEO_POSTER_STALE");
-  const ok = await fetch(`${posterUrl}?originalName=${encodeURIComponent(created.asset)}&videoWidth=1920&videoHeight=1080&duration=1.25`, upload);
+  const ok = await fetch(`${versionedUrl}&videoWidth=1920&videoHeight=1080&duration=1.25`, upload);
   assert.equal(ok.status, 201);
   const payload = await ok.json();
   assert.equal(payload.asset.business_fields.width, 1920);
@@ -225,7 +238,7 @@ test("poster API route validates content type and size, and serves the stored po
   assert.equal(payload.asset.business_fields.duration_seconds, 1.25);
   assert.match(payload.asset.thumbnail_url, new RegExp(`^/library/default/thumbnails/${created.id}\\.webp\\?v=[0-9a-f]{12}$`));
 
-  const repeat = await fetch(posterUrl, { method: "POST", headers: { ...headers, "content-type": "image/jpeg" }, body: await makePosterJpeg() });
+  const repeat = await fetch(versionedUrl, { method: "POST", headers: { ...headers, "content-type": "image/jpeg" }, body: await makePosterJpeg() });
   assert.equal(repeat.status, 409);
   assert.equal((await repeat.json()).code, "VIDEO_POSTER_EXISTS");
 
@@ -244,7 +257,7 @@ test("poster API route validates content type and size, and serves the stored po
 test("poster file follows permanent deletion and library relocation", async (t) => {
   const { root, generated, store } = await createStore(t, "mosa-video-poster-follow-");
   const created = await createVideoAsset(store, generated, "poster-follow-1");
-  const updated = await store.saveVideoPoster("default", "poster-follow-1", await makePosterJpeg());
+  const updated = await store.saveVideoPoster("default", "poster-follow-1", await makePosterJpeg(), { contentVersion: versionOf(created) });
   const posterPath = updated.thumbnail_path;
   assert.ok(existsSync(posterPath));
 
@@ -257,7 +270,7 @@ test("poster file follows permanent deletion and library relocation", async (t) 
 
   // Relocation rebases the poster path into the copied library.
   const second = await createVideoAsset(store, generated, "poster-follow-2");
-  const secondUpdated = await store.saveVideoPoster("default", "poster-follow-2", await makePosterJpeg());
+  const secondUpdated = await store.saveVideoPoster("default", "poster-follow-2", await makePosterJpeg(), { contentVersion: versionOf(second) });
   store.close();
 
   const sourceLibraryDir = join(root, "library");
@@ -299,7 +312,7 @@ for (const sweep of ["cleanupOrphanedDerivativeFiles", "cleanupOrphanedManagedFi
     const read = fsPromises.readdir;
     const hook = t.mock.method(fsPromises, "readdir", async (path, ...args) => {
       if (path === dir) {
-        const saved = await store.saveVideoPoster("default", asset.id, jpeg, { originalName: asset.asset });
+        const saved = await store.saveVideoPoster("default", asset.id, jpeg, { contentVersion: versionOf(asset) });
         // Even a file with an old timestamp (e.g. a rename) is now referenced.
         await utimes(saved.thumbnail_path, old, old);
       }
@@ -357,11 +370,11 @@ test("concurrent poster uploads keep the winning frame and its own metadata toge
   const { store, asset } = await createMatroska(t);
   const gate = pauseFirstEncode(t);
   const first = store.saveVideoPoster("default", asset.id, await makePosterJpeg(200, 100), {
-    originalName: asset.asset, videoWidth: 333, duration: 2,
+    contentVersion: versionOf(asset), videoWidth: 333, duration: 2,
   });
   await gate.entered;
   const winner = await store.saveVideoPoster("default", asset.id, await makePosterJpeg(300, 200), {
-    originalName: asset.asset, videoWidth: 555, duration: 3,
+    contentVersion: versionOf(asset), videoWidth: 555, duration: 3,
   });
   gate.resume();
   await assert.rejects(first, { code: "VIDEO_POSTER_EXISTS", statusCode: 409 });
@@ -371,12 +384,9 @@ test("concurrent poster uploads keep the winning frame and its own metadata toge
   assert.equal((await sharp(winner.thumbnail_path).metadata()).width, 300);
 });
 
-test("another store can win after staging begins but before the poster transaction", async (t) => {
-  const { store, root, asset } = await createMatroska(t);
-  const other = createSqliteAssetStore({ projectRoot: root, managerDir: join(root, "manager"), libraryDir: join(root, "library") });
-  t.after(() => other.close());
-  const first = await makePosterJpeg(200, 100);
-  const second = await makePosterJpeg(300, 200);
+// Interleave another SQLite writer after the lifecycle check but before
+// BEGIN IMMEDIATE. Restore the hook before that writer can stage its own file.
+function onPosterStaged(t, run) {
   const open = fsPromises.open;
   const hook = t.mock.method(fsPromises, "open", async (path, flags, ...args) => {
     const handle = await open(path, flags, ...args);
@@ -384,7 +394,7 @@ test("another store can win after staging begins but before the poster transacti
       hook.mock.restore();
       syncBuiltinESMExports();
       try {
-        await other.saveVideoPoster("default", asset.id, second, { originalName: asset.asset, videoWidth: 555 });
+        await run();
       } catch (error) {
         await handle.close();
         throw error;
@@ -393,25 +403,52 @@ test("another store can win after staging begins but before the poster transacti
     return handle;
   });
   syncBuiltinESMExports();
-  try {
-    await assert.rejects(store.saveVideoPoster("default", asset.id, first, {
-      originalName: asset.asset, videoWidth: 333,
-    }), { code: "VIDEO_POSTER_EXISTS", statusCode: 409 });
-  } finally {
+  t.after(() => {
     hook.mock.restore();
     syncBuiltinESMExports();
-  }
+  });
+}
+
+test("another store can win after staging begins but before the poster transaction", async (t) => {
+  const { store, root, asset } = await createMatroska(t);
+  const other = createSqliteAssetStore({ projectRoot: root, managerDir: join(root, "manager"), libraryDir: join(root, "library") });
+  t.after(() => other.close());
+  const first = await makePosterJpeg(200, 100);
+  const second = await makePosterJpeg(300, 200);
+  onPosterStaged(t, () => other.saveVideoPoster("default", asset.id, second, {
+    contentVersion: versionOf(asset), videoWidth: 555,
+  }));
+  await assert.rejects(store.saveVideoPoster("default", asset.id, first, {
+    contentVersion: versionOf(asset), videoWidth: 333,
+  }), { code: "VIDEO_POSTER_EXISTS", statusCode: 409 });
   const saved = await store.getAsset("default", asset.id);
   assert.equal(saved.business_fields.width, 555);
   assert.equal((await sharp(saved.thumbnail_path).metadata()).width, 300);
   assert.deepEqual(await fsPromises.readdir(store.thumbnailsDir("default")), [`${asset.id}.webp`]);
 });
 
+test("the publish transaction rejects a replacement by another store after staging", async (t) => {
+  const { store, root, generated, asset } = await createMatroska(t);
+  const other = createSqliteAssetStore({ projectRoot: root, managerDir: join(root, "manager"), libraryDir: join(root, "library") });
+  t.after(() => other.close());
+  const imagePath = join(generated, "replacement.webm");
+  await copyFile(join(import.meta.dirname, "fixtures", "media-signature", "sample.webm"), imagePath);
+  onPosterStaged(t, () => other.replaceAssetMedia("default", asset.id, { imagePath }));
+  await assert.rejects(store.saveVideoPoster("default", asset.id, await makePosterJpeg(), {
+    contentVersion: versionOf(asset), videoWidth: 333, videoHeight: 222, duration: 2,
+  }), { code: "VIDEO_POSTER_STALE", statusCode: 409 });
+  const fresh = await store.getAsset("default", asset.id);
+  assert.notEqual(versionOf(fresh), versionOf(asset));
+  assert.equal(fresh.thumbnail_path, null);
+  assert.deepEqual(await fsPromises.readdir(store.thumbnailsDir("default")), []);
+  for (const key of ["width", "height", "duration_seconds"]) assert.equal(fresh.business_fields[key], undefined, key);
+});
+
 test("poster upload preserves edits made during encoding", async (t) => {
   const { root, store, asset } = await createMatroska(t);
   const gate = pauseFirstEncode(t);
   const pending = store.saveVideoPoster("default", asset.id, await makePosterJpeg(), {
-    originalName: asset.asset, videoWidth: 123, duration: 4,
+    contentVersion: versionOf(asset), videoWidth: 123, duration: 4,
   });
   await gate.entered;
   const db = new Database(sqliteDatabasePath(join(root, "library")));
@@ -433,7 +470,7 @@ test("replacement after a published poster leaves the frame and its dimensions o
   const jpeg = await makePosterJpeg();
   await store.updateMetadata("default", asset.id, { business_fields: { note: "keep" } });
   const old = await store.saveVideoPoster("default", asset.id, jpeg, {
-    originalName: asset.asset, videoWidth: 333, videoHeight: 222, duration: 2,
+    contentVersion: versionOf(asset), videoWidth: 333, videoHeight: 222, duration: 2,
   });
   const imagePath = join(generated, "replacement.webm");
   await copyFile(join(import.meta.dirname, "fixtures", "media-signature", "sample.webm"), imagePath);
@@ -444,7 +481,7 @@ test("replacement after a published poster leaves the frame and its dimensions o
   assert.equal(fresh.business_fields.note, "keep");
   for (const key of ["width", "height", "duration_seconds"]) assert.equal(fresh.business_fields[key], undefined, key);
   const saved = await store.saveVideoPoster("default", asset.id, jpeg, {
-    originalName: fresh.asset, videoWidth: 555, videoHeight: 444, duration: 3,
+    contentVersion: versionOf(fresh), videoWidth: 555, videoHeight: 444, duration: 3,
   });
   assert.equal(saved.business_fields.width, 555);
   assert.equal(saved.business_fields.height, 444);
@@ -463,7 +500,7 @@ test("replacement after a published poster leaves the frame and its dimensions o
 test("a version with its own video starts without the parent poster or its measurements", async (t) => {
   const { store, generated, asset } = await createMatroska(t);
   await store.saveVideoPoster("default", asset.id, await makePosterJpeg(), {
-    originalName: asset.asset, videoWidth: 333, videoHeight: 222, duration: 2,
+    contentVersion: versionOf(asset), videoWidth: 333, videoHeight: 222, duration: 2,
   });
   const imagePath = join(generated, "version.webm");
   await copyFile(join(import.meta.dirname, "fixtures", "media-signature", "sample.webm"), imagePath);
@@ -471,7 +508,7 @@ test("a version with its own video starts without the parent poster or its measu
   assert.equal(child.thumbnail_path, null);
   for (const key of ["width", "height", "duration_seconds"]) assert.equal(child.business_fields[key], undefined, key);
   const saved = await store.saveVideoPoster("default", child.id, await makePosterJpeg(), {
-    originalName: child.asset, videoWidth: 555, videoHeight: 444, duration: 3,
+    contentVersion: versionOf(child), videoWidth: 555, videoHeight: 444, duration: 3,
   });
   assert.equal(saved.business_fields.width, 555);
   assert.equal((await store.getAsset("default", asset.id)).business_fields.width, 333);
@@ -501,7 +538,7 @@ test("replacement rejects both in-flight and late posters for the old original",
   const { store, generated, asset } = await createMatroska(t);
   const gate = pauseFirstEncode(t);
   const jpeg = await makePosterJpeg();
-  const stale = { originalName: asset.asset, videoWidth: 333, videoHeight: 333, duration: 2 };
+  const stale = { contentVersion: versionOf(asset), videoWidth: 333, videoHeight: 333, duration: 2 };
   const pending = store.saveVideoPoster("default", asset.id, jpeg, stale);
   await gate.entered;
   const imagePath = join(generated, "replacement.webm");
@@ -512,43 +549,56 @@ test("replacement rejects both in-flight and late posters for the old original",
   await assert.rejects(pending, conflict);
   await assert.rejects(store.saveVideoPoster("default", asset.id, jpeg, stale), conflict);
   const fresh = await store.getAsset("default", asset.id);
-  assert.notEqual(fresh.asset, asset.asset);
+  assert.notEqual(versionOf(fresh), versionOf(asset));
   assert.equal(fresh.thumbnail_path, null);
   assert.equal(existsSync(join(store.thumbnailsDir("default"), asset.id + ".webp")), false);
   assert.equal(fresh.business_fields.width, undefined);
   assert.equal(fresh.business_fields.height, undefined);
   assert.equal(fresh.business_fields.duration_seconds, undefined);
   const saved = await store.saveVideoPoster("default", asset.id, jpeg, {
-    originalName: fresh.asset, videoWidth: 555, videoHeight: 444, duration: 3,
+    contentVersion: versionOf(fresh), videoWidth: 555, videoHeight: 444, duration: 3,
   });
   assert.equal(saved.business_fields.width, 555);
   assert.equal(saved.business_fields.height, 444);
   assert.equal(saved.business_fields.duration_seconds, 3);
 });
 
-for (const fileName of ["clip.mp4", `${"影".repeat(48)}.mp4`]) {
-  test(`reusing a deleted video ID never reuses the poster target for ${fileName}`, async (t) => {
-    const { store, generated } = await createStore(t, "mosa-poster-id-reuse-");
-    const imagePath = join(generated, fileName);
-    const input = { imagePath, assetId: "reused", fileName };
-    await copyFile(FIXTURE_VIDEO, imagePath);
-    const first = await store.createAsset(input);
-    await store.deleteAsset("default", first.id);
-    await store.permanentlyDeleteAsset("default", first.id);
-    await copyFile(join(import.meta.dirname, "fixtures", "video-metadata", "capture-72x128.mp4"), imagePath);
-    const next = await store.createAsset(input);
-    assert.equal(first.id, next.id);
-    assert.notEqual(first.content_sha256, next.content_sha256);
-    const jpeg = await makePosterJpeg();
-    await assert.rejects(store.saveVideoPoster("default", next.id, jpeg, {
-      originalName: first.asset, videoWidth: 333,
-    }), { code: "VIDEO_POSTER_STALE", statusCode: 409 });
-    assert.notEqual(next.thumbnail_url, first.thumbnail_url);
-    assert.equal(next.asset, basename(next.image_path));
-    const saved = await store.saveVideoPoster("default", next.id, jpeg, { originalName: next.asset });
-    assert.ok(existsSync(saved.thumbnail_path));
-  });
-}
+test("a reused ID cannot accept the previous video's frame", async (t) => {
+  const { store, generated } = await createStore(t, "mosa-poster-id-reuse-");
+  const first = await createVideoAsset(store, generated, "reused");
+  await store.deleteAsset("default", first.id);
+  await store.permanentlyDeleteAsset("default", first.id);
+  const imagePath = join(generated, "reused.mp4");
+  await copyFile(join(import.meta.dirname, "fixtures", "video-metadata", "capture-72x128.mp4"), imagePath);
+  const next = await store.createAsset({ imagePath, assetId: first.id });
+  assert.notEqual(versionOf(first), versionOf(next));
+  assert.notEqual(next.thumbnail_url, first.thumbnail_url);
+  const jpeg = await makePosterJpeg();
+  await assert.rejects(store.saveVideoPoster("default", next.id, jpeg, {
+    contentVersion: versionOf(first),
+  }), { code: "VIDEO_POSTER_STALE", statusCode: 409 });
+  const saved = await store.saveVideoPoster("default", next.id, jpeg, { contentVersion: versionOf(next) });
+  assert.ok(existsSync(saved.thumbnail_path));
+});
+
+test("a legacy video without a hash versions the frame by size, mtime and update time", async (t) => {
+  const { root, store, asset } = await createMatroska(t);
+  const db = new Database(sqliteDatabasePath(join(root, "library")));
+  t.after(() => db.close());
+  db.prepare("UPDATE assets SET content_sha256 = '' WHERE id = ?").run(asset.id);
+  const legacy = await store.getAsset("default", asset.id);
+  const info = await fsPromises.stat(legacy.image_path);
+  assert.equal(versionOf(legacy), `${info.size}-${info.mtimeMs}-${legacy.updated_at}`);
+  await utimes(legacy.image_path, 1000, 1000);
+  const jpeg = await makePosterJpeg();
+  await assert.rejects(store.saveVideoPoster("default", asset.id, jpeg, {
+    contentVersion: versionOf(legacy), videoWidth: 333,
+  }), { code: "VIDEO_POSTER_STALE", statusCode: 409 });
+  const fresh = await store.getAsset("default", asset.id);
+  assert.equal(fresh.business_fields.width, undefined);
+  const saved = await store.saveVideoPoster("default", asset.id, jpeg, { contentVersion: versionOf(fresh) });
+  assert.ok(existsSync(saved.thumbnail_path));
+});
 
 test("poster publication retries cleanup of its own busy temp file and preserves the original error", async (t) => {
   const { store, asset } = await createMatroska(t);
@@ -570,7 +620,7 @@ test("poster publication retries cleanup of its own busy temp file and preserves
   });
   syncBuiltinESMExports();
   try {
-    await assert.rejects(store.saveVideoPoster("default", asset.id, jpeg), (error) => error === busy);
+    await assert.rejects(store.saveVideoPoster("default", asset.id, jpeg, { contentVersion: versionOf(asset) }), (error) => error === busy);
     assert.equal(publish.mock.callCount(), 5);
     assert.equal(existsSync(pending), false, "the transiently locked temp file was left behind");
     assert.equal(attempts, 2);
@@ -581,7 +631,7 @@ test("poster publication retries cleanup of its own busy temp file and preserves
     cleanup.mock.restore();
     syncBuiltinESMExports();
   }
-  const saved = await store.saveVideoPoster("default", asset.id, jpeg);
+  const saved = await store.saveVideoPoster("default", asset.id, jpeg, { contentVersion: versionOf(asset) });
   assert.ok(existsSync(saved.thumbnail_path));
 });
 
@@ -594,7 +644,7 @@ test("poster upload handles a legacy JSON null business record", async (t) => {
     db.close();
   }
   const saved = await store.saveVideoPoster("default", asset.id, await makePosterJpeg(), {
-    originalName: asset.asset, videoWidth: 640, duration: 10,
+    contentVersion: versionOf(asset), videoWidth: 640, duration: 10,
   });
   assert.equal(saved.business_fields.width, 640);
   assert.equal(saved.business_fields.duration_seconds, 10);

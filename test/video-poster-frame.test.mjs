@@ -162,16 +162,20 @@ async function withFrame(t, metadata, run) {
   const uploaded = Promise.withResolvers();
   const queue = new poster.VideoPosterQueue(async (target, frame) => uploaded.resolve({ target, frame }));
   t.after(() => queue.stop());
-  const target = { project_id: "default", id: "test", thumbnail_url: "/library/default/images/A%23%201.mkv", duration_seconds: null };
+  const target = { project_id: "default", id: "test", thumbnail_url: "/library/default/images/A%23%201.mkv?v=abc123456789", duration_seconds: null };
   assert.equal(queue.enqueue(target), true);
   await run(queue, target, await uploaded.promise);
 }
 
-it("the poster queue retries a replaced original under the same asset ID", async (t) => {
+it("an unversioned video never produces an upload", async () => {
+  assert.equal(await poster.extractVideoPoster("/images/A.mkv", null), null);
+});
+
+it("the queue captures the decoded version and retries a new version at the same path", async (t) => {
   await withFrame(t, {}, async (queue, target, { frame }) => {
     assert.equal(queue.enqueue({ ...target }), false);
-    assert.equal(queue.enqueue({ ...target, thumbnail_url: "/library/default/images/B.mkv" }), true);
-    assert.equal(frame.originalName, "A# 1.mkv");
+    assert.equal(queue.enqueue({ ...target, thumbnail_url: "/library/default/images/A%23%201.mkv?v=def123456789" }), true);
+    assert.equal(poster.posterParams(frame).get("contentVersion"), "abc123456789");
   });
 });
 
@@ -181,7 +185,7 @@ it("a decoded poster survives an overlong duration and out-of-range edge", async
     assert.equal(frame.duration, null);
     assert.equal(frame.videoWidth, null);
     assert.equal(frame.videoHeight, 1080);
-    assert.deepEqual(Object.fromEntries(poster.posterParams(frame)), { originalName: "A# 1.mkv", videoHeight: "1080" });
+    assert.deepEqual(Object.fromEntries(poster.posterParams(frame)), { contentVersion: "abc123456789", videoHeight: "1080" });
   });
 });
 
