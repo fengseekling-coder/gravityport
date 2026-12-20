@@ -4,8 +4,11 @@ import { mkdtemp, open, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { deflateSync } from "node:zlib";
 import { assertMediaSignature, classifyMediaSignature } from "../lib/media-signature.mjs";
-import { inspectMovie, readVideoMetadataFromFile } from "../lib/video-metadata.js";
+import {
+  inspectMovie, readVideoMetadataFromBuffer, readVideoMetadataFromFile, readVideoMetadataFromFileSync,
+} from "../lib/video-metadata.js";
 import { deferTestPathRemoval } from "./test-cleanup.mjs";
 
 function atom(type, ...parts) {
@@ -139,4 +142,38 @@ test("a real AAC-only MP4 stays unsupported after padding its tail", async (t) =
   const audio = await readFile(path);
   await writeFile(path, withPadding(audio, 1023));
   await assert.rejects(assertMediaSignature(path, ".mp4"), { code: "IMAGE_CONTENT_NOT_MEDIA" });
+});
+
+function compressedIndex(index, size = index.length) {
+  const length = Buffer.alloc(4);
+  length.writeUInt32BE(size);
+  return atom("moov", atom("cmov", atom("dcom", Buffer.from("zlib")), atom("cmvd", length, deflateSync(index))));
+}
+
+test("legacy QuickTime reads a zlib cmov while preserving real media data and chunk offsets", async () => {
+  const path = await scratch("compressed.mov");
+  const bytes = await readFile(join(import.meta.dirname, "fixtures", "video-metadata", "sample-72x128.mov"));
+  const start = bytes.indexOf("moov") - 4;
+  const payload = bytes.subarray(0, start);
+  payload.write("free", 4); // Replace ftyp with equally sized padding.
+  const index = bytes.subarray(start);
+  const expected = { width: 72, height: 128, durationSeconds: 2 };
+  for (const body of [index, index.subarray(8)]) {
+    const movie = Buffer.concat([payload, compressedIndex(body)]);
+    await writeFile(path, movie);
+    await assertMediaSignature(path, ".mov");
+    assert.deepEqual(await readVideoMetadataFromFile(path), expected);
+    assert.deepEqual(readVideoMetadataFromFileSync(path), expected);
+    assert.deepEqual(readVideoMetadataFromBuffer(movie), expected);
+  }
+  const audio = Buffer.from(index);
+  audio.write("soun", audio.indexOf("vide", audio.indexOf("hdlr")));
+  for (const broken of [
+    compressedIndex(audio), compressedIndex(index, 64 * 1024 * 1024 + 1),
+    compressedIndex(index, 10), compressedIndex(compressedIndex(index)), compressedIndex(index).subarray(0, -8),
+  ]) {
+    await writeFile(path, Buffer.concat([payload, broken]));
+    await assert.rejects(assertMediaSignature(path, ".mov"), { code: "IMAGE_CONTENT_NOT_MEDIA" });
+    assert.equal(await readVideoMetadataFromFile(path), null);
+  }
 });

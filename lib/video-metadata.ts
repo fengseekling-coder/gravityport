@@ -11,6 +11,7 @@
  */
 
 import { open } from "node:fs/promises";
+import { inflateSync } from "node:zlib";
 import type { FileHandle } from "node:fs/promises";
 import { closeSync, fstatSync, openSync, readSync } from "node:fs";
 
@@ -35,6 +36,7 @@ const FIXED_POINT_ONE = 65536;
 const PAGE_SIZE = 4096;
 const MAX_READS = 1024;
 const MAX_BOXES = 65_536;
+const MAX_COMPRESSED_INDEX_BYTES = 64 * 1024 * 1024;
 const LIMIT: Inspection = { track: "limit", metadata: null };
 
 export async function readVideoMetadataFromFile(filePath: string): Promise<VideoMetadata | null> {
@@ -105,8 +107,10 @@ export function readVideoMetadataFromFileSync(filePath: string): VideoMetadata |
   }
 }
 
-function inspectSync(size: number, read: (offset: number, length: number) => Buffer | null, allowBody = false): Inspection {
-  const walk = parseMovie(size, allowBody);
+function inspectSync(
+  size: number, read: (offset: number, length: number) => Buffer | null, allowBody = false, allowCompression = true,
+): Inspection {
+  const walk = parseMovie(size, allowBody, allowCompression);
   let step = walk.next();
   while (!step.done) step = walk.next(read(step.value.offset, step.value.length));
   return step.value;
@@ -114,13 +118,16 @@ function inspectSync(size: number, read: (offset: number, length: number) => Buf
 
 interface ParseContext {
   remaining: number;
+  allowCompression: boolean;
   duration: number | null;
   dimensions: { width: number; height: number } | null;
   track: Inspection["track"];
 }
 
-function* parseMovie(size: number, allowBody = false): Walk<Inspection> {
-  const context: ParseContext = { remaining: MAX_BOXES, duration: null, dimensions: null, track: "unknown" };
+function* parseMovie(size: number, allowBody = false, allowCompression = true): Walk<Inspection> {
+  const context: ParseContext = {
+    remaining: MAX_BOXES, allowCompression, duration: null, dimensions: null, track: "unknown",
+  };
   yield* walkBoxes(0, size, allowBody ? "buffer" : "root", context);
   if (context.remaining < 0) return LIMIT;
   return {
@@ -161,7 +168,21 @@ function* walkBoxes(
     }
     if (parent === "root") continue;
     if (parent === "buffer" || parent === "moov") {
-      if (type === "trak") {
+      if (type === "cmov") {
+        if (!context.allowCompression || length > MAX_COMPRESSED_INDEX_BYTES) {
+          context.remaining = -1;
+          return false;
+        }
+        const compressed = yield { offset: start, length };
+        const index = compressed && readCompressedMovie(compressed);
+        if (index?.track === "limit") context.remaining = -1;
+        if (index) {
+          context.track = index.track;
+          context.dimensions = index.metadata;
+          context.duration = index.metadata?.durationSeconds ?? null;
+        }
+        return false;
+      } else if (type === "trak") {
         yield* walkBoxes(start, offset, "trak", context);
       } else if (type === "mvhd") {
         const body = yield { offset: start, length: Math.min(32, length) };
@@ -185,6 +206,23 @@ function* walkBoxes(
   }
   if (isVideo && dimensions && !context.dimensions) context.dimensions = dimensions;
   return false;
+}
+
+// QuickTime cmov contains dcom("zlib") followed by cmvd(length, bytes).
+// Bound both the input and the actual output, and disallow nested compression.
+function readCompressedMovie(bytes: Buffer): Inspection | null {
+  if (bytes.length <= 24 || bytes.readUInt32BE(0) !== 12 || bytes.toString("latin1", 4, 12) !== "dcomzlib"
+    || bytes.readUInt32BE(12) !== bytes.length - 12 || bytes.toString("latin1", 16, 20) !== "cmvd") return null;
+  const size = bytes.readUInt32BE(20);
+  if (size > MAX_COMPRESSED_INDEX_BYTES) return LIMIT;
+  if (size < 8) return null;
+  try {
+    const buffer = inflateSync(bytes.subarray(24), { maxOutputLength: size });
+    if (buffer.length !== size) return null;
+    return inspectSync(size, (offset, length) => buffer.subarray(offset, offset + length), true, false);
+  } catch {
+    return null;
+  }
 }
 
 /** mvhd body: version 0 (u32 fields) and version 1 (u64 fields). */
