@@ -3,14 +3,14 @@
 // migrated HTTP routes keep the service thread free while a read runs.
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { cpSync, renameSync } from "node:fs";
+import { cpSync, renameSync, statSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import Database from "better-sqlite3";
 
-import { READ_PATH_HEADER, readStableSnapshot } from "../lib/api/read-offload.mjs";
+import { READ_PATH_HEADER, readStableSnapshot, readThroughWorker } from "../lib/api/read-offload.mjs";
 import { EncodedJson } from "../lib/http-response.mjs";
 import { startMosaRuntime } from "../lib/mosa-runtime.mjs";
 import { createSqliteAssetStore } from "../lib/sqlite-asset-store.mjs";
@@ -44,7 +44,9 @@ async function libraryFixture(t, size = 60) {
   const projectRoot = await mkdtemp(join(tmpdir(), "gp-read-worker-"));
   deferTestPathRemoval(projectRoot, { recursive: true, force: true });
   const libraryDir = join(projectRoot, "library");
-  const store = createSqliteAssetStore({ projectRoot, libraryDir });
+  // As createAssetStore opens a new library: marked completed, which the
+  // read-only connection requires.
+  const store = createSqliteAssetStore({ projectRoot, libraryDir, initializeFreshLibrary: true });
   const raw = new Database(store.databasePath, { fileMustExist: true });
   seedAssets(raw, size);
   const storeOptions = {
@@ -55,6 +57,7 @@ async function libraryFixture(t, size = 60) {
     codexImagesDir: store.codexImagesDir,
     cowartCanvasDir: store.cowartCanvasDir,
     expectedDatabaseIdentity: store.databaseIdentity,
+    readBinding: store.issueReadBinding(),
   };
   const readers = [];
   // Readers close before the writer so the writer is the last connection.
@@ -439,6 +442,91 @@ test("a worker page carries a revision only when its own snapshot proves it", as
   assert.equal(probe.calls.fallback, 4);
 });
 
+// ── Fallback runs once per shared worker task ───────────────────────────────
+
+function fakeResponse() {
+  return Object.assign(new EventEmitter(), {
+    headers: {},
+    headersSent: false,
+    writableEnded: false,
+    setHeader(name, value) { this.headers[name] = value; },
+  });
+}
+
+test("callers that shared a worker task share one writer fallback when it fails over", async () => {
+  const { reader, workers } = fakeReader();
+  reader.start();
+  workers[0].ready();
+  const blocker = settle(reader.call("listGroups", ["busy"])); // keeps the others queued
+  let groupsRuns = 0;
+  const groups = Array.from({ length: 6 }, () => readThroughWorker({
+    context: { readWorker: reader },
+    res: fakeResponse(),
+    method: "listGroups",
+    args: ["default"],
+    wrap: "groups",
+    fallback: async () => { groupsRuns += 1; return [{ name: "G" }]; },
+  }));
+  const calls = { revisions: 0, pages: 0 };
+  const store = { async libraryRevision() { calls.revisions += 1; return "7:1"; } };
+  const pages = Array.from({ length: 6 }, () => readStableSnapshot({
+    store,
+    context: { readWorker: reader },
+    res: fakeResponse(),
+    projectId: "default",
+    method: "listAssetPage",
+    args: [{ projectId: "default" }],
+    fallback: async () => { calls.pages += 1; return { assets: [{ id: "x" }], page: { total: 1 } }; },
+  }));
+  await tick();
+  assert.equal(reader.stats.queued, 2, "each set of identical calls is one queued task");
+  await reader.close();
+  for (const body of await Promise.all(groups)) assert.deepEqual(body, { groups: [{ name: "G" }] });
+  assert.equal(groupsRuns, 1, "one writer run for the six callers");
+  const bodies = await Promise.all(pages);
+  for (const body of bodies) assert.deepEqual(body, { assets: [{ id: "x" }], page: { total: 1 }, revision: "7:1" });
+  assert.notEqual(bodies[0], bodies[1], "each caller gets its own body object");
+  assert.equal(calls.pages, 1, "one writer snapshot for the six callers");
+  // Six revision reads before the worker call, then one stable pair on the writer.
+  assert.equal(calls.revisions, 6 + 2);
+  assert.equal((await blocker).error.code, "READ_WORKER_CLOSED");
+  // A failure that is not a failover is each caller's own.
+  const { reader: other, workers: otherWorkers } = fakeReader();
+  other.start();
+  otherWorkers[0].ready();
+  const failing = Array.from({ length: 2 }, () => settle(readThroughWorker({
+    context: { readWorker: other },
+    res: fakeResponse(),
+    method: "getAssetStack",
+    args: ["default", "missing"],
+    fallback: async () => assert.fail("not a failover"),
+  })));
+  // The first call runs at once, so the second is a task of its own.
+  for (let index = 0; index < 2; index += 1) {
+    await tick();
+    otherWorkers[0].fail(otherWorkers[0].posted[index].id, { message: "Stack not found", code: "STACK_NOT_FOUND", statusCode: 404 });
+  }
+  for (const { error } of await Promise.all(failing)) assert.equal(error.statusCode, 404);
+  await other.close();
+});
+
+test("a search page cache entry never answers a search in another learning library", async (t) => {
+  const { store, raw } = await libraryFixture(t, 12);
+  // Learning libraries take images only; give the seeded rows an image path.
+  raw.prepare("UPDATE assets SET original_path = asset").run();
+  for (const id of ["a2", "a3", "a4"]) await store.updateMetadata("default", id, { prompt: `needle ${id}` });
+  const first = await store.createLearningLibrary({ projectId: "default", name: "First" });
+  const second = await store.createLearningLibrary({ projectId: "default", name: "Second" });
+  await store.addToLearningLibrary("default", first.id, { assetIds: ["a2"] });
+  await store.addToLearningLibrary("default", second.id, { assetIds: ["a3", "a4"] });
+  const search = (extra) => store.listAssetPage({ projectId: "default", query: "needle", limit: 20, ...extra })
+    .then((page) => page.assets.map((asset) => asset.id).sort());
+  assert.deepEqual(await search({ learningLibrary: first.id }), ["a2"]);
+  assert.deepEqual(await search({ learningLibrary: second.id }), ["a3", "a4"]);
+  assert.deepEqual(await search({}), ["a2", "a3", "a4"]);
+  assert.deepEqual(await search({ learningLibrary: first.id }), ["a2"]);
+});
+
 // ── Real worker on a temporary library ─────────────────────────────────────
 
 test("the worker answers every migrated method byte-for-byte like the service thread", async (t) => {
@@ -526,16 +614,20 @@ test("writes are visible to the next worker read, through its search and stack c
 
 test("the real worker reads each task in one snapshot: writes committed mid-task stay out", async (t) => {
   const { store, raw, startReader } = await libraryFixture(t, 30);
-  const reader = startReader({ testDelayMs: 600 });
-  await reader.call("listGroups", ["default"]); // started and warm
+  // The gate holds the worker's first task inside its read transaction, after
+  // the snapshot's counter was read, until the writes below are committed.
+  const gate = new Int32Array(new SharedArrayBuffer(8));
+  const reader = startReader({ testGate: gate.buffer });
   const counterBefore = counterOf(await store.libraryRevision("default"));
   const totalBefore = (await store.listAssetPage({ projectId: "default", limit: 1 })).page.total;
   const pending = reader.call("listAssetPage", [{ projectId: "default", limit: 100 }], { snapshot: true });
-  // The worker read its snapshot's counter, then holds for 600 ms before the
-  // page queries run. Commit from both an outside connection and the writer.
-  await new Promise((resolveWait) => setTimeout(resolveWait, 150));
+  const held = Atomics.waitAsync(gate, 0, 0, 10_000);
+  assert.equal(held.async ? await held.value : held.value, "ok", "the worker reached the gate");
+  // Commit from both an outside connection and the writer, then let it go on.
   seedAssets(raw, 5, { prefix: "late", from: 1 });
   await store.updateMetadata("default", "a2", { prompt: "changed mid-read" });
+  Atomics.store(gate, 1, 1);
+  Atomics.notify(gate, 1);
   const result = await pending;
   const page = JSON.parse(text(result.bytes));
   assert.equal(result.revisionCounter, counterBefore, "the counter is the snapshot's");
@@ -555,6 +647,10 @@ test("the read-only store refuses writes", async (t) => {
 
 test("a library of another schema version is refused by the read-only store and the worker", async (t) => {
   const { raw, storeOptions, startReader } = await libraryFixture(t, 3);
+  raw.prepare("UPDATE library_meta SET value = 'unmigrated' WHERE key = 'migration_state'").run();
+  assert.throws(() => createSqliteAssetStore({ ...storeOptions, readOnly: true }), { code: "READ_ONLY_LIBRARY_MISMATCH" }, "an unfinished migration");
+  raw.prepare("UPDATE library_meta SET value = 'completed' WHERE key = 'migration_state'").run();
+  createSqliteAssetStore({ ...storeOptions, readOnly: true }).close();
   raw.prepare("UPDATE library_meta SET value = '1' WHERE key = 'schema_version'").run();
   assert.throws(() => createSqliteAssetStore({ ...storeOptions, readOnly: true }), { code: "READ_ONLY_LIBRARY_MISMATCH" });
   const reader = startReader();
@@ -567,10 +663,25 @@ test("a library of another schema version is refused by the read-only store and 
 test("the worker refuses any database file other than the one the writer opened", { skip: process.platform === "win32" }, async (t) => {
   const { store, storeOptions, startReader, libraryDir } = await libraryFixture(t, 4);
   assert.ok(store.databaseIdentity?.ino, "the writer records the file it opened");
-  assert.throws(
-    () => createSqliteAssetStore({ ...storeOptions, readOnly: true, expectedDatabaseIdentity: { ...store.databaseIdentity, ino: "1" } }),
+  assert.notEqual(store.databaseIdentity.ino, "0");
+  const refused = (extra) => assert.throws(
+    () => createSqliteAssetStore({ ...storeOptions, readOnly: true, ...extra }),
     { code: "READ_ONLY_LIBRARY_MISMATCH" },
   );
+  refused({ expectedDatabaseIdentity: { ...store.databaseIdentity, ino: "1" } });
+  // A volume without file indexes proves nothing, not even with the device.
+  refused({ expectedDatabaseIdentity: { ...store.databaseIdentity, ino: "0" } });
+  refused({ readBinding: "issued-by-another-runtime" });
+  const readOnlyStore = createSqliteAssetStore({ ...storeOptions, readOnly: true });
+  assert.throws(() => readOnlyStore.issueReadBinding(), /read-only store/);
+  readOnlyStore.close();
+  // A worker without both proofs never opens the library.
+  for (const missing of ["expectedDatabaseIdentity", "readBinding"]) {
+    const reader = startReader({ storeOptions: { ...storeOptions, [missing]: undefined } });
+    const { error } = await settle(reader.call("listGroups", ["default"]));
+    assert.equal(isReadWorkerFallback(error), true, missing);
+    assert.equal(reader.state, "disabled", missing);
+  }
   const reader = startReader();
   assert.equal(text((await reader.call("listGroups", ["default"])).bytes), JSON.stringify(await store.listGroups("default")));
   await reader.close();
@@ -583,6 +694,21 @@ test("the worker refuses any database file other than the one the writer opened"
   const { error } = await settle(restarted.call("listGroups", ["default"]));
   assert.equal(isReadWorkerFallback(error), true);
   assert.equal(restarted.state, "disabled");
+});
+
+test("a copy taken before the writer's binding is refused even where its file identity would pass", { skip: process.platform === "win32" }, async (t) => {
+  const { store, storeOptions, projectRoot, libraryDir } = await libraryFixture(t, 4);
+  const copyDir = join(projectRoot, "library-copy");
+  cpSync(libraryDir, copyDir, { recursive: true });
+  const earlierBinding = storeOptions.readBinding;
+  const binding = store.issueReadBinding(); // as a runtime starting after the copy was taken
+  const stat = statSync(join(copyDir, "mosa.db"), { bigint: true });
+  // Stand-in for an identity check that cannot tell the copy apart.
+  const copyIdentity = { dev: String(stat.dev), ino: String(stat.ino) };
+  const copyOptions = { ...storeOptions, readOnly: true, libraryDir: copyDir, expectedDatabaseIdentity: copyIdentity };
+  assert.throws(() => createSqliteAssetStore({ ...copyOptions, readBinding: binding }), { code: "READ_ONLY_LIBRARY_MISMATCH" });
+  // Only the binding tells them apart: with the copy's own token it opens.
+  createSqliteAssetStore({ ...copyOptions, readBinding: earlierBinding }).close();
 });
 
 test("a real worker killed mid-task fails over, restarts on the next read, and closes cleanly", async (t) => {
