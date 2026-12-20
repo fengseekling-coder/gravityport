@@ -34,26 +34,69 @@ test("QuickTime accepts legacy atom orders and seeks past large media payloads",
   const moov = bytes.subarray(start, start + bytes.readUInt32BE(start));
   const mdat = atom("mdat", Buffer.alloc(8192));
   for (const atoms of [[moov, mdat], [mdat, moov], [atom("wide"), mdat, moov],
+    [atom("free", Buffer.alloc(4080)), atom("ftyp", Buffer.from("qt  ")), moov],
     [atom("free"), atom("skip"), moov, mdat], [atom("skip"), moov, mdat]]) {
     const movie = Buffer.concat(atoms);
     assert.equal(classifyMediaSignature(movie.subarray(0, 4096)), "video");
     await writeFile(path, movie);
     await assertMediaSignature(path, ".mov");
   }
-  for (const fake of [atom("free", moov), atom("moov", Buffer.alloc(8)), mdat, Buffer.from("0000wide0000moov")]) {
+  for (const unknown of [atom("moov", Buffer.alloc(8)), mdat]) {
+    await writeFile(path, unknown);
+    assert.equal(await assertMediaSignature(path, ".mov"), null);
+  }
+  for (const fake of [atom("free", moov), Buffer.from("0000wide0000moov")]) {
     await writeFile(path, fake);
     await assert.rejects(assertMediaSignature(path, ".mov"), { code: "IMAGE_CONTENT_NOT_MEDIA" });
   }
 });
 
+function track(handler) {
+  return atom("trak", atom("mdia", atom("hdlr", Buffer.alloc(8), Buffer.from(handler))));
+}
+
 test("MP4 rejects audio-only tracks, accepts mixed tracks even with unknown dimensions", async () => {
   const path = await scratch("audio.mp4");
-  const track = (handler) => atom("trak", atom("mdia", atom("hdlr", Buffer.alloc(8), Buffer.from(handler))));
   const prefix = [atom("ftyp", Buffer.from("isom")), atom("mdat", Buffer.alloc(8192))];
   await writeFile(path, Buffer.concat([...prefix, atom("moov", track("soun"))]));
   await assert.rejects(assertMediaSignature(path, ".mp4"), { code: "IMAGE_CONTENT_NOT_MEDIA", statusCode: 400 });
   await writeFile(path, Buffer.concat([...prefix, atom("moov", track("soun"), track("vide"))]));
   await assertMediaSignature(path, ".mp4");
+});
+
+test("audio is conclusive only when all tracks and the entire index are readable", async () => {
+  const path = await scratch("partial.mp4");
+  const audio = track("soun");
+  for (const parts of [
+    [audio, Buffer.alloc(1)], [audio, track("vide").subarray(0, 10)], [audio, atom("trak")],
+    [atom("trak", atom("mdia")), audio], [track("????"), audio], [audio, atom("cmov", Buffer.alloc(8))],
+  ]) {
+    await writeFile(path, Buffer.concat([atom("ftyp", Buffer.from("isom")), atom("moov", ...parts)]));
+    assert.equal(await assertMediaSignature(path, ".mp4"), null);
+  }
+  await writeFile(path, Buffer.concat([atom("moov", audio), atom("moov", track("vide"))]));
+  assert.equal(await assertMediaSignature(path, ".mov"), null);
+});
+
+test("index read errors leave a recognized movie importable", async (t) => {
+  const path = await scratch("io.mp4");
+  await writeFile(path, Buffer.concat([
+    atom("ftyp", Buffer.from("isom")), atom("mdat", Buffer.alloc(8192)), atom("moov", track("vide")),
+  ]));
+  const file = await open(path, "r");
+  const prototype = Object.getPrototypeOf(file);
+  await file.close();
+  const read = prototype.read;
+  let failed = false;
+  t.mock.method(prototype, "read", async function (...args) {
+    if (args[3] > 0) {
+      failed = true;
+      throw new Error("index unavailable");
+    }
+    return read.apply(this, args);
+  });
+  assert.equal(await assertMediaSignature(path, ".mp4"), null);
+  assert.equal(failed, true);
 });
 
 function withPadding(bytes, count) {
@@ -77,7 +120,7 @@ test("padding around the former box limit preserves video metadata and never adm
   }
 });
 
-test("an exhausted scan is distinct from a missing index and cannot pass via ftyp", async () => {
+test("an exhausted scan is inconclusive even after an audio track", async () => {
   const path = await scratch("budget.mp4");
   const file = await open(path, "w+");
   try {
@@ -89,10 +132,61 @@ test("an exhausted scan is distinct from a missing index and cannot pass via fty
     assert.equal((await inspectMovie(file)).track, "unknown");
     await file.write(atom("free"));
     assert.equal((await inspectMovie(file)).track, "limit");
-    await assert.rejects(assertMediaSignature(path, ".mp4"), { code: "IMAGE_CONTENT_NOT_MEDIA" });
+    assert.equal(await assertMediaSignature(path, ".mp4"), null);
+    await writeFile(path, Buffer.concat([ftyp, atom("moov", track("soun"), padding, track("vide"))]));
+    assert.equal(await assertMediaSignature(path, ".mp4"), null);
   } finally {
     await file.close();
   }
+});
+
+test("a confirmed video returns immediately even with oversized trailing padding", async () => {
+  const path = await scratch("padded.mp4");
+  const movie = await readFile(join(import.meta.dirname, "fixtures", "video-metadata", "moov-late-72x128.mp4"));
+  const start = movie.indexOf("moov") - 4;
+  assert.equal(start + movie.readUInt32BE(start), movie.length);
+  const expected = { width: 72, height: 128, durationSeconds: 2 };
+  // The tail moov lets us grow its body without shifting any media chunks.
+  for (const padding of [Buffer.alloc(65_536 * 8).fill(atom("free")),
+    Buffer.alloc(1026 * 4096).fill(atom("free", Buffer.alloc(4088)))]) {
+    const bytes = Buffer.concat([movie, padding]);
+    bytes.writeUInt32BE(bytes.length - start, start);
+    await writeFile(path, bytes);
+    assert.deepEqual(await assertMediaSignature(path, ".mp4"), expected);
+    assert.deepEqual(readVideoMetadataFromFileSync(path), expected);
+    assert.deepEqual(readVideoMetadataFromBuffer(bytes), expected);
+  }
+  // No dimensions yet and no budget pressure. Even one more read is wrong.
+  const first = atom("moov", track("vide"), atom("free"));
+  const result = await inspectMovie({
+    stat: async () => ({ size: first.length }),
+    async read() { assert.fail("continued after vide"); },
+  }, first.subarray(0, -8));
+  assert.deepEqual(result, { track: "video", metadata: null });
+});
+
+test("SQLite accepts a MOV that exhausts the read budget before its video track", async (t) => {
+  const root = await scratch("project");
+  const store = createSqliteAssetStore({
+    projectRoot: root, managerDir: join(root, "manager"), libraryDir: join(root, "library"), initializeFreshLibrary: true,
+  });
+  t.after(() => store.close());
+  await store.ensureProject("default");
+  const path = join(root, "budget.mov");
+  const movie = await readFile(join(import.meta.dirname, "fixtures", "video-metadata", "sample-72x128.mov"));
+  const start = movie.indexOf("moov") - 4;
+  assert.equal(start + movie.readUInt32BE(start), movie.length);
+  const padding = Buffer.alloc(1025 * 4096).fill(atom("free", Buffer.alloc(4088)));
+  const bytes = Buffer.concat([movie.subarray(0, start + 8), padding, movie.subarray(start + 8)]);
+  bytes.writeUInt32BE(bytes.length - start, start);
+  for (const head of ["ftyp", "free"]) {
+    bytes.write(head, 4);
+    await writeFile(path, bytes);
+    assert.deepEqual(readVideoMetadataFromBuffer(bytes), { width: 72, height: 128, durationSeconds: 2 });
+    assert.equal(await assertMediaSignature(path, ".mov"), null);
+  }
+  const asset = await store.createAsset({ imagePath: path });
+  assert.ok(asset.id);
 });
 
 test("a moov larger than 64 MiB can still report a video track or rule it out", async () => {
@@ -170,6 +264,19 @@ test("cmov bounds the actual inflate output before checking its final length", (
   }
 });
 
+test("repeated cmov is inconclusive and never inflates a second index", (t) => {
+  const audio = compressedIndex(track("soun")).subarray(8);
+  const inflate = t.mock.method(zlib, "inflateSync");
+  syncBuiltinESMExports();
+  try {
+    assert.equal(readVideoMetadataFromBuffer(atom("moov", audio, audio)), null);
+    assert.equal(inflate.mock.callCount(), 1);
+  } finally {
+    inflate.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
 test("legacy QuickTime reads a zlib cmov while preserving real media data and chunk offsets", async () => {
   const path = await scratch("compressed.mov");
   const bytes = await readFile(join(import.meta.dirname, "fixtures", "video-metadata", "sample-72x128.mov"));
@@ -188,12 +295,16 @@ test("legacy QuickTime reads a zlib cmov while preserving real media data and ch
   }
   const audio = Buffer.from(index);
   audio.write("soun", audio.indexOf("vide", audio.indexOf("hdlr")));
+  await writeFile(path, Buffer.concat([payload, compressedIndex(audio)]));
+  await assert.rejects(assertMediaSignature(path, ".mov"), { code: "IMAGE_CONTENT_NOT_MEDIA" });
+  await writeFile(path, Buffer.concat([payload, compressedIndex(audio), compressedIndex(audio)]));
+  assert.equal(await assertMediaSignature(path, ".mov"), null);
   for (const broken of [
-    compressedIndex(audio), compressedIndex(index, 64 * 1024 * 1024 + 1),
+    compressedIndex(index, 64 * 1024 * 1024 + 1),
     compressedIndex(index, 10), compressedIndex(compressedIndex(index)), compressedIndex(index).subarray(0, -8),
   ]) {
     await writeFile(path, Buffer.concat([payload, broken]));
-    await assert.rejects(assertMediaSignature(path, ".mov"), { code: "IMAGE_CONTENT_NOT_MEDIA" });
+    assert.equal(await assertMediaSignature(path, ".mov"), null);
     assert.equal(await readVideoMetadataFromFile(path), null);
   }
 });
