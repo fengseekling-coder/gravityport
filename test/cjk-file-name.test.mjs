@@ -7,7 +7,7 @@
 // normalizeAssetMetadata re-sanitizes `asset` on every save.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -17,6 +17,7 @@ import { hasNonAsciiStem, sanitizeFileName } from "../lib/asset-file-name.mjs";
 import { createJsonAssetStore } from "../lib/asset-store.mjs";
 import { createSqliteAssetStore, sqliteDatabasePath } from "../lib/sqlite-asset-store.mjs";
 import { startMosaRuntime } from "../lib/mosa-runtime.mjs";
+import { appFragment } from "./helpers/app-fragment.mjs";
 import { deferTestPathRemoval } from "./test-cleanup.mjs";
 import { uniquePngBytes } from "./helpers/unique-image.mjs";
 
@@ -267,7 +268,9 @@ test("json: CJK imports keep the readable stem, ASCII stays <id>.png, replacemen
 
 // ─── 4) Frontend normalizeAsset ───────────────────────────────────────────────
 
-test("frontend normalizeAsset prefers display_name and falls back to the path's last segment", async (t) => {
+let adapter;
+async function loadAdapter() {
+  if (adapter) return adapter;
   const tempRoot = await mkdtemp(join(tmpdir(), "mosa-cjk-ui-"));
   deferTestPathRemoval(tempRoot, { recursive: true, force: true });
   const outDir = join(tempRoot, "out");
@@ -282,7 +285,54 @@ test("frontend normalizeAsset prefers display_name and falls back to the path's 
     "--esModuleInterop",
     "--skipLibCheck",
   ], { stdio: "pipe" });
-  const { normalizeAsset } = await import(pathToFileURL(join(outDir, "mosa-api.js")));
+  adapter = await import(pathToFileURL(join(outDir, "mosa-api.js")));
+  return adapter;
+}
+
+test("video replacement, duplicate and child version keep the original name for display, search and export", async (t) => {
+  const { normalizeAsset } = await loadAdapter();
+  const root = await mkdtemp(join(tmpdir(), "mosa-video-names-"));
+  deferTestPathRemoval(root, { recursive: true, force: true });
+  const generated = join(root, "generated-images");
+  await mkdir(generated);
+  const name = "Harbor-20241012.mp4";
+  const original = join(generated, name);
+  const replacement = join(generated, "other.mp4");
+  await copyFile(join(import.meta.dirname, "fixtures", "video-poster", "black-intro.mp4"), original);
+  await copyFile(join(import.meta.dirname, "fixtures", "video-metadata", "capture-72x128.mp4"), replacement);
+  const store = createSqliteAssetStore({
+    projectRoot: root, managerDir: join(root, "mosa"), libraryDir: join(root, "library"), initializeFreshLibrary: true,
+  });
+  t.after(() => store.close());
+  const first = await store.createAsset({ imagePath: original });
+  const fresh = await store.replaceAssetMedia("default", first.id, { imagePath: replacement });
+  const copy = await store.duplicateAsset("default", fresh.id);
+  const child = await store.createAssetVersion("default", fresh.id, { imagePath: original, version_change: "recut" });
+  const rows = [fresh, copy, child];
+  assert.equal(new Set([first, ...rows].map((row) => row.image_url)).size, 4);
+  const downloads = [];
+  const exportAsset = appFragment("  const exportAsset = ", "  const revealAssetPath = ", {
+    document: {
+      createElement: () => ({ click() { downloads.push([this.download, this.href]); }, remove() {} }),
+      body: { appendChild() {} },
+    },
+  }, "exportAsset");
+  for (const row of rows) exportAsset(normalizeAsset(row));
+  assert.deepEqual(rows.map((row) => row.display_name), [name, name, name]);
+  assert.deepEqual(downloads, rows.map((row) => [name, row.image_url]));
+  const cards = async (query) => (await store.listAssetPage({ projectId: "default", query, cardRows: true })).assets;
+  const hits = await cards(name);
+  assert.deepEqual(hits.map((row) => row.id).sort(), rows.map((row) => row.id).sort());
+  assert.deepEqual(hits.map((row) => row.display_name), [name, name, name]);
+  assert.deepEqual(await cards(first.id.split("-").at(-2)), []);
+
+  const replacedCopy = await store.replaceAssetMedia("default", copy.id, { imagePath: original });
+  assert.notEqual(replacedCopy.image_url, copy.image_url);
+  assert.equal(replacedCopy.display_name, name);
+});
+
+test("frontend normalizeAsset prefers display_name and falls back to the path's last segment", async () => {
+  const { normalizeAsset } = await loadAdapter();
 
   const withDisplay = normalizeAsset({ display_name: "cat.png", image_path: "/x/cat-mvr0cxl8-1a2b3c4d.png" });
   assert.equal(withDisplay.name, "cat.png");
