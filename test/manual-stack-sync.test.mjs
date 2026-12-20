@@ -176,3 +176,29 @@ test("reconcile also repairs an exhausted stale cursor if pagination won the rac
   if (readView().nextCursor) assert.equal((await page()).status, "merged");
   assert.deepEqual(ids(readView().cards), members.filter(id => id !== "id499"));
 });
+
+async function stackRequest(store, stackId, params) {
+  let result;
+  const res = { setHeader() {}, end(body) { result = JSON.parse(body); } };
+  await handleAssetRoute({
+    req: { method: "GET" }, res, context: { store },
+    url: new URL(`http://test.invalid/api/asset-stacks/${stackId}/assets?${params}`),
+  });
+  assert.equal(res.statusCode, 200);
+  return result;
+}
+
+test("one bounded stack card window can exceed 250 without raising ordinary page limits", async t => {
+  const members = Array.from({ length: 251 }, (_, i) => "id" + (500 - i));
+  const { store, stackId } = await fixture(t, members);
+  const page = await stackRequest(store, stackId, "fields=card&sort=manual&limit=99999");
+  assert.equal(page.assets.length, 251);
+  assert.equal(page.page.limit, 10000);
+  assert.equal(page.page.nextCursor, null);
+  assert.deepEqual(ids(page.assets), members);
+  const full = await stackRequest(store, stackId, "sort=manual&limit=99999");
+  assert.equal(full.assets.length, 250);
+  assert.ok(full.page.nextCursor);
+  const tail = await stackRequest(store, stackId, "fields=card&sort=manual&limit=99999&cursor=" + encodeURIComponent(full.page.nextCursor));
+  assert.equal(tail.page.limit, 250);
+});
