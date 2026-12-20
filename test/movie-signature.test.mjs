@@ -38,3 +38,13 @@ test("QuickTime accepts legacy atom orders and seeks past large media payloads",
     await assert.rejects(assertMediaSignature(path, ".mov"), { code: "IMAGE_CONTENT_NOT_MEDIA" });
   }
 });
+
+test("MP4 rejects audio-only tracks, accepts mixed tracks even with unknown dimensions", async () => {
+  const path = await scratch("audio.mp4");
+  const track = (handler) => atom("trak", atom("mdia", atom("hdlr", Buffer.alloc(8), Buffer.from(handler))));
+  const prefix = [atom("ftyp", Buffer.from("isom")), atom("mdat", Buffer.alloc(8192))];
+  await writeFile(path, Buffer.concat([...prefix, atom("moov", track("soun"))]));
+  await assert.rejects(assertMediaSignature(path, ".mp4"), { code: "IMAGE_CONTENT_NOT_MEDIA", statusCode: 400 });
+  await writeFile(path, Buffer.concat([...prefix, atom("moov", track("soun"), track("vide"))]));
+  await assertMediaSignature(path, ".mp4");
+});

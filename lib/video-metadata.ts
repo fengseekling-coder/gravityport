@@ -41,6 +41,8 @@ interface ParseContext {
   durationSeconds: number | null;
   videoWidth: number;
   videoHeight: number;
+  hasVideoTrack: boolean;
+  hasOtherTrack: boolean;
 }
 
 /**
@@ -51,18 +53,30 @@ export async function readVideoMetadataFromFile(filePath: string): Promise<Video
   let handle: FileHandle | null = null;
   try {
     handle = await open(filePath, "r");
-    const size = (await handle.stat()).size;
-    const moov = await locateMoovBox(handle, size);
-    if (!moov || moov.size < 8 || moov.size > MAX_MOOV_BYTES) return null;
-    const buffer = Buffer.alloc(moov.size);
-    const { bytesRead } = await handle.read(buffer, 0, moov.size, moov.offset);
-    if (bytesRead !== moov.size) return null;
-    return readVideoMetadataFromBuffer(buffer);
+    const buffer = await readMovieIndex(handle);
+    return buffer ? readVideoMetadataFromBuffer(buffer) : null;
   } catch {
     return null;
   } finally {
     await handle?.close().catch(() => {});
   }
+}
+
+async function readMovieIndex(handle: FileHandle): Promise<Buffer | null> {
+  const moov = await locateMoovBox(handle, (await handle.stat()).size);
+  if (!moov || moov.size < 8 || moov.size > MAX_MOOV_BYTES) return null;
+  const buffer = Buffer.alloc(moov.size);
+  const { bytesRead } = await handle.read(buffer, 0, moov.size, moov.offset);
+  return bytesRead === moov.size ? buffer : null;
+}
+
+// Missing dimensions are inconclusive. Only a parsed non-video handler
+// without any video handler proves the movie is not a video asset.
+export async function movieHasVideoTrack(handle: FileHandle): Promise<boolean | null> {
+  const buffer = await readMovieIndex(handle);
+  if (!buffer) return null;
+  const tracks = parseMovie((offset, length) => buffer.subarray(offset, offset + length), buffer.length);
+  return tracks.hasVideoTrack ? true : tracks.hasOtherTrack ? false : null;
 }
 
 /** In-memory variant with the same parsing rules. Accepts a whole file or just its moov. */
@@ -108,10 +122,17 @@ export function readVideoMetadataFromFileSync(filePath: string): VideoMetadata |
  * ever read.
  */
 function parseVideoMetadata(read: BoxReader, size: number): VideoMetadata | null {
-  const context: ParseContext = { durationSeconds: null, videoWidth: 0, videoHeight: 0 };
-  walkBoxes(read, 0, size, 0, context);
+  const context = parseMovie(read, size);
   if (context.videoWidth <= 0 || context.videoHeight <= 0) return null;
   return { width: context.videoWidth, height: context.videoHeight, durationSeconds: context.durationSeconds };
+}
+
+function parseMovie(read: BoxReader, size: number): ParseContext {
+  const context: ParseContext = {
+    durationSeconds: null, videoWidth: 0, videoHeight: 0, hasVideoTrack: false, hasOtherTrack: false,
+  };
+  walkBoxes(read, 0, size, 0, context);
+  return context;
 }
 
 function readBoxHeader(read: BoxReader, offset: number, end: number): BoxHeader | null {
@@ -170,8 +191,14 @@ function parseVideoTrack(read: BoxReader, start: number, end: number, context: P
         width = dimensions.width;
         height = dimensions.height;
       }
-    } else if (box.type === "mdia" && readHandlerType(read, box.contentStart, box.contentEnd) === "vide") {
-      isVideo = true;
+    } else if (box.type === "mdia") {
+      const handler = readHandlerType(read, box.contentStart, box.contentEnd);
+      if (handler === "vide") {
+        context.hasVideoTrack = true;
+        isVideo = true;
+      } else if (handler) {
+        context.hasOtherTrack = true;
+      }
     }
     offset += box.contentEnd - box.contentStart + box.headerSize;
   }
