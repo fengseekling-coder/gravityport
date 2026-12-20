@@ -71,10 +71,22 @@ function pinterestBrowseSource({ videoAssetId, videoUrl }) {
     const seededImage = seeded.find((asset) => asset.id !== videoAssetId);
     const image = seededImage?.thumbnail_url || seededImage?.image_url;
     if (!image) throw new Error('no seeded image url to stand in for Pin pictures');
+    const mac = navigator.platform.startsWith('Mac');
+    const command = mac ? { metaKey: true } : { ctrlKey: true };
+    const cutCard = q('.asset-card[data-asset-id="' + seededImage.id + '"]');
+    cutCard.click();
+    await waitFor(() => cutCard.classList.contains('asset-selected'), 'select a library image before cutting');
+    if (key({ key: 'x', ...command })) throw new Error('library cut was not handled');
+    await waitFor(() => /已剪切/.test(q('.toast')?.textContent), 'library cut armed');
 
     // Fake Pinterest API: connected, 4 boards (one private, one without cover, one empty
     // without cover that the list leaves out), 12 Pins.
     const dims = [[600, 900], [900, 600], [600, 600], [600, 800], [800, 600], [600, 900]];
+    const pinPicture = (i, size) => {
+      const url = new URL(image, location.href);
+      url.searchParams.set('fixture', 'p' + i + '-' + size);
+      return url.pathname + url.search;
+    };
     const pins = Array.from({ length: 12 }, (_, i) => ({
       id: 'p' + i,
       title: i % 3 === 0 ? 'Pin ' + i : '',
@@ -85,8 +97,8 @@ function pinterestBrowseSource({ videoAssetId, videoUrl }) {
       created_at: '',
       media_type: 'image',
       lead_media_type: 'image',
-      image: { url: image, width: dims[i % dims.length][0], height: dims[i % dims.length][1] },
-      thumbnail: { url: image, width: dims[i % dims.length][0], height: dims[i % dims.length][1] },
+      image: { url: pinPicture(i, 'full'), width: dims[i % dims.length][0], height: dims[i % dims.length][1] },
+      thumbnail: { url: pinPicture(i, 'thumb'), width: dims[i % dims.length][0], height: dims[i % dims.length][1] },
       video: null,
       video_cover_url: '',
     }));
@@ -253,18 +265,21 @@ function pinterestBrowseSource({ videoAssetId, videoUrl }) {
     await waitFor(() => qa('.pinterest-pin-column')[1].contains(selectedCard()), 'Right goes to the adjacent column');
     key({ key: 'ArrowLeft' });
     await waitFor(() => selectedCard()?.dataset.assetId === 'p0', 'Left returns to the first Pin');
-    const mac = navigator.platform.startsWith('Mac');
-    const copyKey = mac ? { key: 'c', metaKey: true } : { key: 'c', ctrlKey: true };
+    const copyKey = { key: 'c', ...command };
     const backKey = mac ? { key: '[', metaKey: true } : { key: 'ArrowLeft', altKey: true };
     const originalBridge = window.electronAPI;
     const copies = [];
     const fakeBridge = { writeClipboardRemoteImage: async (url) => { copies.push(url); return { ok: true }; } };
     window.electronAPI = fakeBridge;
+    q('.pinterest-pin-card[data-asset-id="p3"]').click();
+    await waitFor(() => selectedCard()?.dataset.assetId === 'p3', 'select a non-first Pin to copy');
     key(copyKey);
+    q('.pinterest-pin-card[data-asset-id="p6"]').click();
+    await waitFor(() => selectedCard()?.dataset.assetId === 'p6', 'change the selection before menu copy');
     window.dispatchEvent(new ClipboardEvent('copy', { bubbles: true, cancelable: true }));
-    if (copies.length !== 2 || copies.some(url => url !== pins[0].image.url)) throw new Error('Pin image copy via keyboard or desktop menu failed');
+    if (copies.length !== 2 || copies[0] !== pins[3].image.url || copies[1] !== pins[6].image.url) throw new Error('Pin copy targeted the wrong image: ' + copies);
     selectedCard().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
-    await waitFor(() => q('.image-viewer') && /Pin 0/.test(toolbarTitle()), 'Enter opens the selected Pin');
+    await waitFor(() => q('.image-viewer') && /Pin 6/.test(toolbarTitle()), 'Enter opens the selected Pin');
     key(copyKey);
     if (copies.length !== 2) throw new Error('grid copy shortcut ran in the viewer');
     window.electronAPI = originalBridge;
@@ -451,7 +466,9 @@ function pinterestBrowseSource({ videoAssetId, videoUrl }) {
     // end and the message flickers; only 重试 asks once more.
     refuseBoards = true;
     navButton('所有素材').click();
-    await waitFor(() => !q('.pinterest-view'), 'left Pinterest');
+    await waitFor(() => !q('.pinterest-view') && qa('.asset-card').length === 3 && !q('.asset-card')?.closest('[inert]'), 'left Pinterest for the live library');
+    // A pending internal cut consumes keydown. A synthetic key cannot invoke native paste.
+    if (!key({ key: 'v', ...command })) throw new Error('Pin copy left the previous library cut active');
     const boardCallsBefore = pinterestCalls.filter((path) => path === '/api/pinterest/boards').length;
     const boardCalls = () => pinterestCalls.filter((path) => path === '/api/pinterest/boards').length - boardCallsBefore;
     const refusal = () => /Pinterest 未允许读取此账号。个人账号需先转为企业账号。/.test(q('.pinterest-error-text')?.textContent || '');

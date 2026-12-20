@@ -5666,10 +5666,12 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       const url = pin.image?.url || pin.thumbnail?.url
       const copy = desktopAPI()?.writeClipboardRemoteImage
       if (!url || !copy) return
+      cutIdsRef.current = []
       takeClipboardTurn()
       copy(url).then(result => notify(result?.ok ? "已复制图片" : "无法复制图片")).catch(() => notify("无法复制图片"))
     }
     else if (id === "pinterest-copy-pin-link") {
+      cutIdsRef.current = []
       writeText(pin.pin_url).then(() => notify("已复制 Pin 链接")).catch(() => notify("无法复制链接"))
     }
   }
