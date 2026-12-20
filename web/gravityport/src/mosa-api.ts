@@ -1,4 +1,4 @@
-import { isVideoUrl } from "./original-display.js"
+import { isVideoPath, isVideoUrl } from "./original-display.js"
 import { describeError } from "./error-messages.js"
 import type { ExtractedVideoPoster } from "./video-poster.js"
 
@@ -384,9 +384,7 @@ export function normalizeAsset(input: JsonValue, project = "default", options: {
     name: String(input.name || input.title || input.display_name || path.split(/[\\/]/).pop() || input.id || ""),
     favorite: input.favorite === true,
     width, height,
-    // Task 413: the video list mirrors VIDEO_EXTENSIONS in lib/library-location.mjs
-    // (the single source; renderer code must not import lib/) — .mkv joined it there.
-    mediaKind: kind === "video" || (isVideoUrl(path) && kind !== "image") ? "video" : "image",
+    mediaKind: kind === "video" || (kind !== "image" && (path ? isVideoPath(path) : isVideoUrl(image_url))) ? "video" : "image",
     animated: assetIsAnimated(fields, path),
     image_url,
     thumbnail_url: String(input.thumbnail_url || image_url),

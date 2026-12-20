@@ -9,6 +9,16 @@ export function isVideoUrl(url: string | null | undefined): boolean {
   return !!url && mediaType(url).startsWith("video/")
 }
 
+// image_path is normally a native path. A # or ? can be part of a folder
+// or file name, including the Windows extended path prefix. Prefer the
+// final suffix, then allow a relative URL with a query or fragment.
+export function isVideoPath(path: string): boolean {
+  if (/^(?:https?|file):\/\//i.test(path)) return isVideoUrl(path)
+  const name = path.split(/[\\/]/).pop() || ""
+  const ext = /\.[a-z0-9]+$/i.exec(name)?.[0]
+  return ext ? !!mediaMimeTypes[ext.toLowerCase()]?.startsWith("video/") : isVideoUrl(name)
+}
+
 // Chromium cannot decode these originals. Keep the generated preview.
 const previewOnly = new Set(["image/tiff", "image/heic", "image/heif"])
 
