@@ -3,7 +3,9 @@ import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { Readable } from "node:stream";
 import test, { before } from "node:test";
+import { handleAssetRoute } from "../lib/api/asset-routes.mjs";
 import { createSqliteAssetStore } from "../lib/sqlite-asset-store.mjs";
 import { deferTestPathRemoval } from "./test-cleanup.mjs";
 import { appFragment } from "./helpers/app-fragment.mjs";
@@ -11,7 +13,7 @@ import { appFragment } from "./helpers/app-fragment.mjs";
 const root = resolve(import.meta.dirname, "..");
 const project = "default";
 const ids = rows => rows.map(row => row.id);
-let createLibrarySync;
+let createLibrarySync, parseRevisionCounter, gallery;
 before(async () => {
   const out = await mkdtemp(join(tmpdir(), "gp-stack-sync-js-"));
   deferTestPathRemoval(out, { recursive: true, force: true });
@@ -19,7 +21,8 @@ before(async () => {
     join(root, "web/gravityport/src/library-sync.ts"), "--outDir", out,
     "--module", "commonjs", "--target", "es2022", "--skipLibCheck",
   ]);
-  ({ createLibrarySync } = await import(join(out, "library-sync.js")));
+  ({ createLibrarySync, parseRevisionCounter } = await import(join(out, "library-sync.js")));
+  gallery = await import(join(out, "gallery-reconcile.js"));
 });
 
 async function fixture(t, members, auto = false, limit = 100) {
@@ -50,14 +53,18 @@ async function fixture(t, members, auto = false, limit = 100) {
   const gallerySort = buildQuery().sort;
   appFragment("syncViewProviderRef.current = ():", "syncHooksRef.current =", { ...scope, gallerySort }, "null");
   const readView = scope.syncViewProviderRef.current;
-  const page = async cursor => {
-    const query = buildQuery(cursor);
+  const fetchAssetPage = async (query, { cursor } = {}) => {
     assert.equal(query.sort, "manual");
-    const result = await store.listAssetStackAssets(query.project, query.stackId, { sort: query.sort, cursor: query.cursor, limit, cardRows: true });
-    scope.assetsRef.current = cursor ? [...scope.assetsRef.current, ...result.assets] : result.assets;
-    scope.nextCursorRef.current = result.page.nextCursor;
+    assert.equal(query.cursor, cursor);
+    const result = await store.listAssetStackAssets(query.project, query.stackId, { sort: query.sort, cursor, limit, cardRows: true });
+    return { assets: result.assets, ...result.page, revision: await store.libraryRevision() };
   };
-  await page();
+  const firstPage = async () => {
+    const result = await fetchAssetPage(buildQuery());
+    scope.assetsRef.current = result.assets;
+    scope.nextCursorRef.current = result.nextCursor;
+  };
+  await firstPage();
   const fallbacks = [];
   const reorderDuringRead = [];
   const sync = createLibrarySync({
@@ -77,6 +84,14 @@ async function fixture(t, members, auto = false, limit = 100) {
   });
   t.after(() => sync.dispose());
   await sync.ensureBaseline(project);
+  const page = appFragment("const loadNextPage =", "const fetchNextPage =", {
+    ...scope, buildQuery, fetchAssetPage, parseRevisionCounter,
+    mergeNextPage: gallery.mergeNextPage, pageTotalIsCurrent: gallery.pageTotalIsCurrent,
+    librarySyncRef: { current: sync }, readMutationState: () => ({ epoch: 0 }),
+    loadingMoreRef: {}, galleryLoadingRef: {}, paginationAbortRef: {}, removedLocallyRef: { current: new Set() },
+    setLoadingMore() {}, setAssets() {}, setNextCursor() {}, setPageTotal() {},
+    notify: assert.fail, errorMessage: error => error.message, language: "zh",
+  }, "loadNextPage");
   const reconcile = async () => {
     assert.equal(readView().query.sort, "manual");
     sync.schedule();
@@ -86,7 +101,7 @@ async function fixture(t, members, auto = false, limit = 100) {
     if (fallbacks.length) {
       assert.deepEqual(fallbacks.splice(0), ["stack-window"]);
       await sync.ensureBaseline(project);
-      await page();
+      await firstPage();
     }
   };
   return { store, stackId, add, reconcile, readView, page, reorderDuringRead, sync };
@@ -126,7 +141,13 @@ test("an insertion into an unlocked automatic stack shifts existing positions", 
 
 test("a stale permutation cannot overwrite a newer order with the very same members", async t => {
   const { store, stackId } = await fixture(t, ["A", "Z", "B"]);
-  await assert.rejects(store.reorderAssetStack(project, stackId, ["B", "A", "Z"], ["A", "B", "Z"]), { code: "STACK_ORDER_MISMATCH" });
+  const body = { projectId: project, assetIds: ["B", "A", "Z"], expectedIds: ["A", "B", "Z"] };
+  const req = Object.assign(Readable.from([Buffer.from(JSON.stringify(body))]), {
+    method: "PATCH", headers: { "content-type": "application/json" },
+  });
+  await assert.rejects(handleAssetRoute({
+    req, res: {}, url: new URL(`http://test.invalid/api/asset-stacks/${stackId}/order`), context: { store },
+  }), { code: "STACK_ORDER_MISMATCH" });
   assert.deepEqual(ids((await store.listAssetStackAssets(project, stackId)).assets), ["A", "Z", "B"]);
 });
 
@@ -137,7 +158,7 @@ test("manual pagination refreshes the cursor when the next row moves onto its bo
   await store.removeAssetsFromStack(project, stackId, ["id499"]);
   await reconcile();
   assert.ok(readView().nextCursor);
-  await page(readView().nextCursor);
+  assert.equal((await page()).status, "merged");
   assert.equal(readView().nextCursor, null);
   assert.deepEqual(ids(readView().cards), members.filter(id => id !== "id499"));
 });
@@ -146,9 +167,9 @@ test("reconcile also repairs an exhausted stale cursor if pagination won the rac
   const members = ["id500", "id499", "id498", "id497", "id496"];
   const { store, stackId, reconcile, readView, page } = await fixture(t, members, false, 3);
   await store.removeAssetsFromStack(project, stackId, ["id499"]);
-  await page(readView().nextCursor);
+  assert.equal((await page()).status, "merged");
   assert.equal(readView().nextCursor, null);
   await reconcile();
-  if (readView().nextCursor) await page(readView().nextCursor);
+  if (readView().nextCursor) assert.equal((await page()).status, "merged");
   assert.deepEqual(ids(readView().cards), members.filter(id => id !== "id499"));
 });
