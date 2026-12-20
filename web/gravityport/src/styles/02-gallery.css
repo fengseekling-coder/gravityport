@@ -796,3 +796,15 @@ html[lang="en"] .version-compare-fields > div { grid-template-columns: 68px 1fr 
     min-height: var(--space-10);
   }
 }/*Sidebar navigation: quiet rows, one clear current destination.*/
+
+.asset-card .video-unavailable {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: var(--space-2);
+  color: var(--ui-muted);
+  font-size: var(--type-body-size);
+  text-align: center;
+  pointer-events: none;
+}

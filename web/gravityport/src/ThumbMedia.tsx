@@ -19,14 +19,16 @@ export function isVideoUrl(url: string | null | undefined): boolean {
 // every original; a pressed pointer (drag, marquee) never triggers playback.
 const MOTION_HOVER_DELAY_MS = 150
 
-export function ThumbMedia({ src, motionSrc, motionKind, ...img }: {
+export function ThumbMedia({ src, motionSrc, motionKind, unavailableLabel, ...img }: {
   src: string
   motionSrc?: string
   motionKind?: "image" | "video"
+  unavailableLabel?: string
 } & React.ImgHTMLAttributes<HTMLImageElement>) {
   const mediaRef = useRef<HTMLImageElement | HTMLVideoElement | null>(null)
   const hoverTimer = useRef<number | null>(null)
   const motionImage = useRef<HTMLImageElement | null>(null)
+  const [failedVideo, setFailedVideo] = useState<string | null>(null)
   const [hovering, setHovering] = useState(false)
   const [motionLoaded, setMotionLoaded] = useState(false)
 
@@ -111,6 +113,7 @@ export function ThumbMedia({ src, motionSrc, motionKind, ...img }: {
         muted
         loop
         playsInline
+        onError={stopMotion}
         autoPlay
         preload="auto"
         aria-hidden="true"
@@ -121,7 +124,12 @@ export function ThumbMedia({ src, motionSrc, motionKind, ...img }: {
     : null
 
   if (isVideoUrl(src)) {
-    return <video ref={mediaRef as React.RefObject<HTMLVideoElement>} className={img.className} src={src.includes("#") ? src : `${src}#t=0.1`} muted playsInline preload="metadata" tabIndex={-1} aria-hidden="true" draggable={false} />
+    if (failedVideo === src) {
+      return <div className={img.className}>{unavailableLabel && <span className="video-unavailable">{unavailableLabel}</span>}</div>
+    }
+    return <video key={src} onError={() => setFailedVideo(src)} onLoadedMetadata={event => {
+      if (!event.currentTarget.videoWidth) setFailedVideo(src)
+    }} ref={mediaRef as React.RefObject<HTMLVideoElement>} className={img.className} src={src.includes("#") ? src : `${src}#t=0.1`} muted playsInline preload="metadata" tabIndex={-1} aria-hidden="true" draggable={false} />
   }
 
   // Undisplayable original standing in for a missing derivative (task 413):

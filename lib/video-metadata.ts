@@ -203,7 +203,8 @@ async function locateMoovBox(handle: FileHandle, size: number): Promise<{ offset
     return bytesRead === length ? buffer : null;
   };
   let offset = 0;
-  while (offset + 8 <= size) {
+  // Bound positioned reads on malformed files with endless tiny boxes.
+  for (let count = 0; count < 1024 && offset + 8 <= size; count++) {
     const header = await readAt(offset, 8);
     if (!header) return null;
     let boxSize = header.readUInt32BE(0);
@@ -217,7 +218,7 @@ async function locateMoovBox(handle: FileHandle, size: number): Promise<{ offset
     } else if (boxSize === 0) {
       boxSize = size - offset;
     }
-    if (boxSize < headerSize) return null;
+    if (!Number.isSafeInteger(boxSize) || boxSize < headerSize || boxSize > size - offset) return null;
     if (type === "moov") {
       return { offset: offset + headerSize, size: Math.min(boxSize - headerSize, size - offset - headerSize) };
     }
