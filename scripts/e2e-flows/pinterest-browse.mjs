@@ -212,7 +212,50 @@ function pinterestBrowseSource({ videoAssetId, videoUrl }) {
     await waitFor(() => qa('.pinterest-pin-card.asset-selected').length === 1 && q('.details') && !/Pin 0|First line/.test(q('.details').innerText), 'selection moves to another Pin and reopens right column');
 
     // 4. Double click: shared viewer, "i / N" in the top bar.
-    qa('.pinterest-pin-card')[0].dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }));
+    // Hold the viewer decodes independently to see the card → thumb → preview
+    // handoff even with cached fixtures. Detached decodes are real warm-ups.
+    const firstCard = () => q('.pinterest-pin-card[data-asset-id="p0"]');
+    await firstCard().querySelector('img').decode();
+    const nativeDecode = HTMLImageElement.prototype.decode;
+    const warmed = [];
+    let releaseThumb, releasePreview;
+    const thumbGate = new Promise(resolve => { releaseThumb = resolve; });
+    const previewGate = new Promise(resolve => { releasePreview = resolve; });
+    HTMLImageElement.prototype.decode = async function () {
+      const url = this.getAttribute('src');
+      const warming = !this.isConnected;
+      await nativeDecode.call(this);
+      if (warming) warmed.push(url);
+      else if (this.matches('img.viewer-underlay')) await thumbGate;
+      else if (this.matches('img.viewer-image')) await previewGate;
+    };
+    const visible = (node) => node && node.getBoundingClientRect().width > 0 && getComputedStyle(node).visibility === 'visible';
+    const cardFrame = () => q('.image-viewer canvas.viewer-card');
+    const thumb = () => q('.image-viewer img.viewer-underlay');
+    const preview = () => q('.image-viewer img.viewer-image');
+    const expectedWarm = [pins[1].image.url, pins[1].thumbnail.url, pins[2].thumbnail.url];
+    try {
+      firstCard().dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }));
+      await waitFor(() => visible(cardFrame()) && !visible(thumb()) && !visible(preview()), 'Pin card holds the first frame');
+      if (!cardFrame().getContext('2d').getImageData(0, 0, 1, 1).data[3]) throw new Error('empty Pin card frame');
+      releaseThumb();
+      await waitFor(() => !cardFrame() && visible(thumb()) && thumb().getAttribute('src') === pins[0].thumbnail.url && !visible(preview()), 'Pin thumbnail takes over');
+      releasePreview();
+      await waitFor(() => !thumb() && visible(preview()) && preview().getAttribute('src') === pins[0].image.url, 'Pin preview replaces its thumbnail');
+      await waitFor(() => expectedWarm.every(url => warmed.includes(url)), 'decoded adjacent Pin and two thumbnails');
+
+      // Reopening the same Pin must decode each neighbour again. Retaining
+      // the old viewer's warm-up map would suppress these new requests.
+      key({ key: 'Escape' });
+      await waitFor(() => !q('.image-viewer') && firstCard(), 'Pin grid restored after warming');
+      warmed.length = 0;
+      firstCard().dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }));
+      await waitFor(() => expectedWarm.every(url => warmed.includes(url)), 'Esc released all warmed Pins');
+    } finally {
+      HTMLImageElement.prototype.decode = nativeDecode;
+      releaseThumb();
+      releasePreview();
+    }
     await waitFor(() => q('.image-viewer') && /1 \\/ 12/.test(toolbarTitle()), 'viewer with 1 / 12');
     if (q('.pinterest-pin-card')) throw new Error('Pin grid still mounted under the viewer');
     const viewerPicture = q('.image-viewer .viewer-stage img.viewer-image');

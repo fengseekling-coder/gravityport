@@ -36,6 +36,7 @@ import { PinterestBusinessNote, PinterestConvertLink } from "./pinterest-links.j
 import type { Language } from "./i18n.js";
 import Icon from "./Icon";
 import ImageViewer from "./ImageViewer";
+import { clearWarmedViewerPreviews } from "./viewer-preload.js";
 import "./pinterest.css";
 
 type BoardsPager = ReturnType<typeof createPinterestPager<PinterestBoard>>;
@@ -692,6 +693,11 @@ export const PinterestView = forwardRef<PinterestViewHandle, PinterestViewProps>
   const pinColumns = useMemo(() => layoutPinColumns(pins, columns, columnWidth), [pins, columns, columnWidth]);
   const selectedIndex = selectedPinId ? pins.findIndex((pin) => pin.id === selectedPinId) : -1;
   const selectedPin = selectedIndex >= 0 ? pins[selectedIndex] : null;
+  // Keep neighbours across page turns, but release them on close or unmount.
+  const viewerOpen = Boolean(board && viewing && selectedPin);
+  useEffect(() => {
+    if (viewerOpen) return clearWarmedViewerPreviews;
+  }, [viewerOpen]);
 
   // Like the main gallery, a board always has a focused Pin: the first one once
   // the list loads, so the right column is there from the start and clicking
