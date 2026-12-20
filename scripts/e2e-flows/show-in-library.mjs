@@ -29,7 +29,7 @@ export async function run(ctx) {
     return await ctx.runInPage(server, `(async () => {
       ${PAGE_WAIT_SOURCE}
       const { cover, target, loose, size } = ${JSON.stringify(ids)};
-      const expected = ${JSON.stringify([paths.get(loose), paths.get(ids.target)])};
+      const expected = ${JSON.stringify([paths.get(ids.loose), paths.get(ids.target)])};
       const grid = () => document.querySelector('.asset-grid');
       const card = id => grid()?.querySelector('.asset-card[data-asset-id="' + id + '"]');
       const stack = () => card(cover)?.querySelector('.stack-mark');
@@ -78,9 +78,12 @@ export async function run(ctx) {
         const button = menuItem(label);
         const hint = button?.querySelector('small[data-shortcut]');
         const expected = key === 'Delete' ? key : (mac ? '⌘' : 'Ctrl+') + key;
-        if (!hint || getComputedStyle(hint, '::after').content !== JSON.stringify(expected)
-          || getComputedStyle(hint).visibility !== 'visible' || !hint.offsetWidth
-          || hint.getBoundingClientRect().left < button.querySelector('span').getBoundingClientRect().right) {
+        const content = hint && getComputedStyle(hint, '::after').content;
+        const box = hint?.getBoundingClientRect();
+        if (hint?.dataset.shortcut !== expected || ![JSON.stringify(expected), 'attr(data-shortcut)'].includes(content)
+          || getComputedStyle(hint).visibility !== 'visible' || !box.width
+          || box.left < button.querySelector('span:not(.menu-icon-slot)').getBoundingClientRect().right
+          || box.right > button.getBoundingClientRect().right + 1) {
           throw new Error('shortcut not rendered beside ' + label + ': ' + expected);
         }
       };
