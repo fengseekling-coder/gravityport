@@ -19,11 +19,11 @@ const CONTROLS_GAP = 16
 
 /** What an inner viewer hands the wrapper as it goes away. `null`: nothing of it
  * was ever really on screen, so the held layer keeps what was shown before.
- * Otherwise exactly the layer that was on screen: its picture, card picture or
- * thumbnail element (moved over as it is), a video (its current frame is
- * drawn), or nothing (an error message, an asset without a file, a picture
- * too thin to be worth holding), which empties the layer so an older picture
- * can never come back. */
+ * Otherwise exactly the layer that was on screen: its picture, card picture,
+ * thumbnail or video poster element (moved over as it is), a video (its
+ * current frame is drawn), or nothing (an error message, an asset without a
+ * file, a picture too thin to be worth holding), which empties the layer so an
+ * older picture can never come back. */
 type ViewerLeaving =
   | { kind: "element"; element: HTMLElement | null }
   | { kind: "video"; video: HTMLVideoElement | null }
@@ -31,10 +31,27 @@ type ViewerLeaving =
 
 /** The one layer of an asset that is on screen: "none" until something of it
  * really shows. `layer !== "none"` is THE display fact: it releases the held
- * frame, lets a delete act on the asset, and says what a flip hands on. */
-type ViewerLayer = "none" | "empty" | "failure" | "video" | "card" | "thumb" | "image"
+ * frame, lets a delete act on the asset, and says what a flip hands on.
+ * "poster": a video's poster (the caller's still) before its first frame. */
+type ViewerLayer = "none" | "empty" | "failure" | "video" | "poster" | "card" | "thumb" | "image"
 
-function ImageViewerInner({ viewerKey, holding, onDisplayed, onHoldable, onGone, width, height, src, originalSrc, isVideo, animated, language, disabled, fullscreen, onNavigate, onToggleFullscreen, onContextMenu, onOpenLocation, message, openLocationLabel, thumbSrc, thumbSrcSet, thumbSizes, prefetchSrcs }: {
+/** The caller's own failure wording (a source that is not a library file):
+ * replaces the library wording and its HEAD probe. An action button is drawn
+ * only when both a label and a handler are given. */
+type ViewerFailure = { text: string; actionLabel?: string; onAction?: () => void }
+
+/** The stage's failure state (DESIGN.md empty-state shape): icon, one
+ * sentence, and one button only when it has both a label and an action, so
+ * the stage never shows an empty button. */
+export function ViewerMissing({ text, actionLabel, onAction }: ViewerFailure) {
+  return <div className="viewer-missing" role="status">
+    <Icon name="image" size={32} />
+    <p>{text}</p>
+    {actionLabel && onAction ? <button onClick={onAction}>{actionLabel}</button> : null}
+  </div>
+}
+
+function ImageViewerInner({ viewerKey, holding, onDisplayed, onHoldable, onGone, width, height, src, originalSrc, isVideo, animated, language, disabled, fullscreen, onNavigate, onToggleFullscreen, onContextMenu, onOpenLocation, message, openLocationLabel, thumbSrc, thumbSrcSet, thumbSizes, prefetchSrcs, posterSrc, failure, notice }: {
   /** The previous asset's last frame, drawn over this viewer until its own picture has painted. */
   viewerKey: string | undefined
   /** A previous picture is being held over this viewer: no placeholder or loading hint is drawn under it. */
@@ -53,10 +70,11 @@ function ImageViewerInner({ viewerKey, holding, onDisplayed, onHoldable, onGone,
   onNavigate: (direction: number) => void
   onToggleFullscreen: () => void
   onContextMenu: (x: number, y: number) => void
-  onOpenLocation: () => void
+  /** The failure state's button (a library file's location); no button without both. */
+  onOpenLocation?: () => void
   message: string
   /** 任务 359（EMPTY-11b）：按平台给「在访达/文件资源管理器中显示」，由 App 传入。 */
-  openLocationLabel: string
+  openLocationLabel?: string
   /** A small rendition of this picture that is already in the browser cache
    * (the grid card's thumbnail). It sits under the image until the preview has
    * decoded, so paging shows a soft picture instead of an empty frame. */
@@ -67,9 +85,21 @@ function ImageViewerInner({ viewerKey, holding, onDisplayed, onHoldable, onGone,
   /** Previews of the neighbouring assets to decode ahead once this one is on
    * screen, so the next arrow-key flip lands on a sharp picture at once. */
   prefetchSrcs?: (string | ViewerWarmItem)[]
+  /** A still shown in the video box until the first frame (the grid card's
+   * picture). Once decoded it counts as on screen: the previous asset's held
+   * frame goes, so a stalled video never leaves the last asset's picture up. */
+  posterSrc?: string
+  /** Failure wording for a source that is not a library file (see ViewerFailure). */
+  failure?: ViewerFailure
+  /** A standing note about what is shown, drawn above the zoom bar and outside
+   * the media. Shown only in fit, which keeps the media clear of it; any zoom
+   * fades it out, so it never lies on the media. */
+  notice?: { text: string }
 }) {
   const stage = useRef<HTMLDivElement>(null)
   const controlsBar = useRef<HTMLDivElement>(null)
+  const noticeBar = useRef<HTMLDivElement>(null)
+  const noticeText = notice?.text || ""
   const drag = useRef<{ x: number; y: number; panX: number; panY: number } | null>(null)
   const [size, setSize] = useState({ width: 0, height: 0 })
   const [manualScale, setManualScale] = useState<number | null>(null)
@@ -102,14 +132,16 @@ function ImageViewerInner({ viewerKey, holding, onDisplayed, onHoldable, onGone,
   // the stage says which one happened instead of always "file not found".
   const [errorProbe, setErrorProbe] = useState<{ src: string; undecodable: boolean } | null>(null)
   useEffect(() => { setErrorProbe(null) }, [src])
+  // A caller's own failure wording needs no probe (its source is not a library file).
+  const ownFailure = Boolean(failure)
   useEffect(() => {
-    if (!mediaError || !displaySrc) return
+    if (!mediaError || !displaySrc || ownFailure) return
     let cancelled = false
     fetch(displaySrc, { method: "HEAD", credentials: "same-origin" })
       .then((response) => { if (!cancelled) setErrorProbe({ src: displaySrc, undecodable: response.ok }) })
       .catch(() => { if (!cancelled) setErrorProbe({ src: displaySrc, undecodable: false }) })
     return () => { cancelled = true }
-  }, [mediaError, displaySrc])
+  }, [mediaError, displaySrc, ownFailure])
   const previewEdge = previewMeasure && previewMeasure.src === src ? previewMeasure.edge : 0
   // The measured size belongs to this asset (the viewer remounts per asset), so
   // it survives the preview giving way to the original: a picture that has been
@@ -225,16 +257,27 @@ function ImageViewerInner({ viewerKey, holding, onDisplayed, onHoldable, onGone,
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
   // A video counts with its first presentable frame (loadeddata).
   const [videoFramed, setVideoFramed] = useState(false)
+  // A video with a poster (a remote video, which may take long or stall) counts
+  // as soon as its poster has decoded: the poster is drawn as an underlay
+  // element of its own (decoded, measurable, handed on like the thumbnail),
+  // and the video above it stays transparent until its first frame. The
+  // video's own poster attribute paints the same picture over the underlay, so
+  // the first frame replaces it without a gap. Without a poster (library
+  // videos) the previous frame stays until the first frame, as before.
+  const posterRef = useRef<HTMLImageElement>(null)
+  const [posterDone, setPosterDone] = useState(false)
+  const showPoster = Boolean(isVideo && posterSrc) && !videoFramed && !mediaError
   // THE display fact. What of this asset is on screen right now, one layer:
   // the failure message (a generic wording the moment the media fails; the
-  // reason refines it later), an asset without a file, a video's first frame,
-  // the copied card picture, the thumbnail, or the decoded picture. It decides
-  // together, in one report, that the held frame goes and that the asset may
-  // be acted on. How big the picture is plays no part: a sliver is shown like
-  // any picture (its size only decides whether it is worth handing on).
+  // reason refines it later), an asset without a file, a video's first frame
+  // or its decoded poster, the copied card picture, the thumbnail, or the
+  // decoded picture. It decides together, in one report, that the held frame
+  // goes and that the asset may be acted on. How big the picture is plays no
+  // part: a sliver is shown like any picture (its size only decides whether it
+  // is worth handing on).
   const layer: ViewerLayer = !src ? "empty"
     : mediaError ? "failure"
-      : isVideo ? (videoFramed ? "video" : "none")
+      : isVideo ? (videoFramed ? "video" : showPoster && posterDone && sizeKnown ? "poster" : "none")
         : imageShown ? "image"
           : showCard && sizeKnown ? "card"
             : showThumb && underlayDone && sizeKnown ? "thumb" : "none"
@@ -260,7 +303,7 @@ function ImageViewerInner({ viewerKey, holding, onDisplayed, onHoldable, onGone,
     onGone(viewerKey, shown === "none" ? null
       : shown === "empty" || shown === "failure" ? { kind: "empty" }
         : shown === "video" ? { kind: "video", video: videoRef.current }
-          : { kind: "element", element: shown === "image" ? imageRef.current : shown === "card" ? cardCanvas.current : thumbRef.current })
+          : { kind: "element", element: shown === "image" ? imageRef.current : shown === "card" ? cardCanvas.current : shown === "poster" ? posterRef.current : thumbRef.current })
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
   // Once this picture is on screen, decode the neighbours' pictures ahead.
   const prefetchKey = JSON.stringify(prefetchSrcs ?? [])
@@ -360,10 +403,13 @@ function ImageViewerInner({ viewerKey, holding, onDisplayed, onHoldable, onGone,
     const stageElement = stage.current
     const controlsElement = controlsBar.current
     if (!stageElement || !controlsElement) return
+    // A notice sits above the zoom bar: fit ends above the higher of the two,
+    // so the note never covers the picture.
+    const noticeElement = noticeBar.current
     const measure = () => {
       const stageRect = stageElement.getBoundingClientRect()
-      const controlsRect = controlsElement.getBoundingClientRect()
-      const bottomEdge = controlsRect.top - stageRect.top - CONTROLS_GAP
+      const barTop = Math.min(controlsElement.getBoundingClientRect().top, noticeElement ? noticeElement.getBoundingClientRect().top : Infinity)
+      const bottomEdge = barTop - stageRect.top - CONTROLS_GAP
       if (!(bottomEdge > 0)) return
       const next = { height: bottomEdge - FIT_PAD_TOP, lift: (FIT_PAD_TOP - (stageRect.height - bottomEdge)) / 2 }
       setFitBox(old => old && old.height === next.height && old.lift === next.lift ? old : next)
@@ -372,8 +418,9 @@ function ImageViewerInner({ viewerKey, holding, onDisplayed, onHoldable, onGone,
     const observer = new ResizeObserver(measure)
     observer.observe(stageElement)
     observer.observe(controlsElement)
+    if (noticeElement) observer.observe(noticeElement)
     return () => observer.disconnect()
-  }, [])
+  }, [noticeText])
   useEffect(() => {
     // This Chromium build still renders the media controls' fullscreen button
     // despite controlsList="nofullscreen". The app's own 全屏 is CSS-only, so
@@ -473,17 +520,27 @@ function ImageViewerInner({ viewerKey, holding, onDisplayed, onHoldable, onGone,
         // The failure is on screen the moment the media fails, in a general
         // wording; the HEAD probe then says which one happened (present but
         // undecodable, or gone) and only the wording changes, never the place.
-        ? <div className="viewer-missing" role="status">
-          <Icon name="image" size={32} />
-          <p>{errorProbe && errorProbe.src === displaySrc
-            ? errorProbe.undecodable
-              ? tr(isVideo ? "这个视频的编码 App 播放不了" : "这个文件 App 显示不了")
-              : tr("找不到原始文件")
-            : tr("这个素材暂时显示不了")}</p>
-          <button onClick={onOpenLocation}>{openLocationLabel}</button>
-        </div>
+        // A caller's own failure wording replaces all of that.
+        ? failure
+          ? <ViewerMissing text={failure.text} actionLabel={failure.actionLabel} onAction={failure.onAction} />
+          : <ViewerMissing
+            text={errorProbe && errorProbe.src === displaySrc
+              ? errorProbe.undecodable
+                ? tr(isVideo ? "这个视频的编码 App 播放不了" : "这个文件 App 显示不了")
+                : tr("找不到原始文件")
+              : tr("这个素材暂时显示不了")}
+            actionLabel={openLocationLabel}
+            onAction={onOpenLocation} />
         : src && isVideo
-          ? <video ref={videoRef} className="viewer-image" src={src} controls autoPlay loop controlsList="nofullscreen nodownload noremoteplayback" disablePictureInPicture onLoadedMetadata={event => probeSize(event.currentTarget)} onLoadedData={() => setVideoFramed(true)} onError={() => setMediaError(true)} style={{ width: usedWidth * scale, height: usedHeight * scale, transform: mediaTransform }} />
+          ? <>
+            {showPoster && <img ref={posterRef} className="viewer-underlay" onLoad={event => {
+              const element = event.currentTarget
+              // A video of unknown size takes the poster's shape until its metadata says otherwise.
+              if (!probedForSrc) probeSize(element)
+              element.decode().then(() => { if (mounted.current && element === posterRef.current) flushSync(() => setPosterDone(true)) }, () => {})
+            }} src={posterSrc} alt="" draggable={false} aria-hidden="true" referrerPolicy="no-referrer" style={{ width: usedWidth * scale, height: usedHeight * scale, transform: mediaTransform, objectFit: "contain", visibility: sizeKnown && posterDone ? "visible" : "hidden" }} />}
+            <video ref={videoRef} className={showPoster ? "viewer-image over-poster" : "viewer-image"} src={src} poster={posterSrc || undefined} controls autoPlay loop controlsList="nofullscreen nodownload noremoteplayback" disablePictureInPicture onLoadedMetadata={event => probeSize(event.currentTarget)} onLoadedData={() => setVideoFramed(true)} onError={() => setMediaError(true)} style={{ width: usedWidth * scale, height: usedHeight * scale, transform: mediaTransform }} />
+          </>
           : src
             ? <>
               {showCard && <canvas ref={cardCanvas} className="viewer-underlay viewer-card" aria-hidden="true" style={{ width: usedWidth * scale, height: usedHeight * scale, transform: mediaTransform, objectFit: "contain", visibility: sizeKnown ? "visible" : "hidden" }} />}
@@ -491,8 +548,8 @@ function ImageViewerInner({ viewerKey, holding, onDisplayed, onHoldable, onGone,
               {showThumb && <img ref={thumbRef} className="viewer-underlay" onLoad={event => {
                 const element = event.currentTarget
                 element.decode().then(() => { if (mounted.current && element === thumbRef.current) flushSync(() => setUnderlayDone(true)) }, () => {})
-              }} src={thumbSrc} srcSet={thumbSrcSet || undefined} sizes={thumbSizes || undefined} alt="" draggable={false} aria-hidden="true" style={{ width: usedWidth * scale, height: usedHeight * scale, transform: mediaTransform, objectFit: "contain", visibility: sizeKnown && underlayDone ? "visible" : "hidden" }} />}
-              <img ref={imageRef} className="viewer-image" src={displaySrc} alt="" draggable={false} onLoad={event => onImageLoad(event.currentTarget)} onError={() => setMediaError(true)} style={{ width: usedWidth * scale, height: usedHeight * scale, transform: mediaTransform, objectFit: "contain", visibility: imageShown ? "visible" : "hidden" }} />
+              }} src={thumbSrc} srcSet={thumbSrcSet || undefined} sizes={thumbSizes || undefined} alt="" draggable={false} aria-hidden="true" referrerPolicy="no-referrer" style={{ width: usedWidth * scale, height: usedHeight * scale, transform: mediaTransform, objectFit: "contain", visibility: sizeKnown && underlayDone ? "visible" : "hidden" }} />}
+              <img ref={imageRef} className="viewer-image" src={displaySrc} alt="" draggable={false} referrerPolicy="no-referrer" onLoad={event => onImageLoad(event.currentTarget)} onError={() => setMediaError(true)} style={{ width: usedWidth * scale, height: usedHeight * scale, transform: mediaTransform, objectFit: "contain", visibility: imageShown ? "visible" : "hidden" }} />
             </>
             : <div className="viewer-image" style={{ width: usedWidth * scale, height: usedHeight * scale, transform: mediaTransform }} />}
     </div>
@@ -514,6 +571,8 @@ function ImageViewerInner({ viewerKey, holding, onDisplayed, onHoldable, onGone,
         <span>{tr(fullscreen ? "退出全屏" : "全屏")}</span>
       </button>
     </div>
+    {/* Fit keeps the media clear of the note; a zoomed picture may reach under it, so it fades out until fit returns. */}
+    {noticeText && <div ref={noticeBar} className={manualScale !== null ? "viewer-notice is-hidden" : "viewer-notice"} role="note"><Icon name="info" size={16} /><span>{noticeText}</span></div>}
     {message && <div className="viewer-event" role="status" aria-live="polite"><Icon name="info" size={16} /><span>{message}</span></div>}
   </div>
 }

@@ -35,6 +35,11 @@ export const PINTEREST_EN: Record<string, string> = {
     "No Pins in this board. Pins saved to it on Pinterest appear here.",
   "正在加载更多…": "Loading more…",
 
+  // Viewer
+  "无法播放此视频。": "Couldn’t play this video.",
+  "无法显示此图片。": "Couldn’t display this image.",
+  "此视频只能在 Pinterest 中播放。": "This video plays only on Pinterest.",
+
   // Pin detail
   "来自 Pinterest": "From Pinterest",
   "在 Pinterest 打开": "Open in Pinterest",

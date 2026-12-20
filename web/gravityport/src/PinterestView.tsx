@@ -10,12 +10,16 @@
  * column by App) and opened in the shared ImageViewer. Right-clicking a Pin
  * (card or viewer) hands it to App's context menu, which only opens and links
  * (buildPinterestPinMenu): Pinterest's API terms forbid storing its content.
+ * A video Pin plays in the viewer straight from Pinterest's CDN when the API
+ * supplied a playable address (pinViewerMedia); otherwise the viewer shows its
+ * cover and says the video plays only on Pinterest.
  */
 
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   createPinterestPager,
   fetchPinterestStatus,
+  isPinterestVideoPin,
   listPinterestBoardPins,
   listPinterestBoards,
   pinterestErrorMessage,
@@ -24,7 +28,7 @@ import {
   type PinterestPin,
   type PinterestStatus,
 } from "./pinterest-api.js";
-import { layoutPinColumns, visiblePinterestBoards } from "./pinterest-layout.js";
+import { layoutPinColumns, pinCardDimensions, visiblePinterestBoards } from "./pinterest-layout.js";
 import { pinterestFormat, pinterestText } from "./pinterest-strings.js";
 import { usePinterestConnection } from "./use-pinterest-connection.js";
 import { PinterestBusinessNote, PinterestConvertLink } from "./pinterest-links.js";
@@ -209,13 +213,47 @@ export type PinterestPinGridProps = {
   onRetry: () => void;
 };
 
-function isVideoPin(pin: PinterestPin): boolean {
-  return /video/i.test(pin.media_type);
+/** The picture a Pin card shows (a video Pin's cover), also the viewer's first frame. */
+function pinCardImage(pin: PinterestPin): string {
+  if (isPinterestVideoPin(pin) && pin.video_cover_url) return pin.video_cover_url;
+  return pin.thumbnail?.url || pin.image?.url || "";
 }
 
-function pinCardImage(pin: PinterestPin): string {
-  if (isVideoPin(pin) && pin.video_cover_url) return pin.video_cover_url;
-  return pin.thumbnail?.url || "";
+/**
+ * What the viewer shows for a Pin:
+ * - "video": the Pin's video, played from the address Pinterest supplied,
+ *   with the card's picture as the poster;
+ * - "video-cover": a video Pin without a playable address — its cover, with
+ *   a note that the video plays only on Pinterest;
+ * - "image": the 1200x image over the card's thumbnail.
+ * Sizes come from the video, then the still; 1 means unknown (the viewer
+ * reads the size from the loaded media).
+ */
+export type PinViewerMedia = {
+  mode: "video" | "video-cover" | "image";
+  src: string;
+  /** "video": the poster. Otherwise the underlay drawn until `src` has decoded ("" when it would be `src` itself). */
+  cover: string;
+  width: number;
+  height: number;
+};
+
+export function pinViewerMedia(pin: PinterestPin): PinViewerMedia {
+  const card = pinCardImage(pin);
+  const sized = [pin.image, pin.thumbnail, pin.video].find((dims) => dims && dims.width > 0 && dims.height > 0) ?? null;
+  const stillSize = { width: sized?.width || 1, height: sized?.height || 1 };
+  if (isPinterestVideoPin(pin) && pin.video) {
+    const video = pin.video;
+    const size = video.width > 0 && video.height > 0 ? { width: video.width, height: video.height } : stillSize;
+    return { mode: "video", src: video.url, cover: card, ...size };
+  }
+  const src = pin.image?.url || card;
+  return {
+    mode: isPinterestVideoPin(pin) ? "video-cover" : "image",
+    src,
+    cover: card && card !== src ? card : "",
+    ...stillSize,
+  };
 }
 
 function PinterestPinCard({
@@ -235,8 +273,8 @@ function PinterestPinCard({
 }) {
   const t = (text: string) => pinterestText(text, language);
   const src = pinCardImage(pin);
-  const dims = pin.thumbnail;
-  const ratio = dims && dims.width > 0 && dims.height > 0 ? `${dims.width} / ${dims.height}` : "1 / 1";
+  const dims = pinCardDimensions(pin);
+  const ratio = dims ? `${dims.width} / ${dims.height}` : "1 / 1";
   // The title lives in the hover tooltip (tooltip.ts picks up `title`), never on the card.
   return (
     <button
@@ -262,7 +300,7 @@ function PinterestPinCard({
       ) : (
         <span className="black-image" aria-hidden="true" />
       )}
-      {isVideoPin(pin) ? (
+      {isPinterestVideoPin(pin) ? (
         <span className="video-mark" title={t("视频")} aria-label={t("视频")}><Icon name="play" size={12} /></span>
       ) : null}
     </button>
@@ -354,7 +392,7 @@ function externalLinkHost(url: string): string {
 export function PinterestPinDetail({ language, pin, onOpen, onOpenViewer, viewerOpen = false, onClose }: PinterestPinDetailProps) {
   const [openFailed, setOpenFailed] = useState(false);
   const t = (text: string) => pinterestText(text, language);
-  const thumbUrl = pin.thumbnail?.url || pin.image?.url || pin.video_cover_url;
+  const thumbUrl = pinCardImage(pin);
   const externalHost = pin.link ? externalLinkHost(pin.link) : "";
   const openUrl = async (url: string) => {
     const ok = await onOpen(url);
@@ -376,7 +414,7 @@ export function PinterestPinDetail({ language, pin, onOpen, onOpenViewer, viewer
           {thumbUrl ? (
             <img src={thumbUrl} alt="" draggable={false} referrerPolicy="no-referrer" />
           ) : null}
-          {isVideoPin(pin) ? (
+          {isPinterestVideoPin(pin) ? (
             <span className="video-mark" aria-hidden="true"><Icon name="play" size={12} /></span>
           ) : null}
           <Icon name="expand" />
@@ -808,24 +846,30 @@ export const PinterestView = forwardRef<PinterestViewHandle, PinterestViewProps>
 
   // The viewer replaces the Pin grid (as it does the gallery); the grid's
   // scroll position is restored on the way back. Pinterest content is
-  // read-only: no drag; the context menu only opens and links.
+  // read-only: no drag; the context menu only opens and links. A failure says
+  // what could not be shown and offers no button: the Pin's own page is one
+  // click away in the right column and the context menu.
   if (board && viewing && selectedPin) {
-    const src = selectedPin.image?.url || selectedPin.thumbnail?.url || selectedPin.video_cover_url;
+    const media = pinViewerMedia(selectedPin);
+    const isVideo = media.mode === "video";
     return (
       <ImageViewer
         assetKey={selectedPin.id}
-        width={selectedPin.image?.width || 1}
-        height={selectedPin.image?.height || 1}
-        src={src || undefined}
+        width={media.width}
+        height={media.height}
+        src={media.src || undefined}
+        isVideo={isVideo}
+        posterSrc={isVideo ? media.cover || undefined : undefined}
+        thumbSrc={isVideo ? undefined : media.cover || undefined}
+        failure={{ text: t(isVideo ? "无法播放此视频。" : "无法显示此图片。") }}
+        notice={media.mode === "video-cover" ? { text: t("此视频只能在 Pinterest 中播放。") } : undefined}
         language={language}
         disabled={suspended}
         fullscreen={fullscreen}
         onNavigate={navigateViewer}
         onToggleFullscreen={() => onToggleFullscreen?.()}
         onContextMenu={(x, y) => onPinContextMenu?.(selectedPin, x, y, true)}
-        onOpenLocation={() => {}}
         message=""
-        openLocationLabel=""
       />
     );
   }
