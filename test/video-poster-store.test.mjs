@@ -7,7 +7,7 @@ import fsPromises, { copyFile, cp, mkdir, mkdtemp, rm, utimes, writeFile } from 
 import { existsSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import test from "node:test";
 import sharp from "sharp";
 import Database from "better-sqlite3";
@@ -489,6 +489,30 @@ test("replacement rejects both in-flight and late posters for the old original",
   assert.equal(saved.business_fields.height, 444);
   assert.equal(saved.business_fields.duration_seconds, 3);
 });
+
+for (const fileName of ["clip.mp4", `${"影".repeat(48)}.mp4`]) {
+  test(`reusing a deleted video ID never reuses the poster target for ${fileName}`, async (t) => {
+    const { store, generated } = await createStore(t, "mosa-poster-id-reuse-");
+    const imagePath = join(generated, fileName);
+    const input = { imagePath, assetId: "reused", fileName };
+    await copyFile(FIXTURE_VIDEO, imagePath);
+    const first = await store.createAsset(input);
+    await store.deleteAsset("default", first.id);
+    await store.permanentlyDeleteAsset("default", first.id);
+    await copyFile(join(import.meta.dirname, "fixtures", "video-metadata", "capture-72x128.mp4"), imagePath);
+    const next = await store.createAsset(input);
+    assert.equal(first.id, next.id);
+    assert.notEqual(first.content_sha256, next.content_sha256);
+    const jpeg = await makePosterJpeg();
+    await assert.rejects(store.saveVideoPoster("default", next.id, jpeg, {
+      originalName: first.asset, videoWidth: 333,
+    }), { code: "VIDEO_POSTER_STALE", statusCode: 409 });
+    assert.notEqual(next.thumbnail_url, first.thumbnail_url);
+    assert.equal(next.asset, basename(next.image_path));
+    const saved = await store.saveVideoPoster("default", next.id, jpeg, { originalName: next.asset });
+    assert.ok(existsSync(saved.thumbnail_path));
+  });
+}
 
 test("poster upload handles a legacy JSON null business record", async (t) => {
   const { root, store, asset } = await createMatroska(t);
