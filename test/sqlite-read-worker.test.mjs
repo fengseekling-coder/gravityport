@@ -66,12 +66,14 @@ async function libraryFixture(t, size = 60) {
     if (raw.open) raw.close();
     store.close();
   });
+  // As the runtime does: the writer issues a fresh binding per worker start.
+  const issueBinding = () => store.issueReadBinding();
   const startReader = (extra = {}) => {
-    const reader = createSqliteReadWorker({ storeOptions, log: () => {}, ...extra }).start();
+    const reader = createSqliteReadWorker({ storeOptions, issueBinding, log: () => {}, ...extra }).start();
     readers.push(reader);
     return reader;
   };
-  return { store, raw, storeOptions, startReader, projectRoot, libraryDir };
+  return { store, raw, storeOptions, issueBinding, startReader, projectRoot, libraryDir };
 }
 
 const counterOf = (revision) => Number(String(revision).split(":")[0]);
@@ -364,6 +366,30 @@ test("close hands queued and running reads to the writer, is idempotent, and giv
   assert.equal(workers.length, 1, "a closed reader never spawns");
 });
 
+test("each worker start issues exactly one binding, after the worker opened the library", async () => {
+  let issued = 0;
+  const { reader, workers } = fakeReader({ issueBinding: () => `token-${++issued}` });
+  reader.start();
+  const pending = settle(reader.call("listGroups", ["default"]));
+  assert.equal(issued, 0, "nothing is issued before the worker opened the library");
+  workers[0].emit("message", { type: "opened" });
+  workers[0].emit("message", { type: "opened" }); // a repeat must not issue a second token
+  assert.equal(issued, 1);
+  assert.deepEqual(workers[0].posted.filter((message) => message.type === "bind"), [{ type: "bind", token: "token-1" }]);
+  assert.equal(workers[0].posted.some((message) => message.type === "call"), false, "no call before ready");
+  workers[0].ready();
+  workers[0].answer(workers[0].posted.find((message) => message.type === "call").id, []);
+  assert.equal(text((await pending).value.bytes), "[]");
+  await reader.close();
+  // Without an issuer a real worker can never prove its binding.
+  const { reader: unbound, workers: unboundWorkers } = fakeReader();
+  unbound.start();
+  const refused = settle(unbound.call("listGroups", ["default"]));
+  unboundWorkers[0].emit("message", { type: "opened" });
+  assert.equal(isReadWorkerFallback((await refused).error), true);
+  assert.equal(unbound.state, "disabled");
+});
+
 test("calls merge only when the worker would receive the same argument values", async () => {
   const { reader, workers } = fakeReader();
   reader.start();
@@ -560,9 +586,14 @@ test("reverting a learning run drops its guide entry's sources from a cached sea
   const fromEntry = () => store.listAssetPage({ projectId: "default", query: "needle", learningLibrary: library.id, learningEntry: entryId, limit: 20 })
     .then((page) => page.assets.map((asset) => asset.id));
   assert.deepEqual(await fromEntry(), ["a2"]);
-  await store.revertLearningRun("default", run.id);
+  // The cache is cleared as the write commits, not a microtask later: a read
+  // issued right after the call already misses it.
+  const reverting = store.revertLearningRun("default", run.id);
+  const right = fromEntry();
+  await reverting;
   assert.equal(raw.prepare("SELECT COUNT(*) AS n FROM learning_guide_entry_sources").get().n, 0);
-  assert.deepEqual(await fromEntry(), [], "the writer's own change clears its search cache");
+  assert.deepEqual(await right, [], "the writer's own change clears its search cache");
+  assert.deepEqual(await fromEntry(), []);
 });
 
 test("a cached recent search expires when the recent window moves past an asset", async (t) => {
@@ -735,9 +766,13 @@ test("the worker refuses any database file other than the one the writer opened"
   const readOnlyStore = createSqliteAssetStore({ ...storeOptions, readOnly: true });
   assert.throws(() => readOnlyStore.issueReadBinding(), /read-only store/);
   readOnlyStore.close();
-  // A worker without both proofs never opens the library.
-  for (const missing of ["expectedDatabaseIdentity", "readBinding"]) {
-    const reader = startReader({ storeOptions: { ...storeOptions, [missing]: undefined } });
+  // A worker without the writer's identity, or without a binding issuer,
+  // never serves.
+  for (const [missing, extra] of [
+    ["identity", { storeOptions: { ...storeOptions, expectedDatabaseIdentity: undefined } }],
+    ["issuer", { issueBinding: null }],
+  ]) {
+    const reader = startReader(extra);
     const { error } = await settle(reader.call("listGroups", ["default"]));
     assert.equal(isReadWorkerFallback(error), true, missing);
     assert.equal(reader.state, "disabled", missing);
@@ -809,8 +844,14 @@ test("a worker start binds to the writer after its open, so a copy carrying the 
 test("a real worker killed mid-task fails over, restarts on the next read, and closes cleanly", async (t) => {
   const { store, storeOptions } = await libraryFixture(t, 5);
   const instances = [];
+  const tokens = [];
   const reader = createSqliteReadWorker({
-    storeOptions,
+    // As the runtime passes them: no token up front, one issued per start.
+    storeOptions: { ...storeOptions, readBinding: undefined },
+    issueBinding: () => {
+      tokens.push(store.issueReadBinding());
+      return tokens.at(-1);
+    },
     testDelayMs: 300,
     log: () => {},
     spawnWorker: (options) => {
@@ -828,6 +869,8 @@ test("a real worker killed mid-task fails over, restarts on the next read, and c
   const again = await reader.call("listGroups", ["default"], { wrap: "groups" });
   assert.equal(text(again.bytes), JSON.stringify({ groups: await store.listGroups("default") }));
   assert.equal(instances.length, 2);
+  assert.equal(tokens.length, 2, "the restarted worker was bound anew");
+  assert.notEqual(tokens[0], tokens[1]);
   const exited = new Promise((resolveExit) => instances[1].once("exit", resolveExit));
   const closeStarted = performance.now();
   await reader.close();
