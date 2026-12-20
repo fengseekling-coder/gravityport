@@ -3,8 +3,9 @@
 // encoding, the poster API route, derivative-style bookkeeping (no user-edit
 // library change), and the poster file following deletion and relocation.
 import assert from "node:assert/strict";
-import { copyFile, cp, mkdir, mkdtemp, rm } from "node:fs/promises";
+import fsPromises, { copyFile, cp, mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -285,6 +286,58 @@ async function createMatroska(t) {
   const asset = await context.store.createAsset({ imagePath, prompt: "poster" });
   return { ...context, asset };
 }
+
+for (const sweep of ["cleanupOrphanedDerivativeFiles", "cleanupOrphanedManagedFiles"]) {
+  test(`${sweep} rechecks a poster published after its database snapshot`, async (t) => {
+    const { store, asset } = await createMatroska(t);
+    const jpeg = await makePosterJpeg();
+    const dir = store.thumbnailsDir("default");
+    const old = new Date(Date.now() - 60_000);
+    const orphan = join(dir, "old.webp");
+    await writeFile(orphan, "old");
+    await utimes(orphan, old, old);
+    const read = fsPromises.readdir;
+    const hook = t.mock.method(fsPromises, "readdir", async (path, ...args) => {
+      if (path === dir) {
+        const saved = await store.saveVideoPoster("default", asset.id, jpeg, { originalName: asset.asset });
+        // Even a file with an old timestamp (e.g. a rename) is now referenced.
+        await utimes(saved.thumbnail_path, old, old);
+      }
+      return read(path, ...args);
+    });
+    syncBuiltinESMExports();
+    try {
+      const result = await store[sweep]({ olderThanMs: 0 });
+      const live = await store.getAsset("default", asset.id);
+      assert.ok(live.thumbnail_path);
+      assert.ok(existsSync(live.thumbnail_path), "the committed poster must survive cleanup");
+      assert.equal(existsSync(orphan), false);
+      assert.deepEqual(result, { removed: 1, failed: 0 });
+    } finally {
+      hook.mock.restore();
+      syncBuiltinESMExports();
+    }
+  });
+}
+
+test("startup cleanup uses the start time even when reading the reference list takes time", async (t) => {
+  const { store } = await createMatroska(t);
+  const path = join(store.thumbnailsDir("default"), "updated.webp");
+  await writeFile(path, "updated");
+  const start = Date.now() - 10_000;
+  const updated = new Date(start + 1000);
+  await utimes(path, updated, updated);
+  let clock = start;
+  t.mock.method(Date, "now", () => clock);
+  const previewsDir = store.previewsDir.bind(store);
+  t.mock.method(store, "previewsDir", (...args) => {
+    clock = start + 2000;
+    return previewsDir(...args);
+  });
+  const result = await store.cleanupOrphanedDerivativeFiles();
+  assert.ok(existsSync(path));
+  assert.equal(result.removed, 0);
+});
 
 // Pause one real encode deterministically, leaving subsequent requests free
 // to finish. No timer ordering assumptions or fake database transactions.
