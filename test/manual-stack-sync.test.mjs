@@ -59,13 +59,17 @@ async function fixture(t, members, auto = false, limit = 100) {
   };
   await page();
   const fallbacks = [];
+  const reorderDuringRead = [];
   const sync = createLibrarySync({
     readView, readMutationState: () => ({ pending: 0, epoch: 0 }), isPaused: () => false,
     fetchRevision: () => store.libraryRevision(),
     fetchChanges: (p, since) => store.listLibraryChangesSince(p, since),
-    fetchRows: (q, assetIds, boundaryCursor) => store.listGalleryRowsForAssets({
-      projectId: q.project, stackId: q.stackId, sort: q.sort, boundaryCursor, cardRows: true,
-    }, assetIds),
+    fetchRows: (q, assetIds, boundaryCursor) => {
+      reorderDuringRead.push(sync.canReorderStack());
+      return store.listGalleryRowsForAssets({
+        projectId: q.project, stackId: q.stackId, sort: q.sort, boundaryCursor, cardRows: true,
+      }, assetIds);
+    },
     hooks: () => ({
       onCommit: commit => { scope.assetsRef.current = commit.cards; },
       onFallback: reason => fallbacks.push(reason),
@@ -85,8 +89,22 @@ async function fixture(t, members, auto = false, limit = 100) {
       await page();
     }
   };
-  return { store, stackId, add, reconcile, readView, page };
+  return { store, stackId, add, reconcile, readView, page, reorderDuringRead, sync };
 }
+
+test("membership sync blocks writes but a confirmed drag need not wait for the matching rows", async t => {
+  const { store, stackId, reconcile, readView, reorderDuringRead, sync } = await fixture(t, ["A", "M", "Z", "B"]);
+  await store.removeAssetsFromStack(project, stackId, ["M"]);
+  await reconcile();
+  assert.deepEqual(reorderDuringRead, [false]);
+  assert.equal(sync.canReorderStack(), true);
+  await store.reorderAssetStack(project, stackId, ["B", "A", "Z"], ["A", "Z", "B"]);
+  // Simulate the already acknowledged order being displayed before the push.
+  const { cards } = readView();
+  cards.unshift(cards.pop());
+  await reconcile();
+  assert.deepEqual(reorderDuringRead, [false, true]);
+});
 
 test("manual stack re-reads compacted positions before a later metadata update", async t => {
   const { store, stackId, reconcile, readView } = await fixture(t, ["A", "M", "Z", "B"]);

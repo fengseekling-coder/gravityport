@@ -4,20 +4,23 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { appFragment } from "./helpers/app-fragment.mjs";
 
 const repositoryRoot = resolve(import.meta.dirname, "..");
 const srcRoot = join(repositoryRoot, "web", "gravityport", "src");
 
 let cardDragModule;
+let operationTarget;
 let tempRoot;
 before(async () => {
   tempRoot = await mkdtemp(join(tmpdir(), "mosa-gp-card-drag-"));
   const entry = join(srcRoot, "card-drag.ts");
   execFileSync(join(repositoryRoot, "node_modules", ".bin", "tsc"), [
-    entry, "--outDir", tempRoot, "--module", "esnext", "--target", "es2022",
+    entry, join(srcRoot, "operation-target.ts"), "--outDir", tempRoot, "--module", "esnext", "--target", "es2022",
     "--moduleResolution", "bundler", "--skipLibCheck",
   ], { stdio: "pipe" });
   cardDragModule = await import(join(tempRoot, "card-drag.js"));
+  operationTarget = await import(join(tempRoot, "operation-target.js"));
 });
 after(async () => {
   await rm(tempRoot, { recursive: true, force: true });
@@ -387,5 +390,43 @@ describe("planStackMerge", () => {
       movedIds: ["coverA", "a2", "a3"],
       sources: [{ name: "甲", memberIds: ["coverA", "a2", "a3"] }],
     });
+  });
+});
+
+describe("App manual stack gestures", () => {
+  const view = {
+    project: "default", active: "所有素材", stackId: "stack", debouncedQuery: "", query: "",
+    assetType: "all", sortOrder: "newest", learnFilterKey: "", scope: "all", mediaKind: "all",
+    source: "", group: "", learningLibraryId: "",
+  };
+
+  it("does not prepend an import batch to a manual stack but still prepends to newest at root", () => {
+    for (const stackId of ["stack", ""]) {
+      const scope = { ...view, stackId, galleryViewKey: operationTarget.galleryViewKey };
+      const gallerySort = appFragment("const manualStack =", "// ── Review 2-6:", scope, "gallerySort");
+      const key = appFragment("const viewKey = galleryViewKey(", "const windowRefresh =", { ...scope, gallerySort }, "viewKey");
+      const requested = appFragment("const requestedViewKey = galleryViewKey(", "const viewState =", { ...scope, gallerySort }, "requestedViewKey");
+      assert.equal(key, requested);
+      const insert = appFragment("const importLiveInsertView =", "// Only a viewport-top", {
+        ...scope, viewKeyRef: { current: key },
+      }, "importLiveInsertView");
+      assert.equal(insert([{ id: "D", mediaKind: "image" }]), !stackId);
+    }
+  });
+
+  it("blocks reorder through import and its outstanding sync, then accepts the settled view", () => {
+    const importingRef = { current: true };
+    let ready = true;
+    const allowed = appFragment("const stackReorderAllowed =", "const flushCardDragMove =", {
+      manualStack: true, cardsLiveNow: () => true, query: "", nextCursor: null,
+      assets: [{ id: "A" }, { id: "B" }], pageTotal: 2, importingRef,
+      galleryLoadingRef: { current: false }, librarySyncRef: { current: { canReorderStack: () => ready } },
+    }, "stackReorderAllowed");
+    assert.equal(allowed(), false, "import still running");
+    importingRef.current = false;
+    ready = false;
+    assert.equal(allowed(), false, "import finished, membership still pending");
+    ready = true;
+    assert.equal(allowed(), true);
   });
 });

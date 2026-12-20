@@ -137,6 +137,8 @@ export interface LibrarySyncController {
    * A view left in this state can be shown again as-is on return while the
    * server revision still equals that baseline (App's view return cache). */
   quiescent(): boolean
+  /** The only safe in-flight exception is a re-read of an already saved order. */
+  canReorderStack(): boolean
   stats(): LibrarySyncStats
   dispose(): void
 }
@@ -196,6 +198,8 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
 
   let baseline: number | null = null
   let running = false
+  let checkingSavedOrder = false
+  let changeReadFailed = false
   let pendingRerun = false
   let pendingAfterPause = false
   let rowsFailures = 0
@@ -272,6 +276,7 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
       await yieldToRender()
       for (;;) {
         pendingRerun = false
+        checkingSavedOrder = false
         let view = deps.readView()
         let mutation = deps.readMutationState()
         if (mutation.pending > 0) {
@@ -365,9 +370,11 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
             // The connection itself is unhappy; a full reload would fail the
             // same way. Wait for the next trigger (push, reconnect, mutation).
             count("change-request-errors")
+            changeReadFailed = true
             break
           }
         }
+        changeReadFailed = false
         if (!envelope.complete) {
           fallback("incomplete", envelope.changes)
           break
@@ -411,6 +418,12 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
         // without the new cover id appearing in any journaled assetIds list.
         const affectedStacks = classify.affectedStackIds.filter(stackId => stackId !== view.query.stackId)
         if (fetchIds.length || affectedStacks.length) {
+          // The PATCH has already published this exact order locally. Waiting
+          // for its redundant row read would swallow a quick second drag.
+          const only = envelope.changes.length === 1 ? envelope.changes[0] : null
+          checkingSavedOrder = Boolean(renumbered && only?.kind === "stack-order-changed"
+            && only.assetIds?.length === view.cards.length
+            && only.assetIds.every((id, i) => id === view.cards[i].id))
           try {
             rows = await deps.fetchRows(view.query, fetchIds, view.nextCursor, affectedStacks)
           } catch {
@@ -549,6 +562,7 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
       return
     } finally {
       running = false
+      checkingSavedOrder = false
       if (pendingRerun || pendingAfterPause) {
         pendingRerun = false
         pendingAfterPause = false
@@ -628,6 +642,8 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
     },
     reset() {
       noteBaseline(null)
+      changeReadFailed = false
+      checkingSavedOrder = false
       pushBuffer = null
       rowsFailures = 0
       pendingRerun = false
@@ -648,6 +664,11 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
     quiescent() {
       return baseline != null && pinned.size === 0 && !running && settleTimer == null
         && !pendingRerun && !pendingAfterPause && pushBuffer == null
+    },
+    canReorderStack() {
+      if (changeReadFailed || deps.isPaused() || deps.readMutationState().pending > 0) return false
+      return this.quiescent() || (checkingSavedOrder && baseline != null && pinned.size === 0
+        && !pendingAfterPause && !pushBuffer)
     },
     stats() {
       const snapshot: LibrarySyncStats = { ...stats }

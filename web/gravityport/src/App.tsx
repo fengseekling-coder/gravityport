@@ -923,7 +923,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     // A same-view refresh (a sync fallback, the 刷新 menu) must re-fetch the
     // WHOLE loaded window: collapsing back to the first page would throw away
     // the user's scrolled pages. Incremental syncs never come through here.
-    const viewKey = galleryViewKey({ project, active, query: debouncedQuery, sortOrder, assetType, stackId, learnFilterKey })
+    const viewKey = galleryViewKey({ project, active, query: debouncedQuery, sortOrder: gallerySort, assetType, stackId, learnFilterKey })
     const windowRefresh = viewKeyRef.current === viewKey && assetsRef.current.length > GALLERY_PAGE_SIZE
     // Task 152 scroll restore: a real view switch owes the next committed load
     // a restore (recorded position, or the top when the view was never
@@ -1695,7 +1695,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   // that has not returned yet, or one whose read failed, leaves the previous
   // view's cards in the grid: they stay visible (so the wait does not flash)
   // but take no gesture, and the loading or error state sits over them.
-  const requestedViewKey = galleryViewKey({ project, active, query: debouncedQuery, sortOrder, assetType, stackId, learnFilterKey })
+  const requestedViewKey = galleryViewKey({ project, active, query: debouncedQuery, sortOrder: gallerySort, assetType, stackId, learnFilterKey })
   const viewState = galleryViewState({ cardsViewKey, requestedViewKey, loadFailed: !loading && loadError !== null })
   const cardsStale = viewState !== "live"
   // A wait that ends within a beat should not flash anything: the dimming and
@@ -2778,10 +2778,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         project, navHistory, stackId, stackName, active, query, debouncedQuery,
         sortOrder, assetType, selected, selectedIds, preview,
       }
-      projectRevertKeyRef.current = JSON.stringify([
-        snapshot.project, snapshot.active, snapshot.debouncedQuery,
-        snapshot.sortOrder, snapshot.assetType, snapshot.stackId,
-      ])
+      projectRevertKeyRef.current = requestedViewKey
       projectRevertRef.current = () => {
         setNavHistory(snapshot.navHistory)
         setStackId(snapshot.stackId); setStackName(snapshot.stackName)
@@ -3747,8 +3744,9 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   // PATCH replaces the whole order, and a partial view would drop the tail.
   const stackReorderAllowed = () => {
     if (!manualStack || query.trim() || !cardsLiveNow()) return false
+    if (importingRef.current || galleryLoadingRef.current || !librarySyncRef.current?.canReorderStack()) return false
     if (nextCursor) return false
-    return assets.length >= (pageTotal ?? assets.length)
+    return assets.length === (pageTotal ?? assets.length)
   }
   const flushCardDragMove = (drag: CardDragGesture) => {
     if (!drag.dragging || drag.awaitingPaths || cardDragRef.current !== drag) return
