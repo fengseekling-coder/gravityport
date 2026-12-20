@@ -90,6 +90,8 @@ function pinterestBrowseSource({ videoAssetId, videoUrl }) {
       video: null,
       video_cover_url: '',
     }));
+    pins[3].media_type = 'multiple_images';
+    pins[3].image_count = 3;
     // The second board holds video Pins as the server normalizes them. The
     // seeded image stands in for every cover; the playable address is the
     // imported fixture (1080 x 1542), the failing one a library path that 404s.
@@ -285,12 +287,17 @@ function pinterestBrowseSource({ videoAssetId, videoUrl }) {
     await waitFor(() => !q('.context-menu') && qa('.pinterest-pin-card').length === 12, 'Esc closes the Pin menu and stays on the board');
     // Cards sit in masonry columns, so DOM order is not Pin order: find Pin 3 (titled, no source link) by its tooltip.
     const pin3 = () => qa('.pinterest-pin-card').find((card) => card.getAttribute('title') === 'Pin 3');
+    const imageCount = q('.pinterest-pin-column .pinterest-image-count');
+    if (imageCount?.textContent !== '共 3 张' || imageCount.getBoundingClientRect().top < pin3().getBoundingClientRect().bottom) {
+      throw new Error('image count missing or covering Pin 3');
+    }
     contextAt(pin3());
     const noLinkMenu = await menuOf('Pin menu without a source link');
     if (noLinkMenu.join('|') !== '在查看器中打开|在 Pinterest 打开|' + copyEntry + '复制 Pin 链接') throw new Error('Pin menu without a link: ' + noLinkMenu.join('|'));
     await waitFor(() => pin3()?.classList.contains('asset-selected'), 'right-click selects Pin 3');
     qa('.context-menu > .menu-row > button').find((node) => node.getAttribute('aria-label') === '在查看器中打开').click();
     await waitFor(() => q('.image-viewer'), 'menu opens the viewer');
+    await waitFor(() => q('.toolbar .pinterest-image-count')?.textContent === '共 3 张', 'viewer shows the Pin image count beside the title');
     if (q('.context-menu')) throw new Error('Pin menu still open over the viewer');
     await sleep(200);
     if (!/Pin 3/.test(toolbarTitle()) || !/4 \\/ 12/.test(toolbarTitle())) throw new Error('viewer opened on the wrong Pin: ' + toolbarTitle());

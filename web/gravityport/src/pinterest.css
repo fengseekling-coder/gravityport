@@ -258,6 +258,20 @@
   width: 100%;
 }
 
+.pinterest-image-count,
+.app .viewer-title > .pinterest-image-count {
+  display: block;
+  color: var(--ui-secondary-on-work);
+  font-size: var(--type-body-size);
+  line-height: var(--space-4);
+  font-variant-numeric: tabular-nums;
+}
+
+.pinterest-pin-column .pinterest-image-count {
+  margin-top: var(--space-1);
+  overflow-wrap: anywhere;
+}
+
 /* ---- Paging footer ------------------------------------------------------ */
 
 .pinterest-loading-more {

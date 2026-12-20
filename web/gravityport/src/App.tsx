@@ -5,7 +5,7 @@ import ToolbarSelect from "./ToolbarSelect"
 import ColumnControl from "./ColumnControl"
 import ImageViewer from "./ImageViewer"
 import { clearWarmedViewerPreviews, neighborPreviewSources, neighborThumbSources, type ViewerWarmItem } from "./viewer-preload"
-import { PINTEREST_CHROME_IDLE, PinterestPinDetail, PinterestView, type PinterestChrome, type PinterestViewHandle } from "./PinterestView"
+import { PINTEREST_CHROME_IDLE, PinterestPinDetail, PinterestView, pinImageCountText, type PinterestChrome, type PinterestViewHandle } from "./PinterestView"
 import { openExternalPinterestLink } from "./pinterest-links"
 import { pinterestFormat, pinterestText } from "./pinterest-strings"
 import { canCopyPinterestImage, fetchPinterestStatus, type PinterestPin, type PinterestStatus } from "./pinterest-api"
@@ -6432,6 +6432,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     },
   })
 
+  const pinterestImageCount = pinterestChrome.viewing && pinterestChrome.pin ? pinImageCountText(pinterestChrome.pin, language) : ""
   return (
     <div
       ref={appRef}
@@ -6675,7 +6676,13 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
             )}
           </div>
           {preview && <div className="viewer-title" data-loaded-assets={viewerList.length}><strong>{asset?.name}</strong><span>{Math.max(1, viewerList.findIndex(a => a.id === asset?.id) + 1)} / {viewTotal}</span></div>}
-          {pinterestActive && !preview && pinterestChrome.viewing && pinterestChrome.pin && <div className="viewer-title"><strong>{pinterestChrome.pin.title || pinterestChrome.boardName}</strong><span>{pinterestChrome.viewerIndex} / {pinterestChrome.viewerTotal}</span></div>}
+          {pinterestActive && !preview && pinterestChrome.viewing && pinterestChrome.pin && (
+            <div className="viewer-title">
+              <strong>{pinterestChrome.pin.title || pinterestChrome.boardName}</strong>
+              {pinterestImageCount && <span className="pinterest-image-count">{pinterestImageCount}</span>}
+              <span>{pinterestChrome.viewerIndex} / {pinterestChrome.viewerTotal}</span>
+            </div>
+          )}
           {pinterestActive && !preview && !pinterestChrome.viewing && pinterestChrome.boardName !== null && <div className="viewer-title"><strong>{pinterestChrome.boardName}</strong><span>{pinterestChrome.pinCount === 1 ? pinterestText("1 个 Pin", language) : pinterestFormat("{count} 个 Pin", { count: pinterestChrome.pinCount }, language)}</span></div>}
           {!preview && stackId && <div className="viewer-title"><strong>{stackName}</strong>{stackTitleCount != null && <span>{stackTitleCount === 1 ? tr("1 个素材") : fillNamed("{count} 个素材", { count: stackTitleCount })}</span>}</div>}
           {/* 任务 459：学习库页顶栏——名字点一下就地改名，右边一行「{n} 张 · 来自 {m} 个分组」（m 为 0 只写张数）。 */}

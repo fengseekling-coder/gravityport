@@ -674,6 +674,19 @@ describe("PinterestPinGrid", () => {
     assert.doesNotMatch(html, /pinterest-pin-title/);
   });
 
+  it("labels only multi-image Pins, below the card in both languages", () => {
+    const multi = makePin("multi", 300, 400, { media_type: "multiple_images", image_count: 3 });
+    const single = { ...multi, id: "single", image_count: 1 };
+    const mixed = { ...multi, id: "mixed", media_type: "multiple_mixed" };
+    for (const [language, label] of [[zh, "共 3 张"], [en, "3 images"]]) {
+      const html = renderStatic(
+        React.createElement(view.PinterestPinGrid, { ...gridBase, language, columns: [[multi, single, mixed]] })
+      );
+      assert.ok(html.includes(`</button><span class="pinterest-image-count" aria-hidden="true">${label}</span>`));
+      assert.equal((html.match(/class="pinterest-image-count"/g) || []).length, 1);
+    }
+  });
+
   it("draws Pin cards as gallery cards and outlines the selected one", () => {
     const a = makePin("s1", 300, 500);
     const b = makePin("s2", 300, 300);

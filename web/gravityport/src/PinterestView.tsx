@@ -257,6 +257,11 @@ export function pinViewerMedia(pin: PinterestPin): PinViewerMedia {
   };
 }
 
+export function pinImageCountText(pin: PinterestPin, language: Language): string {
+  const count = pin.image_count ?? 0;
+  return pin.media_type === "multiple_images" && count > 1 ? pinterestFormat("共 {count} 张", { count }, language) : "";
+}
+
 function PinterestPinCard({
   pin,
   language,
@@ -276,15 +281,16 @@ function PinterestPinCard({
   const src = pinCardImage(pin);
   const dims = pinCardDimensions(pin);
   const ratio = dims ? `${dims.width} / ${dims.height}` : "1 / 1";
+  const countText = pinImageCountText(pin, language);
   // The title lives in the hover tooltip (tooltip.ts picks up `title`), never on the card.
-  return (
+  const card = (
     <button
       type="button"
       className={`asset-card pinterest-pin-card${selected ? " asset-selected" : ""}`}
       data-asset-id={pin.id}
       style={{ aspectRatio: ratio }}
       title={pin.title || undefined}
-      aria-label={pin.title || undefined}
+      aria-label={[pin.title, countText].filter(Boolean).join(" · ") || undefined}
       aria-pressed={selected}
       onFocus={(event) => {
         if (!selected && event.currentTarget.matches(":focus-visible")) onSelectPin?.(pin);
@@ -310,6 +316,12 @@ function PinterestPinCard({
       ) : null}
     </button>
   );
+  return countText ? (
+    <div>
+      {card}
+      <span className="pinterest-image-count" aria-hidden="true">{countText}</span>
+    </div>
+  ) : card;
 }
 
 export function PinterestPinGrid({
