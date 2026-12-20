@@ -153,10 +153,13 @@ test("a stale permutation cannot overwrite a newer order with the very same memb
 
 test("manual pagination refreshes the cursor when the next row moves onto its boundary", async t => {
   const members = Array.from({ length: 102 }, (_, i) => "id" + (500 - i));
-  const { store, stackId, reconcile, readView, page } = await fixture(t, members);
+  const { store, stackId, reconcile, readView, page, reorderDuringRead } = await fixture(t, members);
   assert.equal(readView().cards.length, 100);
+  const oldCursor = readView().nextCursor;
   await store.removeAssetsFromStack(project, stackId, ["id499"]);
   await reconcile();
+  assert.equal(reorderDuringRead.length, 0, "never send a rows request bounded by the stale cursor");
+  assert.notEqual(readView().nextCursor, oldCursor);
   assert.ok(readView().nextCursor);
   assert.equal((await page()).status, "merged");
   assert.equal(readView().nextCursor, null);
