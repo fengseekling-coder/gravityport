@@ -6,7 +6,8 @@
         "开放 Pinterest 连接：用企业账号授权后即可浏览自己的画板和 Pin，个人账号可在 Pinterest 设置中免费转为企业账号。"
       ],
       "improved": [
-        "消除大型素材库中翻页、进入分组或堆叠、查看版本和生成历史时，图片加载和其他操作随之停顿的情况。"
+        "消除大型素材库中翻页、进入分组或堆叠、查看版本和生成历史时，图片加载和其他操作随之停顿的情况。",
+        "消除大型素材库在后台生成缩略图和补全预览图期间，图片加载和其他操作间歇停顿的情况。"
       ],
       "other": [
         "改用 Apache License 2.0 开源许可，允许自由使用、修改和再分发，包括商业用途。"
@@ -17,7 +18,8 @@
         "Opened Pinterest connections: a connected business account shows its boards and Pins in GravityPort. Personal accounts can be converted to business accounts for free in Pinterest settings."
       ],
       "improved": [
-        "Eliminated stalls in large libraries where paging, opening a group or stack, or viewing version and generation history held up image loading and other actions."
+        "Eliminated stalls in large libraries where paging, opening a group or stack, or viewing version and generation history held up image loading and other actions.",
+        "Eliminated intermittent stalls in large libraries while thumbnails are generated or missing previews are filled in the background."
       ],
       "other": [
         "Adopted the open-source Apache License 2.0, which permits free use, modification and redistribution, including commercial use."
