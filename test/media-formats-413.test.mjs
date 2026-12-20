@@ -351,6 +351,7 @@ test("staging the new extensions keeps the set identical to the store's", async 
 test("the viewer requests even tiny SVG originals after the preview loads", () => {
   assert.equal(shouldSwapViewerOriginal("/icon.SVG?v=1", false, 24, 1600, 1), true);
   assert.equal(shouldSwapViewerOriginal("/icon.svg", false, 24, 0, 1), false);
+  assert.equal(shouldSwapViewerOriginal("/icon.svgz#view", false, 24, 1600, 1), true);
   assert.equal(shouldSwapViewerOriginal("/icon.jpg", false, 24, 1600, 1), false);
   assert.equal(shouldSwapViewerOriginal("/photo.jpg", false, 3200, 1600, 1), true);
   assert.equal(shouldSwapViewerOriginal("/photo.tiff", false, 3200, 1600, 1), false);

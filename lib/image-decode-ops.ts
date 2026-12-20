@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import sharp, { svgDecodeInput } from "./sharp-runtime.js";
+import sharp from "./sharp-runtime.js";
+import { svgDecodeInput } from "./svg-input.js";
 import { DEFAULT_PIXEL_HASH_LIMIT } from "./image-pixel-hash.js";
 import { PERCEPTUAL_HASH_ALGORITHM } from "./perceptual-hash.js";
 import type { PaletteColor } from "./image-palette.js";

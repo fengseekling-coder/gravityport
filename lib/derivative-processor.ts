@@ -1,6 +1,7 @@
 import { mkdir, open, unlink } from "node:fs/promises";
 import { basename, dirname, extname, join } from "node:path";
-import sharp, { svgDecodeInput } from "./sharp-runtime.js";
+import sharp from "./sharp-runtime.js";
+import { svgDecodeInput } from "./svg-input.js";
 import { orientedImageDimensions } from "./image-dimensions.js";
 import { extractImagePalette, type PaletteColor } from "./image-palette.js";
 import { computePerceptualHash } from "./perceptual-hash.js";
