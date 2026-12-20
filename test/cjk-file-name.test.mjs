@@ -16,6 +16,8 @@ import Database from "better-sqlite3";
 import { hasNonAsciiStem, sanitizeFileName } from "../lib/asset-file-name.mjs";
 import { createJsonAssetStore } from "../lib/asset-store.mjs";
 import { createSqliteAssetStore, sqliteDatabasePath } from "../lib/sqlite-asset-store.mjs";
+import { compactAsset } from "../lib/mcp-server/compact-results.mjs";
+import { buildAssetProvenanceBundle } from "../lib/provenance-bundle.mjs";
 import { startMosaRuntime } from "../lib/mosa-runtime.mjs";
 import { appFragment } from "./helpers/app-fragment.mjs";
 import { deferTestPathRemoval } from "./test-cleanup.mjs";
@@ -253,10 +255,15 @@ test("json: CJK imports keep the readable stem, ASCII stays <id>.png, replacemen
   const afterAscii = await store.getAsset("default", cat.id);
   assert.match(afterAscii.asset, new RegExp(`^${cat.id}(-[0-9a-z]+){3}\\.png$`), `replaced ASCII asset: ${afterAscii.asset ?? asciiReplaced.asset}`);
 
-  // Legacy row: hand-set the stored name the way pre-382 libraries hold it.
+  // A stored name wins even if the disk name has no readable stem left.
   const metadataPath = join(store.metadataDir("default"), `${cat.id}.json`);
   const metadata = JSON.parse(await readFile(metadataPath, "utf8"));
   metadata.asset = "asset-mvr0cxl8-1a2b3c4d.png";
+  await writeFile(metadataPath, `${JSON.stringify(metadata, null, 2)}\n`);
+  assert.equal((await store.getAsset("default", cat.id)).display_name, "cat.png");
+
+  // Pre-382 metadata has no recorded name.
+  delete metadata.original_file_name;
   await writeFile(metadataPath, `${JSON.stringify(metadata, null, 2)}\n`);
   const legacy = await store.getAsset("default", cat.id);
   assert.equal(legacy.display_name, "asset.png");
@@ -289,22 +296,29 @@ async function loadAdapter() {
   return adapter;
 }
 
-test("video replacement, duplicate and child version keep the original name for display, search and export", async (t) => {
+async function checkVideoNames(t, name, backend = "sqlite", legacy = false) {
   const { normalizeAsset } = await loadAdapter();
   const root = await mkdtemp(join(tmpdir(), "mosa-video-names-"));
   deferTestPathRemoval(root, { recursive: true, force: true });
   const generated = join(root, "generated-images");
   await mkdir(generated);
-  const name = "Harbor-20241012.mp4";
   const original = join(generated, name);
   const replacement = join(generated, "other.mp4");
   await copyFile(join(import.meta.dirname, "fixtures", "video-poster", "black-intro.mp4"), original);
   await copyFile(join(import.meta.dirname, "fixtures", "video-metadata", "capture-72x128.mp4"), replacement);
-  const store = createSqliteAssetStore({
-    projectRoot: root, managerDir: join(root, "mosa"), libraryDir: join(root, "library"), initializeFreshLibrary: true,
-  });
-  t.after(() => store.close());
+  const options = { projectRoot: root, managerDir: join(root, "mosa"), libraryDir: join(root, "library"), initializeFreshLibrary: true };
+  const store = backend === "sqlite" ? createSqliteAssetStore(options) : createJsonAssetStore(options);
+  t.after(() => store.close?.());
   const first = await store.createAsset({ imagePath: original });
+  assert.equal(first.display_name, name);
+  if (legacy) {
+    const db = new Database(sqliteDatabasePath(options.libraryDir));
+    try {
+      db.prepare("UPDATE assets SET metadata_json = '{}' WHERE id = ?").run(first.id);
+    } finally {
+      db.close();
+    }
+  }
   const fresh = await store.replaceAssetMedia("default", first.id, { imagePath: replacement });
   const copy = await store.duplicateAsset("default", fresh.id);
   const child = await store.createAssetVersion("default", fresh.id, { imagePath: original, version_change: "recut" });
@@ -317,18 +331,95 @@ test("video replacement, duplicate and child version keep the original name for 
       body: { appendChild() {} },
     },
   }, "exportAsset");
-  for (const row of rows) exportAsset(normalizeAsset(row));
-  assert.deepEqual(rows.map((row) => row.display_name), [name, name, name]);
-  assert.deepEqual(downloads, rows.map((row) => [name, row.image_url]));
   const cards = async (query) => (await store.listAssetPage({ projectId: "default", query, cardRows: true })).assets;
   const hits = await cards(name);
-  assert.deepEqual(hits.map((row) => row.id).sort(), rows.map((row) => row.id).sort());
-  assert.deepEqual(hits.map((row) => row.display_name), [name, name, name]);
-  assert.deepEqual(await cards(first.id.split("-").at(-2)), []);
+  for (const [operation, row] of Object.entries({ replacement: fresh, duplicate: copy, version: child })) {
+    await t.test(operation, async () => {
+      const detail = await store.getAsset("default", row.id);
+      exportAsset(normalizeAsset(detail));
+      const card = hits.find((hit) => hit.id === row.id);
+      assert.deepEqual({
+        display: row.display_name, reload: detail.display_name, search: card?.display_name,
+        download: downloads.pop(), list: compactAsset(detail).file_name,
+        provenance: (await buildAssetProvenanceBundle(store, "default", row.id)).bundle.asset.file_name,
+      }, {
+        display: name, reload: name, search: name, download: [name, row.image_url], list: name, provenance: name,
+      });
+      assert.equal(normalizeAsset(card).name, name);
+      assert.equal(detail.original_file_name, name);
+    });
+  }
+  await t.test("search matches all three by name and excludes managed names and stamps", async () => {
+    assert.deepEqual(hits.map((row) => row.id).sort(), rows.map((row) => row.id).sort());
+    assert.deepEqual((await cards(first.id.split("-").at(-2))).map((hit) => hit.id), []);
+    for (const row of rows) {
+      assert.deepEqual((await cards(row.asset)).map((hit) => hit.id), []);
+      const stem = basename(row.asset, ".mp4");
+      // JSON copies can use the exact asset ID as their disk stem.
+      assert.deepEqual((await cards(stem)).map((hit) => hit.id), stem === row.id ? [row.id] : []);
+      assert.deepEqual((await cards(row.id)).map((hit) => hit.id), [row.id]);
+    }
+    if (backend === "sqlite") {
+      const stack = await store.createAssetStack("default", rows.map((row) => row.id));
+      const ids = rows.map((row) => row.id);
+      const matches = await store.listGalleryRowsForAssets({ stackId: stack.id, query: name }, ids);
+      assert.deepEqual(matches.rows.map((row) => row.id).sort(), ids.sort());
+      const result = await store.listGalleryRowsForAssets({ stackId: stack.id, query: fresh.asset }, [fresh.id]);
+      assert.deepEqual(result.rows.map((row) => row.id), []);
+    }
+  });
+  if (backend === "sqlite") {
+    await store.startDeferredMaintenance();
+    const db = new Database(sqliteDatabasePath(options.libraryDir), { readonly: true });
+    try {
+      const read = db.prepare("SELECT sort_name, search_text FROM assets WHERE id = ?");
+      for (const row of rows) {
+        const saved = read.get(row.id);
+        assert.equal(saved.sort_name, name.toLowerCase());
+        assert.ok(saved.search_text.includes(name));
+        assert.ok(!saved.search_text.includes(row.asset));
+      }
+    } finally {
+      db.close();
+    }
+  }
+  // A maximum-length ID leaves no room for the trash snapshot suffix.
+  if (copy.id.length < 96) {
+    const replacedCopy = await store.replaceAssetMedia("default", copy.id, { imagePath: original });
+    assert.notEqual(replacedCopy.image_url, copy.image_url);
+    assert.equal(replacedCopy.display_name, name);
+  }
+}
 
-  const replacedCopy = await store.replaceAssetMedia("default", copy.id, { imagePath: original });
-  assert.notEqual(replacedCopy.image_url, copy.image_url);
-  assert.equal(replacedCopy.display_name, name);
+for (const name of ["Harbor-20241012.mp4", "my-mountain-20240501.mp4", "clip-memories-20240501.mp4", "影".repeat(48) + ".mp4", "a".repeat(56) + ".mp4"]) {
+  test(`video replacement, duplicate and child version preserve ${name}`, (t) => checkVideoNames(t, name));
+}
+
+test("video replacement, duplicate and child version preserve a legacy SQLite name", (t) =>
+  checkVideoNames(t, "my-mountain-20240501.mp4", "sqlite", true));
+
+test("video replacement, duplicate and child version preserve the JSON name", (t) =>
+  checkVideoNames(t, "clip-memories-20240501.mp4", "json"));
+
+test("video capture names never expose a temporary file name or a hash", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "mosa-capture-names-"));
+  deferTestPathRemoval(root, { recursive: true, force: true });
+  const generated = join(root, "generated-images");
+  await mkdir(generated);
+  const imagePath = join(generated, "temporary-capture.mp4");
+  await copyFile(join(import.meta.dirname, "fixtures", "video-poster", "black-intro.mp4"), imagePath);
+  const store = createSqliteAssetStore({
+    projectRoot: root, managerDir: join(root, "mosa"), libraryDir: join(root, "library"), initializeFreshLibrary: true,
+  });
+  t.after(() => store.close());
+  const video = await store.createAsset({
+    imagePath, fileName: basename(imagePath), assetId: "web-flow-9acee1ae6579", sourceType: "web-flow",
+  });
+  const copy = await store.duplicateAsset("default", video.id);
+  assert.deepEqual([video.display_name, copy.display_name], ["web-flow.mp4", "web-flow.mp4"]);
+  for (const query of ["temporary-capture", "9acee1ae6579"]) {
+    assert.deepEqual((await store.listAssets({ projectId: "default", query })).map((row) => row.id), []);
+  }
 });
 
 test("frontend normalizeAsset prefers display_name and falls back to the path's last segment", async () => {
