@@ -9,13 +9,21 @@
 
 import type { PinterestBoard, PinterestPin } from "./pinterest-api.js";
 
+/**
+ * The shape a Pin card is drawn at: the thumbnail's size, else the video's
+ * (a video cover Pinterest sent without dimensions), else unknown (null).
+ */
+export function pinCardDimensions(pin: PinterestPin): { width: number; height: number } | null {
+  for (const dims of [pin.thumbnail, pin.video]) {
+    if (dims && dims.width > 0 && dims.height > 0) return { width: dims.width, height: dims.height };
+  }
+  return null;
+}
+
 /** Height/width ratio used for column balance; 1:1 when dimensions are missing. */
 export function pinAspectRatio(pin: PinterestPin): number {
-  const dims = pin.thumbnail;
-  if (dims && dims.width > 0 && dims.height > 0) {
-    return dims.height / dims.width;
-  }
-  return 1;
+  const dims = pinCardDimensions(pin);
+  return dims ? dims.height / dims.width : 1;
 }
 
 /**
