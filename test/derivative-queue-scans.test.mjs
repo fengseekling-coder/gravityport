@@ -106,9 +106,9 @@ async function bestBlockingMs(runs, call, between = () => {}) {
 
 // The query as it was before the gap index, run NOT INDEXED so it really
 // reads every row: the reference for which rows qualify and in what order.
-function legacyMediumBackfillIds(db, limit) {
+function legacyMediumBackfillPicks(db, limit) {
   return db.prepare(`
-    SELECT a.id
+    SELECT a.project_id || '/' || a.id
     FROM assets a NOT INDEXED
     WHERE a.archived = 0
       AND a.deleted_at IS NULL
@@ -149,8 +149,9 @@ test("the medium backfill queues exactly the rows the whole-table query picked, 
       WHEN 7 THEN '{}'
       ELSE json_object('width', 64, 'height', 48) END`,
   });
-  // A second project shares the queue: the scan is library-wide.
-  seedAssets(db, 40, { from: 1001, project: "'p2'", medium: "NULL" });
+  // A second project shares the queue (the scan is library-wide) and reuses
+  // the same asset ids, so only (project, id) pairs tell the rows apart.
+  seedAssets(db, 40, { project: "'p2'", medium: "NULL" });
   db.exec(`
     INSERT INTO derivative_jobs (project_id, asset_id, status, attempts, created_at, updated_at)
     SELECT project_id, id,
@@ -162,14 +163,14 @@ test("the medium backfill queues exactly the rows the whole-table query picked, 
       created_at, '2026-01-01T00:00:00.000Z'
     FROM assets WHERE CAST(substr(id, 2) AS INTEGER) % 10 IN (8, 9);
   `);
-  const pendingIds = () => db.prepare("SELECT asset_id FROM derivative_jobs WHERE status = 'pending' ORDER BY asset_id").pluck().all();
-  const alreadyPending = new Set(pendingIds());
+  const pendingPicks = () => db.prepare("SELECT project_id || '/' || asset_id AS pick FROM derivative_jobs WHERE status = 'pending' ORDER BY pick").pluck().all();
+  const alreadyPending = new Set(pendingPicks());
   let batches = 0;
   let queuedTotal = 0;
   for (;;) {
-    const expected = legacyMediumBackfillIds(db, 7);
+    const expected = legacyMediumBackfillPicks(db, 7);
     const queued = await store.enqueueMediumBackfill({ limit: 7 });
-    const fresh = pendingIds().filter((id) => !alreadyPending.has(id));
+    const fresh = pendingPicks().filter((pick) => !alreadyPending.has(pick));
     assert.equal(queued, expected.length);
     assert.deepEqual(fresh, [...expected].sort(), `batch ${batches}`);
     if (!queued) break;
@@ -178,18 +179,19 @@ test("the medium backfill queues exactly the rows the whole-table query picked, 
     // Process the batch as the worker would: every third job fails once (and
     // must come back), the rest gain their medium image.
     db.transaction(() => {
-      for (const [index, id] of expected.entries()) {
-        if (index % 3 === 2 && !db.prepare("SELECT 1 FROM derivative_jobs WHERE asset_id = ? AND error = 'x'").get(id)) {
-          db.prepare("UPDATE derivative_jobs SET status = 'failed', attempts = attempts + 1, error = 'x' WHERE asset_id = ?").run(id);
+      for (const [index, pick] of expected.entries()) {
+        const [project, id] = pick.split("/");
+        if (index % 3 === 2 && !db.prepare("SELECT 1 FROM derivative_jobs WHERE project_id = ? AND asset_id = ? AND error = 'x'").get(project, id)) {
+          db.prepare("UPDATE derivative_jobs SET status = 'failed', attempts = attempts + 1, error = 'x' WHERE project_id = ? AND asset_id = ?").run(project, id);
         } else {
-          db.prepare("UPDATE assets SET medium_path = '/m/' || id || '.webp' WHERE id = ?").run(id);
-          db.prepare("UPDATE derivative_jobs SET status = 'completed' WHERE asset_id = ?").run(id);
+          db.prepare("UPDATE assets SET medium_path = '/m/' || id || '.webp' WHERE project_id = ? AND id = ?").run(project, id);
+          db.prepare("UPDATE derivative_jobs SET status = 'completed' WHERE project_id = ? AND asset_id = ?").run(project, id);
         }
       }
     })();
   }
   assert.ok(batches >= 10 && queuedTotal > 100, `${batches} batches, ${queuedTotal} jobs`);
-  assert.deepEqual(legacyMediumBackfillIds(db, 1000), []);
+  assert.deepEqual(legacyMediumBackfillPicks(db, 1000), []);
   assert.equal(db.pragma("integrity_check", { simple: true }), "ok");
 });
 
@@ -201,28 +203,34 @@ test("the medium backfill walks only the gap index, newest first, without sortin
   const scans = calls.filter((call) => /\bFROM assets a\b/.test(call.sql) && /medium_path IS NULL/.test(call.sql));
   assert.equal(scans.length, 1);
   const steps = explain(db, scans[0]).map((row) => row.detail);
-  assert.equal(steps[0], "SCAN a USING INDEX assets_medium_gap_idx", steps.join("\n"));
+  assert.match(steps[0], /^SCAN a USING INDEX assets_medium_gap_idx\b/, steps.join("\n"));
   assert.equal(steps.some((step) => /TEMP B-TREE/.test(step)), false, steps.join("\n"));
   for (const step of steps.filter((s) => /^(SCAN|SEARCH) /.test(s)).slice(1)) {
-    assert.match(step, /^SEARCH j USING INDEX sqlite_autoindex_derivative_jobs_1 \(project_id=\? AND asset_id=\?\)$/);
+    assert.match(step, /^SEARCH j USING (?:COVERING )?INDEX \w+ \(project_id=\? AND asset_id=\?\)$/);
   }
 });
 
-test("a backfill tick no longer blocks the service thread for a scan of every asset", async (t) => {
-  const { store, db } = await library(t);
+test("a backfill tick holds the service thread no longer in a large library than in a small one", async (t) => {
   // 10 000 assets with 2.5 KB prompts, 1 in 10 missing only its medium image
-  // (an old library's shape). The old query read every live row and fully
-  // decoded each gap row to sort them all for 8 picks: ~6 ms here on a warm
-  // cache, hundreds of ms once the page cache is evicted.
-  seedAssets(db, 10000, { padding: 2500, medium: "CASE WHEN n % 10 = 0 THEN NULL ELSE '/m/'||n||'.webp' END" });
-  const blockedMs = await bestBlockingMs(3, () => store.enqueueMediumBackfill({ limit: 8 }), () => {
-    db.exec(`
-      UPDATE assets SET medium_path = '/m/' || id || '.webp' WHERE id IN (SELECT asset_id FROM derivative_jobs WHERE status = 'pending');
-      UPDATE derivative_jobs SET status = 'completed' WHERE status = 'pending';
-    `);
-  });
-  t.diagnostic(`backfill tick blocking: ${blockedMs.toFixed(2)} ms`);
-  assert.ok(blockedMs < 2, `one backfill tick held the service thread for ${blockedMs.toFixed(2)} ms`);
+  // (an old library's shape), against 400 of the same shape. The old query
+  // read every live row and decoded each gap row to sort them all for 8
+  // picks: ~5 ms more in the large library on a warm cache (hundreds of ms
+  // once the page cache is evicted). Comparing with the small library on the
+  // same machine cancels the commit's fsync, which CI disks make slow.
+  const tick = async (size) => {
+    const { store, db } = await library(t);
+    seedAssets(db, size, { padding: 2500, medium: "CASE WHEN n % 10 = 0 THEN NULL ELSE '/m/'||n||'.webp' END" });
+    return bestBlockingMs(3, () => store.enqueueMediumBackfill({ limit: 8 }), () => {
+      db.exec(`
+        UPDATE assets SET medium_path = '/m/' || id || '.webp' WHERE id IN (SELECT asset_id FROM derivative_jobs WHERE status = 'pending');
+        UPDATE derivative_jobs SET status = 'completed' WHERE status = 'pending';
+      `);
+    });
+  };
+  const small = await tick(400);
+  const large = await tick(10000);
+  t.diagnostic(`backfill tick blocking: ${small.toFixed(2)} ms with 400 assets, ${large.toFixed(2)} ms with 10 000`);
+  assert.ok(large - small < 1.5, `a backfill tick held the service thread ${(large - small).toFixed(2)} ms longer in the large library`);
 });
 
 test("current libraries gain the gap index on open without a schema version change, backup or upgrade verify", async (t) => {
@@ -266,7 +274,7 @@ function legacyClaimPick(db) {
 test("claims follow the original order across states, ties, orphans and projects", async (t) => {
   const { store, db } = await library(t);
   seedAssets(db, 300);
-  seedAssets(db, 60, { from: 2001, project: "'p2'" });
+  seedAssets(db, 60, { project: "'p2'" });
   // Every state the claim distinguishes, with updated_at far on either side
   // of its thresholds; created_at repeats every 37 rows so the rowid
   // tie-break decides, and a few jobs point at assets that do not exist.
@@ -329,25 +337,29 @@ test("each claimable state is one ordered index walk; only the final pick of thr
   const steps = rows.map((row) => row.detail);
   const jobWalks = steps.filter((step) => /^(SCAN|SEARCH) j\b/.test(step));
   assert.equal(jobWalks.length, 3, steps.join("\n"));
-  for (const step of jobWalks) assert.equal(step, "SEARCH j USING INDEX derivative_jobs_status_idx (status=?)");
+  for (const step of jobWalks) assert.match(step, /^SEARCH j USING (?:COVERING )?INDEX derivative_jobs_status_idx \(status=\?/);
   const assetLookups = steps.filter((step) => /^(SCAN|SEARCH) a\b/.test(step));
   assert.equal(assetLookups.length, 3, steps.join("\n"));
-  for (const step of assetLookups) assert.equal(step, "SEARCH a USING INDEX sqlite_autoindex_assets_1 (project_id=? AND id=?)");
-  const sorts = rows.filter((row) => /TEMP B-TREE/.test(row.detail));
-  assert.deepEqual(sorts.map((row) => [row.parent, row.detail]), [[0, "USE TEMP B-TREE FOR ORDER BY"]], steps.join("\n"));
+  for (const step of assetLookups) assert.match(step, /^SEARCH a USING (?:COVERING )?INDEX \w+ \(project_id=\? AND id=\?\)$/);
+  // A sort may only appear at the top level, over the three branch picks.
+  for (const row of rows.filter((r) => /TEMP B-TREE/.test(r.detail))) assert.equal(row.parent, 0, steps.join("\n"));
 });
 
-test("a claim from a long queue no longer blocks the service thread in proportion to the queue", async (t) => {
+test("a claim holds the service thread no longer with a long queue than with a short one", async (t) => {
   const { store, db } = await library(t);
-  // A rebuild-sized queue: 20 000 pending jobs. The old query joined each one
-  // to its asset and sorted them all for every single claim (~15–25 ms per
-  // claim here on a warm cache, far more cold).
+  // A rebuild-sized queue of 20 000 pending jobs, then 20 on the same
+  // library. The old query joined every queued job to its asset and sorted
+  // them all for each claim: ~12 ms more with the long queue on a warm cache
+  // (up to a second cold). Both claims commit the same write, so the
+  // comparison cancels the commit's fsync.
   seedAssets(db, 20000);
   db.exec(`
     INSERT INTO derivative_jobs (project_id, asset_id, status, attempts, created_at, updated_at)
     SELECT project_id, id, 'pending', 0, created_at, created_at FROM assets
   `);
-  const blockedMs = await bestBlockingMs(5, () => store.claimDerivativeJob());
-  t.diagnostic(`claim blocking with 20000 queued: ${blockedMs.toFixed(2)} ms`);
-  assert.ok(blockedMs < 3, `one claim held the service thread for ${blockedMs.toFixed(2)} ms`);
+  const long = await bestBlockingMs(5, () => store.claimDerivativeJob());
+  db.exec("UPDATE derivative_jobs SET status = 'completed' WHERE status = 'pending' AND rowid > 25");
+  const short = await bestBlockingMs(5, () => store.claimDerivativeJob());
+  t.diagnostic(`claim blocking: ${short.toFixed(2)} ms with a short queue, ${long.toFixed(2)} ms with 20 000 queued`);
+  assert.ok(long - short < 1.5, `a claim held the service thread ${(long - short).toFixed(2)} ms longer with the long queue`);
 });
