@@ -27,8 +27,9 @@ export interface VideoMetadata {
 // sample table costs a seek, even when the entire moov exceeds 64 MiB.
 type Region = { offset: number; length: number };
 type Walk<T> = Generator<Region, T, Buffer | null>;
+type Track = "video" | "audio" | "unknown" | "limit";
 type Inspection = {
-  track: "video" | "other" | "unknown" | "limit";
+  track: Track;
   metadata: VideoMetadata | null;
 };
 
@@ -121,91 +122,88 @@ interface ParseContext {
   allowCompression: boolean;
   duration: number | null;
   dimensions: { width: number; height: number } | null;
-  track: Inspection["track"];
 }
 
 function* parseMovie(size: number, allowBody = false, allowCompression = true): Walk<Inspection> {
   const context: ParseContext = {
-    remaining: MAX_BOXES, allowCompression, duration: null, dimensions: null, track: "unknown",
+    remaining: MAX_BOXES, allowCompression, duration: null, dimensions: null,
   };
-  yield* walkBoxes(0, size, allowBody ? "buffer" : "root", context);
-  if (context.remaining < 0) return LIMIT;
+  const track = yield* walkBoxes(0, size, allowBody ? "buffer" : "root", context);
   return {
-    track: context.track,
+    track,
     metadata: context.dimensions ? { ...context.dimensions, durationSeconds: context.duration } : null,
   };
 }
 
 function* walkBoxes(
   offset: number, end: number, parent: "root" | "buffer" | "moov" | "trak" | "mdia", context: ParseContext,
-): Walk<boolean> {
-  let isVideo = false;
+): Walk<Track> {
+  // Audio is conclusive only if every track was readable and the index
+  // ended cleanly. An unknown sibling cannot invalidate a confirmed video.
+  const inMovie = parent === "moov" || parent === "buffer";
+  let result: Track | null = null;
   let dimensions = null;
   while (offset + 8 <= end) {
-    if (--context.remaining < 0) return false;
+    if (--context.remaining < 0) return "limit";
     const header = yield { offset, length: 8 };
-    if (!header) return false;
+    if (!header) return "unknown";
     const type = header.toString("latin1", 4, 8);
     let size = header.readUInt32BE(0);
     let start = offset + 8;
     if (size === 1) {
-      if (start + 8 > end) return false;
+      if (start + 8 > end) return "unknown";
       const large = yield { offset: start, length: 8 };
-      if (!large) return false;
+      if (!large) return "unknown";
       size = Number(large.readBigUInt64BE());
       start += 8;
     } else if (size === 0) {
       size = end - offset;
     }
-    if (!Number.isSafeInteger(size) || size < start - offset || size > end - offset) return false;
+    if (!Number.isSafeInteger(size) || size < start - offset || size > end - offset) return "unknown";
     offset += size;
     const length = offset - start;
-    if (!length) continue;
 
+    let child: Track;
     if ((parent === "root" || parent === "buffer") && type === "moov") {
-      yield* walkBoxes(start, offset, "moov", context);
-      break;
-    }
-    if (parent === "root") continue;
-    if (parent === "buffer" || parent === "moov") {
-      if (type === "cmov") {
-        if (!context.allowCompression || length > MAX_COMPRESSED_INDEX_BYTES) {
-          context.remaining = -1;
-          return false;
-        }
-        const compressed = yield { offset: start, length };
-        const index = compressed && readCompressedMovie(compressed);
-        if (index?.track === "limit") context.remaining = -1;
-        if (index) {
-          context.track = index.track;
-          context.dimensions = index.metadata;
-          context.duration = index.metadata?.durationSeconds ?? null;
-        }
-        return false;
-      } else if (type === "trak") {
-        yield* walkBoxes(start, offset, "trak", context);
-      } else if (type === "mvhd") {
+      child = yield* walkBoxes(start, offset, "moov", context);
+    } else if (inMovie && type === "cmov") {
+      // Only one expansion per file, including sibling and nested indexes.
+      if (!context.allowCompression || !length) return "unknown";
+      context.allowCompression = false;
+      if (length > MAX_COMPRESSED_INDEX_BYTES) return "limit";
+      const compressed = yield { offset: start, length };
+      const index = compressed && readCompressedMovie(compressed);
+      if (index?.metadata) {
+        context.dimensions = index.metadata;
+        context.duration = index.metadata.durationSeconds;
+      }
+      child = index?.track ?? "unknown";
+    } else if (inMovie && type === "trak") {
+      child = yield* walkBoxes(start, offset, "trak", context);
+    } else if (parent === "trak" && type === "mdia") {
+      child = yield* walkBoxes(start, offset, "mdia", context);
+      if (child === "video") context.dimensions = dimensions;
+    } else if (parent === "mdia" && type === "hdlr") {
+      if (length < 12) return "unknown";
+      const body = yield { offset: start, length: 12 };
+      if (!body) return "unknown";
+      const handler = body.toString("latin1", 8, 12);
+      if (handler === "vide") return "video";
+      child = handler === "soun" ? "audio" : "unknown";
+    } else {
+      if (inMovie && type === "mvhd" && length) {
         const body = yield { offset: start, length: Math.min(32, length) };
         if (body) context.duration = parseMovieHeader(body);
-      }
-    } else if (parent === "trak") {
-      if (type === "tkhd") {
+      } else if (parent === "trak" && type === "tkhd" && length) {
         const body = yield { offset: start, length: Math.min(96, length) };
         if (body) dimensions = parseTrackHeader(body);
-      } else if (type === "mdia") {
-        isVideo = yield* walkBoxes(start, offset, "mdia", context);
       }
-    } else if (type === "hdlr" && length >= 12) {
-      const body = yield { offset: start, length: 12 };
-      if (!body) return false;
-      const video = body.toString("latin1", 8, 12) === "vide";
-      if (video) context.track = "video";
-      else if (context.track === "unknown") context.track = "other";
-      return video;
+      continue;
     }
+    if (child === "video" || child === "limit") return child;
+    if (result !== "unknown") result = child;
   }
-  if (isVideo && dimensions && !context.dimensions) context.dimensions = dimensions;
-  return false;
+  return offset === end && result ? result : "unknown";
 }
 
 // QuickTime cmov contains dcom("zlib") followed by cmvd(length, bytes).
