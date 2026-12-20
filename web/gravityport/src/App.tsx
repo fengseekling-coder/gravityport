@@ -5373,6 +5373,12 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     const link = document.createElement("a")
     link.href = target.image_url
     link.download = target.name
+    if (/\.svgz$/i.test(link.pathname)) {
+      const params = new URLSearchParams(link.search)
+      params.set("download", "1")
+      link.search = params.toString()
+      if (!/\.svgz$/i.test(link.download)) link.download += ".svgz"
+    }
     document.body.appendChild(link)
     link.click()
     link.remove()

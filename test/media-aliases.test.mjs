@@ -48,7 +48,7 @@ test("JPEG aliases and compressed SVG import, derive and serve their original im
       for (const [path, edge] of [[job.thumbnailPath, 400], [job.mediumPath, 960], [job.previewPath, 1600]]) {
         assert.equal((await sharp(path).metadata()).width, vector ? edge : 24);
       }
-      originals.push({ name: asset.asset, mime, bytes: vector ? Buffer.from(svg) : bytes, vector });
+      originals.push({ name: asset.asset, mime, bytes, vector });
     }
   } finally {
     store.close();
@@ -61,11 +61,20 @@ test("JPEG aliases and compressed SVG import, derive and serve their original im
   });
   t.after(() => runtime.stop());
   for (const { name, mime, bytes, vector } of originals) {
-    const response = await fetch(runtime.url + "/library/default/images/" + encodeURIComponent(name));
+    const url = runtime.url + "/library/default/images/" + encodeURIComponent(name);
+    const response = await fetch(url);
     assert.equal(response.status, 200);
     assert.equal(response.headers.get("content-type"), mime);
     if (vector) assert.equal(response.headers.get("content-encoding"), "gzip");
-    assert.deepEqual(Buffer.from(await response.arrayBuffer()), bytes);
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), vector ? Buffer.from(svg) : bytes);
+    if (vector) {
+      const download = await fetch(url + "?download=1");
+      assert.equal(download.status, 200);
+      assert.equal(download.headers.get("content-encoding"), null);
+      assert.equal(download.headers.get("content-type"), "application/octet-stream");
+      assert.equal(download.headers.get("content-disposition"), "attachment");
+      assert.deepEqual(Buffer.from(await download.arrayBuffer()), bytes);
+    }
   }
 });
 
