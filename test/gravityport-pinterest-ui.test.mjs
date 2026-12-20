@@ -176,10 +176,30 @@ const en = "en";
 // ---------------------------------------------------------------------------
 
 describe("layoutPinColumns — shortest column first", () => {
+  it("balances alternating multi-image captions without moving earlier pages", () => {
+    const pins = Array.from({ length: 100 }, (_, i) =>
+      makePin(String(i), 100, 100, i % 2 ? {} : { media_type: "multiple_images", image_count: 3 })
+    );
+    const columns = layout.layoutPinColumns(pins, 2, 240);
+    const counts = columns.map((column) => column.filter((pin) => pin.image_count === 3).length);
+    assert.deepEqual(counts, [25, 25]);
+    const page = layout.layoutPinColumns(pins.slice(0, 47), 2, 240);
+    page.forEach((column, i) => assert.deepEqual(columns[i].slice(0, column.length), column));
+  });
+
+  it("measures captions in pixels against the current card width", () => {
+    // First card is 10% shorter but has a 20px caption. At 100px it ends
+    // below the second card, at 300px it ends above it.
+    const pins = [makePin("a", 100, 90, { media_type: "multiple_images", image_count: 2 }), makePin("b"), makePin("c")];
+    assert.equal(layout.layoutPinColumns(pins, 2, 100)[1][1]?.id, "c");
+    assert.equal(layout.layoutPinColumns(pins, 2, 300)[0][1]?.id, "c");
+    pins[0].media_type = "multiple_mixed";
+    assert.equal(layout.layoutPinColumns(pins, 2, 100)[0][1]?.id, "c");
+  });
+
   it("places each pin into the currently shortest column", () => {
-    // Ratios 1, 2, 2, 1, 1 walk the columns like this:
-    //   p1 -> col0 [1,0,0]; p2 -> col1 [1,2,0]; p3 -> col2 [1,2,2];
-    //   p4 -> col0 [2,2,2]; p5 -> col0 [3,2,2]
+    // At p5 the pictures alone would tie, but p1 + gap + p4 occupy
+    // more space than p2, so the first of the two tall cards wins.
     const pins = [
       makePin("p1"),
       makePin("p2", 100, 200),
@@ -190,7 +210,7 @@ describe("layoutPinColumns — shortest column first", () => {
     const columns = layout.layoutPinColumns(pins, 3);
     assert.deepEqual(
       columns.map((column) => column.map((item) => item.id)),
-      [["p1", "p4", "p5"], ["p2"], ["p3"]]
+      [["p1", "p4"], ["p2", "p5"], ["p3"]]
     );
   });
 

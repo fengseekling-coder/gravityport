@@ -28,7 +28,7 @@ import {
   type PinterestPin,
   type PinterestStatus,
 } from "./pinterest-api.js";
-import { layoutPinColumns, pinCardDimensions, visiblePinterestBoards } from "./pinterest-layout.js";
+import { layoutPinColumns, pinCardDimensions, pinImageCount, visiblePinterestBoards } from "./pinterest-layout.js";
 import { neighbourAssetId } from "./gallery-keys.js";
 import { pinterestFormat, pinterestText } from "./pinterest-strings.js";
 import { usePinterestConnection } from "./use-pinterest-connection.js";
@@ -271,8 +271,8 @@ export function pinViewerPrefetchSrcs(pins: readonly PinterestPin[], index: numb
 }
 
 export function pinImageCountText(pin: PinterestPin, language: Language): string {
-  const count = pin.image_count ?? 0;
-  return pin.media_type === "multiple_images" && count > 1 ? pinterestFormat("共 {count} 张", { count }, language) : "";
+  const count = pinImageCount(pin);
+  return count ? pinterestFormat("共 {count} 张", { count }, language) : "";
 }
 
 function PinterestPinCard({
@@ -674,6 +674,22 @@ export const PinterestView = forwardRef<PinterestViewHandle, PinterestViewProps>
   }, [board, viewing]);
 
   const pins = pinsState.items;
+  const [columnWidth, setColumnWidth] = useState<number>();
+  const gridVisible = Boolean(board && !viewing && pins.length);
+  useLayoutEffect(() => {
+    if (!gridVisible) return;
+    const column = scrollRef.current?.querySelector(".pinterest-pin-column");
+    if (!column) return;
+    const measure = () => {
+      const width = column.getBoundingClientRect().width;
+      if (width > 0) setColumnWidth(width);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(column);
+    return () => observer.disconnect();
+  }, [gridVisible]);
+  const pinColumns = useMemo(() => layoutPinColumns(pins, columns, columnWidth), [pins, columns, columnWidth]);
   const selectedIndex = selectedPinId ? pins.findIndex((pin) => pin.id === selectedPinId) : -1;
   const selectedPin = selectedIndex >= 0 ? pins[selectedIndex] : null;
 
@@ -846,7 +862,7 @@ export const PinterestView = forwardRef<PinterestViewHandle, PinterestViewProps>
       <>
         <PinterestPinGrid
           language={language}
-          columns={layoutPinColumns(pinsState.items, columns)}
+          columns={pinColumns}
           loading={pinsState.loading && pinsState.items.length === 0}
           error={pinsState.error ? t(pinterestErrorMessage(pinsState.error)) : ""}
           errorCode={errorCode(pinsState.error)}
