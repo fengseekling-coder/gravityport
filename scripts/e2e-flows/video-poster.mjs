@@ -63,6 +63,11 @@ export async function run(ctx) {
     const mkvProblems = [];
     if (mkvDetail?.posterImg !== true) mkvProblems.push("MKV card renders a poster <img> from /thumbnails/");
     if (mkvDetail?.decoded !== true) mkvProblems.push("MKV poster img decoded with real pixels");
+    const stored = await ctx.api(server.origin, "GET", `/api/assets/default/${encodeURIComponent(mkvId)}`);
+    const fields = stored?.asset?.business_fields;
+    if (fields?.width !== 320 || fields?.height !== 240 || !(Math.abs(fields?.duration_seconds - 3) < 0.1)) {
+      mkvProblems.push(`expected MKV metadata 320×240, ~3s, got ${fields?.width}×${fields?.height}, ${fields?.duration_seconds}s`);
+    }
     if (mkvProblems.length) throw new Error(`video-poster mkv pass: ${mkvProblems.join("; ")} — ${JSON.stringify(mkvDetail)}`);
 
     return { ok: true, assetId, posterMeanLuma: first.posterLuma, firstPassUploads: first.posterPosts, secondPassUploads: second.posterPosts, mkvPoster: true };
@@ -96,7 +101,7 @@ function pageSource(assetId, { expectUpload }) {
   return `(async () => {
 ${pageWaitSource(25000)}
     const posterPosts = () => performance.getEntriesByType('resource')
-      .filter((entry) => /\\/api\\/assets\\/[^/]+\\/[^/]+\\/poster$/.test(entry.name)).length;
+      .filter((entry) => /\\/api\\/assets\\/[^/]+\\/[^/]+\\/poster$/.test(new URL(entry.name).pathname)).length;
     const posterPostsAtStart = posterPosts();
 
     // Same as the MKV scene: re-query the card, it can remount on the flush.

@@ -61,7 +61,9 @@ test("saveVideoPoster stores a thumbnail-tier webp and records it like derivativ
   assert.equal(created.thumbnail_path, null, "imported video starts without a poster");
   assert.equal(created.thumbnail_url, `/library/default/images/${encodeURIComponent(created.asset)}`);
 
-  const updated = await store.saveVideoPoster("default", "poster-store-1", await makePosterJpeg());
+  const updated = await store.saveVideoPoster("default", "poster-store-1", await makePosterJpeg(), {
+    videoWidth: 800, videoHeight: 600, duration: 999,
+  });
   assert.equal(updated.thumbnail_ready, true);
   assert.match(updated.thumbnail_url, /^\/library\/default\/thumbnails\/poster-store-1\.webp\?v=[0-9a-f]{12}$/);
   assert.equal(updated.thumbnail_path, join(store.thumbnailsDir("default"), "poster-store-1.webp"));
@@ -75,6 +77,7 @@ test("saveVideoPoster stores a thumbnail-tier webp and records it like derivativ
   assert.equal(updated.business_fields.width, 640);
   assert.equal(updated.business_fields.height, 360);
   assert.ok(Number(updated.business_fields.duration_seconds) > 0);
+  assert.equal(updated.business_fields.duration_seconds, created.business_fields.duration_seconds);
 
   // Poster storage is maintenance, not a user edit: the only journal entry it
   // may produce is the derivative flush (assets-updated flagged derivatives).
@@ -82,6 +85,30 @@ test("saveVideoPoster stores a thumbnail-tier webp and records it like derivativ
   const delta = await store.listLibraryChangesSince("default", 0);
   const nonDerivative = delta.changes.filter((change) => !(change.kind === "assets-updated" && (change.flags || []).includes("derivatives")));
   assert.deepEqual(nonDerivative.map((change) => change.kind), ["asset-added"], "no user-edit change records beyond the import itself");
+});
+
+test("saving a Matroska poster fills only missing fields and preserves earlier edits", async (t) => {
+  const { generated, store } = await createStore(t, "mosa-video-poster-mkv-");
+  const imagePath = join(generated, "video.mkv");
+  await copyFile(join(import.meta.dirname, "fixtures", "media-signature", "sample.mkv"), imagePath);
+  const created = await store.createAsset({
+    imagePath, prompt: "Matroska", business_fields: { height: 720, width: 0, note: "keep" },
+  });
+  const poster = await makePosterJpeg();
+  for (const metadata of [
+    { videoWidth: -1 }, { videoHeight: 1.25 }, { videoWidth: 65536 },
+    { duration: 0 }, { duration: 7 * 86400 + 1 }, { duration: Infinity },
+  ]) {
+    await assert.rejects(store.saveVideoPoster("default", created.id, poster, metadata), {
+      code: "VIDEO_POSTER_INVALID_METADATA", statusCode: 400,
+    });
+  }
+  await store.saveVideoPoster("default", created.id, poster, { videoWidth: 1280, videoHeight: 360, duration: 2.75 });
+  const { business_fields: fields } = await store.getAsset("default", created.id);
+  assert.equal(fields.width, 1280);
+  assert.equal(fields.height, 720);
+  assert.equal(fields.duration_seconds, 2.75);
+  assert.equal(fields.note, "keep");
 });
 
 test("saveVideoPoster rejects non-video assets, undecodable bytes, repeats and trashed videos", async (t) => {
@@ -149,8 +176,8 @@ test("poster API route validates content type and size, and serves the stored po
 
   // Asset creation goes through the API too (generatedImagesDir is a trusted
   // source root), which is exactly how the e2e flow seeds the fixture.
-  const videoPath = join(generated, "api-clip.mp4");
-  await copyFile(FIXTURE_VIDEO, videoPath);
+  const videoPath = join(generated, "api-clip.webm");
+  await copyFile(join(import.meta.dirname, "fixtures", "media-signature", "sample.webm"), videoPath);
   const createdResponse = await fetch(`${runtime.url}/api/assets/create`, {
     method: "POST",
     headers: { ...headers, "content-type": "application/json" },
@@ -176,9 +203,16 @@ test("poster API route validates content type and size, and serves the stored po
   assert.equal(garbage.status, 400);
   assert.equal((await garbage.json()).code, "VIDEO_POSTER_INVALID_IMAGE");
 
-  const ok = await fetch(posterUrl, { method: "POST", headers: { ...headers, "content-type": "image/jpeg" }, body: await makePosterJpeg() });
+  const upload = { method: "POST", headers: { ...headers, "content-type": "image/jpeg" }, body: await makePosterJpeg() };
+  const invalid = await fetch(`${posterUrl}?duration=NaN`, upload);
+  assert.equal(invalid.status, 400);
+  assert.equal((await invalid.json()).code, "VIDEO_POSTER_INVALID_METADATA");
+  const ok = await fetch(`${posterUrl}?videoWidth=1920&videoHeight=1080&duration=1.25`, upload);
   assert.equal(ok.status, 201);
   const payload = await ok.json();
+  assert.equal(payload.asset.business_fields.width, 1920);
+  assert.equal(payload.asset.business_fields.height, 1080);
+  assert.equal(payload.asset.business_fields.duration_seconds, 1.25);
   assert.match(payload.asset.thumbnail_url, new RegExp(`^/library/default/thumbnails/${created.id}\\.webp\\?v=[0-9a-f]{12}$`));
 
   const repeat = await fetch(posterUrl, { method: "POST", headers: { ...headers, "content-type": "image/jpeg" }, body: await makePosterJpeg() });

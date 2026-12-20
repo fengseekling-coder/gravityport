@@ -1,4 +1,5 @@
 import { describeError } from "./error-messages.js"
+import type { ExtractedVideoPoster } from "./video-poster.js"
 
 /**
  * GravityPort -> MOSA service boundary.
@@ -1415,10 +1416,12 @@ export async function clearAssetCanvasPositions(
 /** Uploads a renderer-extracted video poster frame; the server re-encodes it
  * to the thumbnail tier and stores it as thumbnails/<id>.webp. Raw-body call
  * for the Blob (requestJson only speaks JSON). */
-export async function uploadVideoPoster(project: string, id: string, poster: Blob): Promise<void> {
+export async function uploadVideoPoster(project: string, id: string, { blob: poster, videoWidth, videoHeight, duration }: ExtractedVideoPoster): Promise<void> {
+  const params = new URLSearchParams({ videoWidth: String(videoWidth), videoHeight: String(videoHeight) })
+  if (duration !== null) params.set("duration", String(duration))
   const endMutation = beginMutation()
   try {
-    const result = await fetch(`/api/assets/${e(project)}/${e(id)}/poster`, {
+    const result = await fetch(`/api/assets/${e(project)}/${e(id)}/poster?${params}`, {
       method: "POST",
       headers: { "content-type": poster.type || "image/webp", ...(await mosaMutationHeaders("POST")) },
       body: poster,

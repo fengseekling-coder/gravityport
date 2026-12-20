@@ -149,13 +149,20 @@ function waitForMetadata(video: HTMLVideoElement, timeoutMs: number): Promise<nu
   });
 }
 
+export type ExtractedVideoPoster = {
+  blob: Blob;
+  videoWidth: number;
+  videoHeight: number;
+  duration: number | null;
+};
+
 /**
- * Extracts a poster image for `videoUrl`. Resolves with a WebP blob, or null
+ * Extracts a WebP poster and the source video's display metadata, or null
  * when the video cannot be decoded, has no usable frame, or the extraction
  * blows the time budget — callers keep the existing video-frame thumbnail in
  * that case, so null is a normal outcome, not an error.
  */
-export async function extractVideoPoster(videoUrl: string, durationHint: number | null): Promise<Blob | null> {
+export async function extractVideoPoster(videoUrl: string, durationHint: number | null): Promise<ExtractedVideoPoster | null> {
   const deadline = Date.now() + EXTRACT_TIMEOUT_MS;
   const video = document.createElement("video");
   video.muted = true;
@@ -206,7 +213,12 @@ export async function extractVideoPoster(videoUrl: string, durationHint: number 
     if (!outputContext) return null;
     outputContext.drawImage(video, 0, 0, output.width, output.height);
     const blob = await new Promise<Blob | null>((resolve) => output.toBlob(resolve, "image/webp", POSTER_OUTPUT_QUALITY));
-    return blob || null;
+    return blob && {
+      blob,
+      videoWidth: video.videoWidth,
+      videoHeight: video.videoHeight,
+      duration: Number.isFinite(video.duration) && video.duration > 0 ? video.duration : null,
+    };
   } catch {
     return null;
   } finally {
@@ -235,7 +247,7 @@ export class VideoPosterQueue {
   private running = false;
   private stopped = false;
 
-  constructor(private readonly upload: (target: VideoPosterTarget, blob: Blob) => Promise<void>) {}
+  constructor(private readonly upload: (target: VideoPosterTarget, poster: ExtractedVideoPoster) => Promise<void>) {}
 
   /** Returns true when the target was actually queued (not a duplicate). */
   enqueue(target: VideoPosterTarget): boolean {
@@ -266,8 +278,8 @@ export class VideoPosterQueue {
         // (the gallery effect re-runs when the masonry window settles).
         this.attempted.add(key);
         try {
-          const blob = await extractVideoPoster(target.thumbnail_url, target.duration_seconds);
-          if (blob) await this.upload(target, blob);
+          const poster = await extractVideoPoster(target.thumbnail_url, target.duration_seconds);
+          if (poster) await this.upload(target, poster);
         } catch {
           // Extraction and upload failures are final for this run; the card
           // keeps its video-frame thumbnail and no retry is scheduled.
