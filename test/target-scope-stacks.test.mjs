@@ -102,7 +102,7 @@ test("drop validates the landing card and the dragged set independently, both on
   const { request, reject, members } = await fixture(t, ["a", "b", "c", "d"], ["a", "b", "c"]);
   const path = `${stacks}/drop`;
   const drop = { assetIds: ["b", "d"], targetAssetId: "a", scope: favorites };
-  const invalid = await request(path, { ...drop, scope: { ...favorites, stackOf: { a: "missing" } } }, 400);
+  const invalid = await request(path, { ...drop, scope: { ...favorites, stackOf: { c: "missing" } } }, 400);
   assert.equal(invalid.code, "TARGET_SCOPE_INVALID");
   await reject(path, { ...drop, assetIds: ["d"] });
   await reject(path, { ...drop, assetIds: ["b"], targetAssetId: "d" });
@@ -113,7 +113,12 @@ test("drop validates the landing card and the dragged set independently, both on
   const id = created.stack.id;
   assert.deepEqual(await members(id), ["a", "b"]);
   await reject(path, { ...drop, assetIds: ["c"], targetAssetId: "b" });
-  const joined = await request(path, { ...drop, assetIds: ["d", "c"] });
+  // The loose card this drag aimed at is a stack by now: not the same target.
+  await reject(path, { ...drop, assetIds: ["c"] });
+  await reject(path, { ...drop, assetIds: ["c"], scope: { ...favorites, stackOf: { a: "missing" } } });
+  await reject(path, { ...drop, assetIds: ["d"], targetAssetId: "c", scope: { ...favorites, stackOf: { c: id } } });
+  assert.deepEqual(await members(id), ["a", "b"]);
+  const joined = await request(path, { ...drop, assetIds: ["d", "c"], scope: { ...favorites, stackOf: { a: id } } });
   assert.equal(joined.mode, "joined");
   assert.deepEqual(joined.outOfScopeIds, ["d"]);
   assert.deepEqual(joined.movedAssetIds, ["c"]);

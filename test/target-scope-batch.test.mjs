@@ -148,6 +148,18 @@ test("flat search and learning-library operations accept only matching asset tar
   assert.deepEqual(["a", "b", "c"].map((id) => Boolean(JSON.parse(row(id).metadata_json).curated)), [false, true, false]);
 });
 
+test("the recent window and a stack opened from a learning library are valid scopes", async (t) => {
+  const { batch, stack, row, send } = await fixture(t);
+  // Every fixture row dates from January: nothing is recent.
+  await batch("trash", ["a"], { request: { ...gallery, scope: "recent", recent: true } }, ["a"]);
+  await batch("trash", ["a"], { request: { ...gallery, recent: true } }, ["a"]);
+  const stackId = await stack(["a", "b", "c"]);
+  const { library } = await send("/api/learning-libraries", { name: "Study" }, 201);
+  await send(`/api/learning-libraries/${library.id}/members`, { assetIds: ["a"] });
+  await batch("favorite", ["a", "b"], { request: { ...gallery, stackId, learningLibrary: library.id } }, ["b"]);
+  assert.deepEqual(["a", "b"].map((id) => [row(id).favorite, row(id).deleted_at]), [[1, null], [0, null]]);
+});
+
 test("with no stacks, gallery filters still apply and expanded members cannot become loose targets", async (t) => {
   const { batch, row, changes } = await fixture(t);
   const legacy = await batch("favorite", ["a", "b"]);
