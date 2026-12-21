@@ -149,6 +149,10 @@ type CardDragGesture = {
    *  stack travels as one unit, to the sidebar or out of the window. */
   stackIds: string[]
   insideStack: boolean
+  /** Inside a stack, some dragged members are not loaded (a cross-page
+   *  selection): the drag still hands off out of the window, but cannot
+   *  reorder. Set once the user has been told. */
+  reorderBlockedNoted?: boolean
   dragging: boolean
   /** True while a hand-off with stacks waits for their member paths. */
   awaitingPaths: boolean
@@ -1035,6 +1039,16 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
           ? { assets: reuse.assets, nextCursor: reuse.nextCursor, total: reuse.total, revision: null, stack: null }
           : await fetchAssetPage(buildQuery(), { signal: controller.signal })
         let collected = reuse ? [...reuse.assets] : page.assets
+        // The window is as current as its OLDEST page: a later page read
+        // after another write must not vouch for the earlier ones. A page
+        // with no revision leaves the window without one (the revision read
+        // before the load stands in).
+        let windowRevision: string | null = page.revision
+        const noteWindowPage = (revision: string | null) => {
+          const next = parseRevisionCounter(revision)
+          const kept = parseRevisionCounter(windowRevision)
+          windowRevision = next == null || kept == null ? null : next < kept ? revision : windowRevision
+        }
         // Follow-up pages until `target` items are collected — shared by the
         // same-view window refresh and the scroll restore (a remembered view
         // must come back with at least the window it was left with, or the
@@ -1063,6 +1077,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
               signal: controller.signal,
             })
             if (controller.signal.aborted) return
+            noteWindowPage(page.revision)
             for (const item of page.assets) {
               if (seenIds.has(item.id)) continue
               seenIds.add(item.id)
@@ -1164,7 +1179,6 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
           applySelection(pruned.selectedIds, fallback, implicit)
         }
         lastGoodProjectRef.current = project
-        reloadRetryRef.current.attempts = 0
         if (!firstPageOkRef.current) {
           firstPageOkRef.current = true
           readyGateRef.current?.markFirstPageOk()
@@ -1172,7 +1186,11 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         // The committed window now reflects the library as of this revision:
         // fold it into the baseline and reconcile whatever came after. A kept
         // list is exact at the revision it was left at, not at today's.
-        librarySyncRef.current?.notePageRevision(page.revision, reuse ? reuse.revision : baselineAtStart)
+        librarySyncRef.current?.notePageRevision(windowRevision, reuse ? reuse.revision : baselineAtStart)
+        // No revision at all (none read before the load, none on the pages):
+        // the window cannot be kept in sync, so read it again.
+        if (librarySyncRef.current && librarySyncRef.current.getBaseline() == null) scheduleReloadRetry(viewKey)
+        else cancelReloadRetry()
         // Sidebar counts after a view switch: the switch reset the sync
         // baseline, so a batch still in flight for the outgoing view (trash
         // a card, click 回收站 at once) is discarded and its navigation
@@ -1241,9 +1259,21 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   }, [preview, selected])
   const refreshNavigation = () => setRefreshKey(value => value + 1)
   // Backoff for a failed same-view reload: 1 s, 2 s, 4 s … capped at 30 s.
-  const reloadRetryRef = useRef<{ attempts: number; timer: ReturnType<typeof setTimeout> | null }>({ attempts: 0, timer: null })
+  // Bound to the view it was scheduled for: another view's failure replaces
+  // it (and starts its own count), a committed window cancels it.
+  const reloadRetryRef = useRef<{ attempts: number; viewKey: string; timer: ReturnType<typeof setTimeout> | null }>({ attempts: 0, viewKey: "", timer: null })
+  const cancelReloadRetry = () => {
+    const retry = reloadRetryRef.current
+    if (retry.timer) clearTimeout(retry.timer)
+    retry.timer = null
+    retry.attempts = 0
+  }
   const scheduleReloadRetry = (viewKey: string) => {
     const retry = reloadRetryRef.current
+    if (retry.viewKey !== viewKey) {
+      cancelReloadRetry()
+      retry.viewKey = viewKey
+    }
     if (retry.timer) return
     const delay = Math.min(30_000, 1000 * 2 ** Math.min(retry.attempts, 5))
     retry.attempts += 1
@@ -2238,7 +2268,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         epochNow: readMutationState().epoch,
       })) setPageTotal(page.total)
       // The window now covers the library up to this page's revision too.
-      librarySyncRef.current?.notePageRevision(page.revision, baselineAtStart)
+      librarySyncRef.current?.notePageRevision(page.revision, baselineAtStart, { append: true })
       return { status: "merged", merged }
     } catch (error) {
       if (controller.signal.aborted) return { status: "stale" }
@@ -3889,6 +3919,18 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       // Reorder insertion line; no line while over the dragged cards. With a
       // search term or an incomplete view the drag only serves the hand-off.
       if (!stackReorderAllowed() || drag.dragIds.includes(cardId)) { setCardDrop(null); return }
+      // A reorder moves only members this window shows: with any dragged
+      // member not loaded the line never appears, and the user is told why
+      // the first time a card is under the pointer.
+      const loadedIds = new Set(assetsRef.current.map(item => item.id))
+      if (drag.dragIds.some(id => !loadedIds.has(id))) {
+        setCardDrop(null)
+        if (!drag.reorderBlockedNoted) {
+          drag.reorderBlockedNoted = true
+          notify(errorMessage({ code: "STACK_MOVE_UNLOADED" }, language))
+        }
+        return
+      }
       const rect = card.getBoundingClientRect()
       const placement: "before" | "after" = x < rect.left + rect.width / 2 ? "before" : "after"
       setCardDrop({ cardId, placement, mode: "reorder" })
@@ -4181,13 +4223,18 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     // pages): skip the request.
     const currentIds = assetsRef.current.map(item => item.id)
     const loaded = new Set(currentIds)
-    const nextIds = moveBlockRelative(currentIds, gesture.dragIds, drop.cardId, drop.placement)
-    if (gesture.dragIds.every(id => loaded.has(id))
-      && nextIds.every((id, i) => id === currentIds[i])) return
+    // Only loaded members reorder (the drop line never shows otherwise; this
+    // covers a member that left the window during the gesture).
+    if (gesture.dragIds.some(id => !loaded.has(id))) {
+      notify(errorMessage({ code: "STACK_MOVE_UNLOADED" }, language))
+      return
+    }
     if (gesture.dragIds.length > STACK_MOVE_MAX_IDS) {
       notify(errorMessage({ code: "STACK_MOVE_TOO_LARGE" }, language))
       return
     }
+    const nextIds = moveBlockRelative(currentIds, gesture.dragIds, drop.cardId, drop.placement)
+    if (nextIds.every((id, i) => id === currentIds[i])) return
     cardDragMutationRef.current = true
     const view = viewKeyRef.current
     const generation = loadGenerationRef.current

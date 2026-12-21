@@ -713,6 +713,81 @@ describe("library-sync controller", () => {
     assert.equal(h.sync.quiescent(), true);
   });
 
+  it("A2 review-3 M2: a release that keeps failing does not hold back the other changes", async () => {
+    const h = createHarness();
+    for (let i = 1; i <= 5; i += 1) h.library.addAsset(`a${i}`);
+    await h.sync.ensureBaseline("default");
+    await h.loadPage(["a5", "a4", "a3"]);
+    h.currentView.viewerOpen = true;
+    h.currentView.viewedId = "a4";
+    h.suppressIds.add("a4");
+    h.library.journalPush({ kind: "asset-updated", entityType: "asset", entityId: "a4" });
+    h.sync.schedule();
+    await h.settle();
+    const original = h.library.fetchRows;
+    let releaseCalls = 0;
+    h.library.fetchRows = async (query, assetIds, ...rest) => {
+      if (assetIds.includes("a4")) { releaseCalls += 1; throw new Error("offline") }
+      return original(query, assetIds, ...rest);
+    };
+    // A change waits in the journal when the release runs and fails: the
+    // same run still merges it.
+    h.library.addAsset("a6");
+    h.currentView.viewerOpen = false;
+    h.sync.releaseViewer();
+    await h.settle();
+    assert.equal(releaseCalls, 1);
+    assert.ok(ids(h.commits.at(-1).cards).includes("a6"), "the failed release did not end the run");
+    h.library.addAsset("a7");
+    h.sync.schedule();
+    await h.settle();
+    assert.ok(ids(h.commits.at(-1).cards).includes("a7"), "the change path ran past the failing release");
+    assert.equal(releaseCalls, 1, "pushes do not re-send the release before its backoff");
+    assert.equal(h.sync.quiescent(), false);
+  });
+
+  it("A2 review-3 M3: a release answer from before reset() changes nothing", async () => {
+    const h = createHarness();
+    for (let i = 1; i <= 4; i += 1) h.library.addAsset(`a${i}`);
+    await h.sync.ensureBaseline("default");
+    await h.loadPage(["a4", "a3", "a2"]);
+    h.currentView.viewerOpen = true;
+    h.currentView.viewedId = "a3";
+    h.suppressIds.add("a3");
+    h.library.journalPush({ kind: "asset-updated", entityType: "asset", entityId: "a3" });
+    h.sync.schedule();
+    await h.settle();
+    const gate = deferred();
+    h.library.fetchRows = async () => { await gate.promise; throw new Error("offline") };
+    h.currentView.viewerOpen = false;
+    h.sync.releaseViewer();
+    await h.settle();
+    h.sync.reset();
+    const commits = h.commits.length;
+    gate.resolve();
+    await h.settle();
+    assert.equal(h.timers.length, 0, "the old view's failure schedules no retry");
+    assert.equal(h.commits.length, commits);
+    await h.loadPage(["a4", "a2"]);
+    assert.equal(h.sync.quiescent(), true, "no release carried into the new view");
+  });
+
+  it("A2 review-3 H7: a page appended to a window without a baseline confirms nothing", async () => {
+    const h = createHarness();
+    h.library.addAsset("a1");
+    await h.sync.ensureBaseline("default");
+    await h.loadPage(["a1"]);
+    h.sync.reset(); // a full reload starts
+    h.library.addAsset("a2");
+    assert.equal(await h.sync.ensureBaseline("default"), 2);
+    // The reload's first page fails; a plain next-page read lands instead.
+    h.sync.notePageRevision(h.library.token(), null, { append: true });
+    assert.equal(h.sync.getBaseline(), null, "only a whole window commits the provisional revision");
+    // The retried window commits.
+    h.sync.notePageRevision(h.library.token(), 2);
+    assert.equal(h.sync.getBaseline(), 2);
+  });
+
   it("a merge that finishes while a local operation holds the stage waits for it", async () => {
     let held = false;
     const h = createHarness({ paused: () => held });

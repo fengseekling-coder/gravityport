@@ -40,6 +40,10 @@ const ERROR_CODE_MESSAGES: Record<string, MessagePack> = {
     zh: "无法调整顺序。堆叠内容已变化，请重新拖动。",
     en: "Couldn’t reorder. The stack changed. Drag again.",
   },
+  STACK_MOVE_UNLOADED: {
+    zh: "无法调整顺序。部分选中项尚未加载。",
+    en: "Couldn’t reorder. Some selected items aren’t loaded yet.",
+  },
   STACK_MOVE_TOO_LARGE: {
     zh: "无法调整顺序。单次最多移动 20000 个素材。",
     en: "Couldn’t reorder. Up to 20,000 assets can move at a time.",

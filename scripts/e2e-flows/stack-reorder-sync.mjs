@@ -64,11 +64,12 @@ function pageSource(config) {
     // races deterministically; the flow's reads go around the gates.
     const realFetch = window.fetch.bind(window);
     const gates = new Map();
+    const delivered = new Set();
     const gate = (part) => { let open; const promise = new Promise((resolve) => { open = resolve; }); gates.set(part, promise); return () => { gates.delete(part); open(); }; };
     window.fetch = async (input, init) => {
       const response = await realFetch(input, init);
       const url = String(input?.url || input);
-      for (const [part, held] of gates) if (url.includes(part)) { await held; break; }
+      for (const [part, held] of gates) if (url.includes(part)) { await held; delivered.add(part); break; }
       return response;
     };
     async function api(path, method, body) {
@@ -274,10 +275,17 @@ function pageSource(config) {
       key('Enter');
       await waitFor(() => viewerName() !== '', 'the viewer opens on A');
       const shownName = viewerName();
+      // The grid is unmounted while the viewer is open: its list size shows
+      // on the viewer title instead.
+      const viewerCount = () => Number(document.querySelector('.viewer-title[data-loaded-assets]')?.getAttribute('data-loaded-assets') || 0);
+      const countBefore = viewerCount();
       holdMove();
-      await sleep(400);
+      // The answer is handed to the app; give its echo a few frames to land.
+      await waitFor(() => delivered.has('/move'), 'the held move answer is delivered');
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      await sleep(200);
       if (viewerName() !== shownName) throw new Error('the move answer pulled the viewer off its picture: ' + shownName + ' -> ' + viewerName());
-      if (!cardFor(cardA) && !renderedIds().length) throw new Error('the list emptied under the viewer');
+      if (viewerCount() !== countBefore) throw new Error('the move answer changed the viewer list under it: ' + countBefore + ' -> ' + viewerCount());
       holdSync();
       holdRows();
       key('Escape');
@@ -286,6 +294,40 @@ function pageSource(config) {
       await waitFor(() => !cardFor(cardA) && !cardFor(cardB), 'A and B leave page one once the viewer closes');
       await waitForGalleryStable();
       if (!renderedMatches(expected)) throw new Error('rendered order != server order after the held move');
+
+      // ── A cross-page selection cannot reorder, and says so ──
+      // ⌘A selects all members (30 of them not loaded); ⌘-click frees one
+      // loaded card as a target. Dragging onto it shows no insertion line,
+      // sends no move, and tells the user why.
+      await waitForGalleryStable();
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', metaKey: true, bubbles: true }));
+      await waitFor(() => selection().selectedIds.length === config.stackSize, 'select-all takes every member across pages');
+      const view6 = renderedIds();
+      const freed = view6[1];
+      await clickUntil(() => !selection().selectedIds.includes(freed), 'the target card leaves the selection', cardFor(freed), { metaKey: true });
+      await waitForGalleryStable();
+      const movesBeforeBlocked = requests('/move');
+      {
+        const press = cardFor(view6[0]);
+        const from = centerOf(press);
+        pointer(press, 'pointerdown', from.x, from.y);
+        await sleep(40);
+        const box = cardFor(freed).getBoundingClientRect();
+        const to = { x: box.left + box.width * 0.75, y: box.top + box.height / 2 };
+        for (let i = 1; i <= 6; i += 1) {
+          pointer(window, 'pointermove', from.x + (to.x - from.x) * i / 6, from.y + (to.y - from.y) * i / 6);
+          await sleep(40);
+        }
+        await waitFor(() => /尚未加载|aren’t loaded/.test(document.querySelector('.toast')?.textContent || ''), 'the drag explains why it cannot reorder');
+        if (cardFor(freed).classList.contains('stack-reorder-after') || cardFor(freed).classList.contains('stack-reorder-before')) {
+          throw new Error('an insertion line showed for a cross-page selection');
+        }
+        pointer(window, 'pointerup', to.x, to.y);
+        await sleep(200);
+      }
+      if (requests('/move') !== movesBeforeBlocked) throw new Error('a cross-page selection sent a move');
+      key('Escape');
+      await waitForGalleryStable();
 
       // ── Load the next page: the whole rendered list equals the server ──
       const scroller = grid();

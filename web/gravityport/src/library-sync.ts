@@ -127,7 +127,7 @@ export interface LibrarySyncController {
   ensureBaseline(project: string): Promise<number | null>
   /** A page arrived. `requestedAtBaseline` stands in for a null revision
    * (the server could not serve a stable snapshot). */
-  notePageRevision(revision: string | null, requestedAtBaseline: number | null): void
+  notePageRevision(revision: string | null, requestedAtBaseline: number | null, options?: { append?: boolean }): void
   /** SSE library-changed / ready payload. Reuses the pushed changes when they
    * cover the baseline gap; otherwise the sync fetches /api/library-changes. */
   notePush(payload: {
@@ -254,6 +254,11 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
   // delta for them is already merged; only their own rows need a re-check).
   let pendingRelease: string[] = []
   let releaseFailures = 0
+  // Bumped by reset() and dispose(): a request started under an older value
+  // belongs to a view (or a controller) that no longer exists, and its
+  // answer — success or failure — changes nothing here.
+  let life = 0
+  let disposed = false
   let releaseRetryTimer: unknown = null
   const clearReleaseRetry = () => {
     if (releaseRetryTimer != null) clearTimeoutImpl(releaseRetryTimer)
@@ -319,8 +324,9 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
       pendingAfterPause = true
       return
     }
-    if (baseline == null) return
+    if (baseline == null || disposed) return
     running = true
+    const runLife = life
     // A sync asked for while the gallery was loading is this run: it reads the
     // journal after the baseline as it stands now, so nothing the pause held
     // back is left over. Keeping the flag made every view switch (the page
@@ -346,13 +352,17 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
           pinned.add(view.viewedId)
           pendingRelease = pendingRelease.filter(id => id !== view.viewedId)
         }
-        if (pendingRelease.length && baseline != null) {
+        // A release that failed waits for its own backoff timer: other
+        // triggers (pushes, writes) run the change path below without
+        // re-sending it.
+        if (pendingRelease.length && baseline != null && releaseRetryTimer == null) {
           const releaseIds = pendingRelease
           pendingRelease = []
           count("viewer-releases")
           try {
             const releaseRows = await deps.fetchRows(view.query, releaseIds, view.nextCursor, [])
             await yieldToRender()
+            if (runLife !== life) break
             const freshNow = deps.readView()
             const freshMutationNow = deps.readMutationState()
             // 320 补充 3：作废或出错时把编号放回 pendingRelease，下一次同步
@@ -400,12 +410,13 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
               pendingRelease = [...pendingRelease, ...releaseIds]
             }
           } catch {
+            if (runLife !== life) break
             count("rows-request-errors")
             pendingRelease = [...pendingRelease, ...releaseIds]
             // Nothing else may come to trigger the re-check: retry on a
-            // timer instead of spinning on the failing request.
+            // timer instead of spinning on the failing request. The change
+            // path below still runs, now and on every other trigger.
             scheduleReleaseRetry()
-            break
           }
           // 320 返工 1 (A)：release 结束后不要 break，同一轮继续走下面的变更路径。
           // 更新 view 与 mutation，保证随后的变更合并与作废判断基于 release 后的最新快照。
@@ -589,6 +600,7 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
           pendingRerun = true
         }
 
+        if (runLife !== life) break
         deps.hooks().onCommit({
           cards: reconcile.cards,
           removedIds: reconcile.removedIds,
@@ -627,6 +639,7 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
   }
 
   const schedule = () => {
+    if (disposed) return
     if (running) {
       pendingRerun = true
       return
@@ -658,14 +671,19 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
       }
       return baseline ?? provisional
     },
-    notePageRevision(revision, requestedAtBaseline) {
+    notePageRevision(revision, requestedAtBaseline, options) {
+      // A page appended to a window that has no baseline (its reload failed)
+      // confirms nothing: only a whole window commits the provisional value.
+      if (options?.append && baseline == null) return
       noteToken(revision)
       const counter = parseRevisionCounter(revision)
       let candidate = counter == null ? requestedAtBaseline : counter
       if (candidate == null || !Number.isFinite(candidate)) candidate = provisional
       if (candidate == null || !Number.isFinite(candidate)) return
-      if (provisional != null) candidate = Math.min(candidate, provisional)
-      provisional = null
+      if (!options?.append) {
+        if (provisional != null) candidate = Math.min(candidate, provisional)
+        provisional = null
+      }
       // Take the MINIMUM on purpose: replaying an already-merged change is
       // idempotent, skipping one is not.
       noteBaseline(baseline == null ? candidate : Math.min(baseline, candidate))
@@ -679,7 +697,10 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
       if (counter == null) return
       // Counter did not move but the file was written by another connection
       // that never journalled: only a full reload sees those rows. Throttled.
-      if (baseline != null && counter <= baseline
+      // While a window load holds only a provisional revision, the same
+      // check applies to it: that load's page may predate the write.
+      const known = baseline ?? provisional
+      if (known != null && counter <= known
         && dataVersion != null && previousDataVersion != null && dataVersion !== previousDataVersion
         && now() - lastDataVersionFallbackAt >= DATA_VERSION_FALLBACK_THROTTLE_MS) {
         lastDataVersionFallbackAt = now()
@@ -700,6 +721,7 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
       schedule()
     },
     reset() {
+      life += 1
       noteBaseline(null)
       provisional = null
       pushBuffer = null
@@ -739,6 +761,8 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
       return snapshot
     },
     dispose() {
+      life += 1
+      disposed = true
       clearReleaseRetry()
       if (settleTimer != null) {
         clearTimeoutImpl(settleTimer)

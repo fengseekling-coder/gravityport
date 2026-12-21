@@ -166,6 +166,35 @@ test("A2 review-3 M7: an empty removal writes no key and no revision", async (t)
   assert.equal(revision(), since);
 });
 
+test("A2 review-3 M6: widening picks the side with the fewest members, not always the left", () => {
+  const db = new Database(":memory:");
+  db.exec("CREATE TABLE asset_stack_members (project_id TEXT, stack_id TEXT, asset_id TEXT, position INTEGER, UNIQUE (project_id, stack_id, position))");
+  const insert = db.prepare("INSERT INTO asset_stack_members VALUES ('p', 's', ?, ?)");
+  const ids = Array.from({ length: 10000 }, (_, index) => `m${String(index).padStart(5, "0")}`);
+  ids.forEach((id, index) => insert.run(id, STACK_POSITION_BASE + STACK_POSITION_GAP * index));
+  const move = (order, block, anchorId, placement) => {
+    const moving = new Set(block);
+    const rest = order.filter((id) => !moving.has(id));
+    rest.splice(rest.indexOf(anchorId) + (placement === "after" ? 1 : 0), 0, ...block);
+    return rest;
+  };
+  // The review's construction: a dense run of single grid slots, then 100
+  // members dropped near its right end.
+  let order = move(ids, ids.slice(-1023), ids[1501], "before");
+  const block1 = order.slice(1501, 1501 + 1023);
+  applyStackOrder(db, "p", "s", order);
+  const block2 = order.slice(-1905);
+  order = move(order, block2, block1[512], "before");
+  applyStackOrder(db, "p", "s", order);
+  order = move(order, order.slice(-100), block2[1890], "after");
+  const changed = applyStackOrder(db, "p", "s", order);
+  assert.ok(changed.length <= 200, `100 dropped members re-keyed ${changed.length}`);
+  const rows = db.prepare("SELECT asset_id, position FROM asset_stack_members ORDER BY position").all();
+  assert.deepEqual(rows.map((row) => row.asset_id), order);
+  assert.ok(rows.every((row) => row.position % STACK_POSITION_QUANTUM === 0));
+  db.close();
+});
+
 test("placeBetween keeps keys aligned, ordered and inside the gap", () => {
   assert.deepEqual(placeBetween(-1, Infinity, 3), [STACK_POSITION_BASE, STACK_POSITION_BASE + STACK_POSITION_GAP, STACK_POSITION_BASE + 2 * STACK_POSITION_GAP]);
   const between = placeBetween(1000 * STACK_POSITION_QUANTUM, 1010 * STACK_POSITION_QUANTUM, 3);
