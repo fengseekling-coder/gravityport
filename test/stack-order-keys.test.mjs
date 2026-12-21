@@ -13,7 +13,6 @@ import Database from "better-sqlite3";
 import { createSqliteAssetStore, sqliteDatabasePath } from "../lib/sqlite-asset-store.mjs";
 import {
   applyStackOrder,
-  chooseWidening,
   placeBetween,
   STACK_POSITION_MAX,
   STACK_TAIL_RESERVE,
@@ -235,46 +234,96 @@ test("A2 review-4 M1: five members dropped across two dense runs re-key one run'
   db.close();
 });
 
-test("A2 review-4 M1: the widening choice matches an exhaustive search on random stacks", () => {
-  let seed = 7;
+test("A2 review-5 M1: six members over two dense runs re-key one run's worth, not each run's", () => {
+  // Two dirty runs (X W, Y Z); the cheapest fix for each alone opens a
+  // different dense run, together 2007 keys. One run's worth (~1008) holds both.
+  const db = new Database(":memory:");
+  db.exec("CREATE TABLE asset_stack_members (project_id TEXT, stack_id TEXT, asset_id TEXT, position INTEGER, UNIQUE (project_id, stack_id, position))");
+  const insert = db.prepare("INSERT INTO asset_stack_members VALUES ('p', 's', ?, ?)");
+  const steps = [-200001, -200000];
+  for (let k = -1010; k <= -1001; k += 1) steps.push(k);
+  for (let k = -999; k <= 0; k += 1) steps.push(k);
+  steps.push(1, 3);
+  for (let k = 4; k <= 1005; k += 1) steps.push(k);
+  steps.push(1009, 200000, 400000, 600000);
+  const names = { [-200001]: "X", [-200000]: "W", 400000: "Y", 600000: "Z" };
+  const members = steps.map((k) => [names[k] || `k${k}`, STACK_POSITION_BASE + STACK_POSITION_QUANTUM * k]);
+  for (const [id, key] of members) insert.run(id, key);
+  const order = dropAfter(members.map(([id]) => id), ["X", "W", "k1", "k3", "Y", "Z"], "k0");
+  const changed = applyStackOrder(db, "p", "s", order);
+  assert.ok(changed.length <= 1010, `6 dragged members re-keyed ${changed.length}`);
+  const rows = db.prepare("SELECT asset_id FROM asset_stack_members ORDER BY position").all();
+  assert.deepEqual(rows.map((row) => row.asset_id), order);
+  db.close();
+});
+
+test("A2 review-5 M1: random stacks keep exactly as many keys as an exhaustive search allows", () => {
+  // Small stacks with dense clusters, shuffled so gaps overflow. The
+  // reference tries every subset of members that could keep their keys,
+  // judging room with placeBetween itself, and takes the largest feasible.
+  let seed = 11;
   const random = () => {
     seed = (seed * 1103515245 + 12345) % 2147483648;
     return seed / 2147483648;
   };
-  for (let round = 0; round < 3000; round += 1) {
-    const length = 2 + Math.floor(random() * 14);
+  const Q = STACK_POSITION_QUANTUM;
+  let overflowing = 0;
+  for (let round = 0; round < 600; round += 1) {
+    const length = 3 + Math.floor(random() * 8);
     const keys = [];
-    let key = Math.floor(random() * 4) * STACK_POSITION_QUANTUM;
+    let key = Math.floor(random() * 3) * Q;
     for (let index = 0; index < length; index += 1) {
-      key += STACK_POSITION_QUANTUM * (1 + (random() < 0.7 ? 0 : Math.floor(random() * 4)));
+      key += Q * (1 + (random() < 0.75 ? 0 : Math.floor(random() * 3)));
       keys.push(key);
     }
-    const dirty = keys.map(() => random() < 0.35);
-    const runs = [];
-    for (let index = 0; index < length; index += 1) {
-      if (!dirty[index] || (index > 0 && dirty[index - 1])) continue;
-      let end = index;
-      while (end < length && dirty[end]) end += 1;
-      runs.push([index, end]);
+    const ids = keys.map((_, index) => `m${index}`);
+    // A far top member keeps the tail band out of the comparison.
+    ids.push("top");
+    keys.push(key + 400000 * Q);
+    const desired = ids.slice(0, -1);
+    for (let index = desired.length - 1; index > 0; index -= 1) {
+      if (random() < 0.5) continue;
+      const other = Math.floor(random() * (index + 1));
+      [desired[index], desired[other]] = [desired[other], desired[index]];
     }
-    const bound = (index) => (index < 0 ? -1 : index >= length ? Infinity : keys[index]);
-    for (const [start, end] of runs) {
-      if (placeBetween(bound(start - 1), bound(end), end - start)) continue;
-      let expected = Infinity;
-      for (let left = start - 1; left >= -1; left -= 1) {
-        if (left >= 0 && dirty[left]) continue;
-        for (let right = end; right <= length; right += 1) {
-          if (right < length && dirty[right]) continue;
-          if (placeBetween(bound(left), bound(right), right - left - 1)) {
-            expected = Math.min(expected, right - left - 1 - (end - start));
-          }
-        }
+    desired.push("top");
+    const keyOf = new Map(ids.map((id, index) => [id, keys[index]]));
+    let best = 0;
+    for (let mask = 0; mask < 1 << desired.length; mask += 1) {
+      const chosen = [];
+      for (let index = 0; index < desired.length; index += 1) if (mask & (1 << index)) chosen.push(index);
+      if (chosen.length <= best) continue;
+      let feasible = true;
+      let previous = -1;
+      let previousKey = -1;
+      for (const index of [...chosen, desired.length]) {
+        const hi = index < desired.length ? keyOf.get(desired[index]) : Infinity;
+        if (hi <= previousKey) { feasible = false; break; }
+        const count = index - previous - 1;
+        if (count > 0 && !placeBetween(previousKey, hi, count)) { feasible = false; break; }
+        previous = index;
+        previousKey = hi;
       }
-      const chosen = chooseWidening(keys, dirty, start, end);
-      assert.equal(chosen.total, expected, `round ${round}: keys ${keys} dirty ${dirty} run ${start}-${end}`);
-      assert.ok(placeBetween(bound(chosen.left), bound(chosen.right), chosen.right - chosen.left - 1));
+      if (feasible) best = chosen.length;
     }
+    const db = new Database(":memory:");
+    db.exec("CREATE TABLE asset_stack_members (project_id TEXT, stack_id TEXT, asset_id TEXT, position INTEGER, UNIQUE (project_id, stack_id, position))");
+    const insert = db.prepare("INSERT INTO asset_stack_members VALUES ('p', 's', ?, ?)");
+    for (const id of ids) insert.run(id, keyOf.get(id));
+    const changed = applyStackOrder(db, "p", "s", desired);
+    const rows = db.prepare("SELECT asset_id FROM asset_stack_members ORDER BY position").all();
+    db.close();
+    assert.deepEqual(rows.map((row) => row.asset_id), desired, `round ${round}`);
+    assert.equal(desired.length - changed.length, best, `round ${round}: keys ${keys} order ${desired}`);
+    // Rounds where the longest increasing run of current keys does not fit
+    // its gaps: the case a keys-only choice gets wrong.
+    const lis = new Array(desired.length).fill(1);
+    for (let j = 0; j < desired.length; j += 1) {
+      for (let i = 0; i < j; i += 1) if (keyOf.get(desired[i]) < keyOf.get(desired[j])) lis[j] = Math.max(lis[j], lis[i] + 1);
+    }
+    if (Math.max(...lis) > best) overflowing += 1;
   }
+  assert.ok(overflowing > 50, `only ${overflowing} rounds had gaps too small for the longest run of keys`);
 });
 
 test("A2 review-4 M1: a real move of the five members journals exactly the re-keyed members", async (t) => {
