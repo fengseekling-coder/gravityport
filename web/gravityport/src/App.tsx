@@ -5962,8 +5962,12 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         ? name ? fillNamed("已将堆叠移到「{group}」", params) : "已将堆叠移出分组"
         : stackCount && drag
           ? name
-            ? fillNamed(failed ? "已将 {count} 项移到「{group}」，{failed} 项无法移动" : "已将 {count} 项移到「{group}」", params)
-            : fillNamed(failed ? "已将 {count} 项移出分组，{failed} 项无法移出" : "已将 {count} 项移出分组", params)
+            ? fillNamed(failed
+              ? count === 1 ? "已将 1 项移到「{group}」，{failed} 项无法移动" : "已将 {count} 项移到「{group}」，{failed} 项无法移动"
+              : count === 1 ? "已将 1 项移到「{group}」" : "已将 {count} 项移到「{group}」", params)
+            : fillNamed(failed
+              ? count === 1 ? "已将 1 项移出分组，{failed} 项无法移出" : "已将 {count} 项移出分组，{failed} 项无法移出"
+              : count === 1 ? "已将 1 项移出分组" : "已将 {count} 项移出分组", params)
           : name
             ? fillNamed(failed
               ? count === 1 ? "已将 1 个素材移到「{group}」，{failed} 个无法移动" : "已将 {count} 个素材移到「{group}」，{failed} 个无法移动"
