@@ -64,6 +64,6 @@ export function masonryCardBoxes(model: MasonryModel, unit: number): Box[] {
 /** The selection a sweep commits: a plain marquee is exactly the swept cards;
  * an additive (Shift) marquee keeps the selection it started from, and a
  * marquee that starts on a card always includes that card. */
-export function marqueeSelection(opts: { base: string[]; startId: string; hits: string[] }): string[] {
+export function marqueeSelection<T extends string>(opts: { base: T[]; startId: T | ""; hits: T[] }): T[] {
   return [...new Set([...opts.base, ...(opts.startId ? [opts.startId] : []), ...opts.hits])]
 }

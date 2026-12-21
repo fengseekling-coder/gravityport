@@ -60,8 +60,7 @@ export type LibrarySyncCommit = {
   cards: MosaAsset[]
   removedIds: string[]
   replacedStackCards: Record<string, string>
-  /** Old card id → the card standing for the same stack now (in or past the
-   * loaded window): what the selection follows. */
+  /** Cover replacements, including those beyond the cursor. */
   selectionFollow: Record<string, string>
   /** The view total as of this merge; undefined when no rows were fetched. */
   pageTotal: number | null | undefined
@@ -72,15 +71,12 @@ export type LibrarySyncCommit = {
   viewer: LibrarySyncViewerAction
   /** The inspected card was among the touched ids: re-fetch its detail. */
   inspectorRefreshNeeded: boolean
-  /** Cards the server still places in this view, past the loaded window
-   * (moved beyond the page cursor): not in `cards`, but a selection of them
-   * stays — paging brings them back. */
+  /** A viewer pin can still match the view beyond the cursor. */
+  matchedIds: string[]
+  /** Matches outside the loaded window, for paging and local removal tracking. */
   pastWindowIds: string[]
-  /** The rows of `pastWindowIds`: a kept selection of them still needs the
-   * card's stack and file path while it is not loaded. */
   pastWindowRows: MosaAsset[]
-  /** Requested ids the server no longer places in this view at all: a
-   * selection of them drops even if they were never loaded. */
+  /** Requested ids with no matching card in the rows answer. */
   leftViewIds: string[]
 }
 
@@ -207,13 +203,13 @@ const snapshotIsStale = (view: LibrarySyncView, fresh: LibrarySyncView, mutation
  * back). A requested id with no row of its own left the view as a card: the
  * server maps every requested id (to itself, or to its stack node), so the
  * mapping alone proves nothing — only a returned row does. */
-function windowVerdicts(requestedIds: readonly string[], rows: MosaGalleryRows | null): { pastWindowRows: MosaAsset[]; pastWindowIds: string[]; leftViewIds: string[] } {
-  if (!rows) return { pastWindowRows: [], pastWindowIds: [], leftViewIds: [] }
+function windowVerdicts(requestedIds: readonly string[], rows: MosaGalleryRows | null): { matchedIds: string[]; pastWindowRows: MosaAsset[]; pastWindowIds: string[]; leftViewIds: string[] } {
+  if (!rows) return { matchedIds: [], pastWindowRows: [], pastWindowIds: [], leftViewIds: [] }
   const pastCursor = new Set(rows.afterCursorRowIds ?? [])
   const pastWindowRows = (rows.rows ?? []).filter(row => pastCursor.has(row.id))
   const rowIds = new Set((rows.rows ?? []).map(row => row.id))
   const leftViewIds = requestedIds.filter(id => !rowIds.has(id))
-  return { pastWindowRows, pastWindowIds: pastWindowRows.map(row => row.id), leftViewIds }
+  return { matchedIds: [...rowIds], pastWindowRows, pastWindowIds: pastWindowRows.map(row => row.id), leftViewIds }
 }
 
 export function parseRevisionCounter(token: unknown): number | null {

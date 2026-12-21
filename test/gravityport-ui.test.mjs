@@ -99,6 +99,45 @@ describe("normalizeAsset", () => {
 });
 
 describe("fetchAssetPage query mapping", () => {
+  it("uses the same filters for cards, select-all pages, sync and the mutation scope", async () => {
+    const originalFetch = globalThis.fetch;
+    const pages = [];
+    const posts = [];
+    globalThis.fetch = async (input, init) => {
+      if (init?.body) posts.push(JSON.parse(init.body));
+      else pages.push(new URL(input, "http://localhost").searchParams);
+      return Response.json({ assets: [], rows: [], results: [{ id: "a", favorite: true }] });
+    };
+    try {
+      const facets = { source: "chatgpt", group: "组", style: "ink", category: "cover", conversation: "thread", generationBatch: "batch" };
+      const filters = {
+        scope: "recent", sort: "name", mediaKind: "img", createdAfter: "2026-01-01", createdBefore: "2026-12-21",
+        learningLibrary: "lib", learningEntry: "entry", learningRun: "run",
+      };
+      const query = { project: "p", q: "red", ...filters, ...facets, cursor: "not-a-filter" };
+      const request = adapterModule.galleryRequestOf(query);
+      assert.deepEqual(request, { view: "gallery", query: "red", recent: true, facets, ...filters });
+      assert.equal(adapterModule.galleryRequestOf({ ...query, stackId: "s" }).stackId, "s");
+      const outsideLibrary = adapterModule.galleryRequestOf({ ...query, learningLibrary: undefined });
+      assert.ok(!("learningEntry" in outsideLibrary) && !("learningRun" in outsideLibrary));
+      await adapterModule.fetchAssetPage(query);
+      await adapterModule.fetchAssetSelectionPage(query, { limit: 5000, includeTotal: false, cursor: "c" });
+      await adapterModule.fetchGalleryRows(adapterModule.galleryRowsQueryOf(query), ["a"], "c", ["s"]);
+      await adapterModule.setAssetsFavorite("p", ["a"], true, { request, coverOf: { s: "a" } });
+      assert.equal(pages.length, 2);
+      const { scope, ...params } = filters;
+      for (const page of pages) {
+        for (const [name, value] of Object.entries({ q: "red", [scope]: "1", ...facets, ...params })) {
+          assert.equal(page.get(name), value, name);
+        }
+      }
+      assert.deepEqual(posts[0].request, { ...request, boundaryCursor: "c", affectedStackIds: ["s"] });
+      assert.deepEqual(posts[1].scope, { request });
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   it("sends the backend media vocabulary and scope flags, and reads the page envelope", async () => {
     const originalFetch = globalThis.fetch;
     const calls = [];
@@ -533,6 +572,67 @@ describe("gallery card rows (MosaAsset.complete)", () => {
 })
 
 describe("batch mutations", () => {
+  it("separates scope rejections from errors and keeps missing or unconfirmed ids out of undo", async () => {
+    const originalFetch = globalThis.fetch;
+    const calls = [];
+    const request = { view: "gallery", scope: "unorganized" };
+    const ids = Array.from({ length: 1001 }, (_, i) => "m" + i);
+    const stackOf = Object.fromEntries(ids.map(id => [id, "s"]));
+    globalThis.fetch = async (_, init) => {
+      const body = JSON.parse(init.body);
+      calls.push(body);
+      const results = body.assetIds.filter(id => id !== "m1").map(id => {
+        if (id === "m2") return { id, ok: false, code: "TARGET_OUT_OF_SCOPE", error: "gone", previous_curated: false };
+        if (id === "m3") return { id, ok: false, error: "locked", previous_curated: false };
+        return { id, previous_curated: id !== "m0" };
+      });
+      results.push({ id: "unexpected", previous_curated: false });
+      return Response.json({ results }, { status: 207 });
+    };
+    try {
+      const { outcome, newlyOrganizedIds } = await adapterModule.setAssetsCurated("p", ids, true, {
+        request, stackOf, coverOf: { s: "m0" },
+      });
+      assert.deepEqual(calls.map(call => call.assetIds.length), [999, 2]);
+      assert.ok(calls[1].assetIds.includes("m0"));
+      for (const call of calls) {
+        assert.deepEqual(call.scope, { request, stackOf: Object.fromEntries(call.assetIds.map(id => [id, "s"])) });
+      }
+      assert.deepEqual(outcome.failedIds, ["m1", "m3"]);
+      assert.deepEqual(outcome.outOfScopeIds, ["m2"]);
+      assert.equal(outcome.failed, 2);
+      assert.equal(outcome.succeeded, 998);
+      assert.deepEqual(newlyOrganizedIds, ["m0"]);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("recognizes both partial and whole-chunk rejections when moving assets to a stack", async () => {
+    const originalFetch = globalThis.fetch;
+    const calls = [];
+    const ids = Array.from({ length: 2001 }, (_, i) => "m" + i);
+    const scope = { request: { stackId: "source" } };
+    globalThis.fetch = async (_, init) => {
+      const body = JSON.parse(init.body);
+      calls.push(body);
+      if (calls.length === 1) return Response.json({ code: "TARGET_OUT_OF_SCOPE" }, { status: 409 });
+      return Response.json({ movedAssetIds: ["m1999"], outOfScopeIds: ["m2000"] });
+    };
+    try {
+      const outcome = await adapterModule.moveAssetsToStack("p", ids, "s", scope);
+      assert.deepEqual(calls.map(call => call.assetIds.length), [1999, 2]);
+      for (const call of calls) assert.deepEqual(call.scope, scope);
+      assert.deepEqual(outcome.outOfScopeIds, [...ids.slice(0, 1999), "m2000"]);
+      assert.equal(outcome.succeeded, 1);
+      assert.equal(outcome.failed, 0);
+      assert.equal(outcome.firstError, "");
+      assert.deepEqual(outcome.movedAssetIds, ["m1999"]);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   it("surfaces a partial trash failure as counts, never as a full success", async () => {
     const originalFetch = globalThis.fetch;
     globalThis.fetch = async () => ({
@@ -553,6 +653,7 @@ describe("batch mutations", () => {
         succeeded: 1,
         failed: 1,
         failedIds: ["b"],
+        outOfScopeIds: [],
         firstError: "asset is pinned",
       });
     } finally {

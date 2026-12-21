@@ -14,6 +14,7 @@ import { appFragment } from "./helpers/app-fragment.mjs";
 const repositoryRoot = resolve(import.meta.dirname, "..");
 const uiRoot = join(repositoryRoot, "web", "gravityport");
 
+let selection, captureMenuTarget;
 let buildContextMenu;
 let buildGroupMenu;
 let buildPinterestPinMenu;
@@ -21,13 +22,15 @@ let buildPinterestPinMenu;
 before(async () => {
   const compileRoot = await mkdtemp(join(tmpdir(), "mosa-gp-cm-"));
   execFileSync(join(repositoryRoot, "node_modules", ".bin", "tsc"), [
-    join(uiRoot, "src", "context-menus.ts"),
+    join(uiRoot, "src", "context-menus.ts"), join(uiRoot, "src", "operation-target.ts"),
     "--outDir", compileRoot,
     "--module", "esnext",
     "--target", "es2022",
     "--moduleResolution", "bundler",
     "--skipLibCheck",
   ], { stdio: "pipe" });
+  selection = await import(join(compileRoot, "selection.js"));
+  ({ captureMenuTarget } = await import(join(compileRoot, "operation-target.js")));
   ({ buildContextMenu, buildGroupMenu, buildPinterestPinMenu } = await import(join(compileRoot, "context-menus.js")));
   after(async () => {
     await rm(compileRoot, { recursive: true, force: true });
@@ -93,16 +96,20 @@ describe("context-menus / asset menu", () => {
       let menu;
       const open = appFragment("const openAssetMenu =", "const openStackMenu =", {
         cardsLiveNow: () => true, menuRequestRef: { current: 0 }, previewRef: { current: true },
-        project: "default", currentMenuMoment: () => ({}), captureMenuTarget: ({ selectionIds }) => ({ ids: selectionIds }),
-        selectedIds: ["loose", "cover"], batchIds: ["loose", "cover"], VERSION_CANVAS_ENTRY: false,
+        viewerKeyOf: shown => selection.keyOfCard(shown, false), viewerScope: key => key.startsWith("s:") ? { request: {} } : undefined,
+        project: "default", currentMenuMoment: () => ({}), ...selection, captureMenuTarget,
+        selectionRef: { current: { keys: ["a:loose", "s:stack"] } }, VERSION_CANVAS_ENTRY: false,
         assets: [{ id: "cover" }], active, scope: active === "回收站" ? "trash" : "all",
-        splitSelectionStacks: ids => ({ stackIds: ids.includes("cover") ? ["stack"] : [] }),
         stackId: "", cutIdsRef: { current: [] }, menuGroups: () => [], pageTotal: 2, isMacPlatform: () => false,
         navigation: null, desktopAPI: () => ({ writeClipboardFiles() {} }), learningLibraryMenuEntries: () => [],
         learningLibraryId: "", translateMenuEntries: entries => entries, buildContextMenu, setMenu: state => { menu = state; },
       }, "openAssetMenu");
       await open({ id: "cover", stack: { id: "stack" } }, 100, 100);
-      assert.deepEqual(menu.frozen.target.ids, ["cover"]);
+      // Alone, never the batch picked earlier; a stack cover is its stack.
+      assert.deepEqual(menu.frozen.target.keys, ["s:stack"]);
+      assert.equal(menu.frozen.target.assetId, "cover");
+      assert.equal(menu.frozen.target.inViewer, true);
+      assert.deepEqual(menu.frozen.target.scope, { request: {} });
       assert.ok(!findItem(menu.entries, "open-viewer"));
       if (active === "所有素材") {
         const cut = findItem(menu.entries, "cut");
@@ -116,21 +123,20 @@ describe("context-menus / asset menu", () => {
     let shown = { id: "loose", image_path: "loose.png" };
     const cutIdsRef = { current: [] };
     const copied = [];
-    const splitSelectionStacks = ids => ({ stackIds: ids.includes("cover") ? ["stack"] : [] });
+    const cutOriginRef = { current: null };
     const { copySelection, cutSelection } = appFragment("const copySelection =", "const copyFiles =", {
-      selectionIds: ["loose", "cover"], preview: true, active: "所有素材", viewerShownAsset: () => shown, cutIdsRef,
+      ...selection, viewerKeyOf: shown => selection.keyOfCard(shown, false), galleryKeys: () => ["a:loose", "s:stack"], project: "default", stackId: "", cutOriginRef, preview: true, active: "所有素材", viewerShownAsset: () => shown, cutIdsRef,
       desktopAPI: () => ({ writeClipboardFiles() {} }),
       copyFiles: collect => { copied.push(collect(100)); },
       batchFilePaths: ids => ({ paths: ids.flatMap(id => id === "cover" ? ["cover.png", "member.png"] : [id + ".png"]) }),
       stackFilePaths: units => ({ paths: units.map(unit => unit.path) }),
-      splitSelectionStacks, tr: text => text, notify() {},
+      tr: text => text, notify() {},
     }, "({ copySelection, cutSelection })");
     copySelection();
     assert.deepEqual((await copied[0]).paths, ["loose.png"]);
     const onCut = appFragment("const onCut = (event: ClipboardEvent)", 'window.addEventListener("mousedown", onMouseDown)', {
       cutSelection, overlaysUp: false, cardDragRef: { current: null }, pinterestActive: false,
       canvasOpen: false, cardsLiveNow: () => true, isEditableTarget: () => false, active: "所有素材",
-      selectionIds: ["loose", "cover"], splitSelectionStacks,
     }, "onCut");
     const cut = () => {
       const event = new Event("cut", { cancelable: true });
@@ -139,6 +145,7 @@ describe("context-menus / asset menu", () => {
     };
     assert.equal(cut(), true);
     assert.deepEqual(cutIdsRef.current, ["loose"]);
+    assert.deepEqual(cutOriginRef.current, { project: "default", scope: undefined });
     shown = { id: "cover", image_path: "cover.png", stack: { id: "stack" } };
     copySelection();
     assert.deepEqual((await copied[1]).paths, ["cover.png"]);

@@ -601,56 +601,6 @@ describe("listStackMemberPaths — mock fetch", () => {
   });
 });
 
-describe("trashStack — mock fetch", () => {
-  it("enumerates members then calls moveAssetsToTrash (/api/assets/batch)", async () => {
-    let callCount = 0;
-    globalThis.fetch = function (url, opts) {
-      callCount++;
-      if (url.includes("/api/asset-stacks/")) {
-        return Promise.resolve(
-          new Response(
-            JSON.stringify({ assets: [{ id: "m1" }, { id: "m2" }], page: { nextCursor: null } }),
-            { status: 200 },
-          ),
-        );
-      }
-      assert.ok(url.includes("/api/assets/batch"));
-      const body = JSON.parse(opts.body);
-      assert.equal(body.action, "trash");
-      assert.deepEqual(body.assetIds, ["m1", "m2"]);
-      return Promise.resolve(
-        new Response(
-          JSON.stringify({ results: [{ id: "m1", ok: true }, { id: "m2", ok: true }] }),
-          { status: 200 },
-        ),
-      );
-    };
-    try {
-      const result = await la.trashStack("p", "s1");
-      assert.equal(callCount, 2);
-      assert.equal(result.total, 2);
-      assert.equal(result.succeeded, 2);
-      assert.equal(result.failed, 0);
-    } finally {
-      globalThis.fetch = ORIGINAL_FETCH;
-    }
-  });
-
-  it("returns empty outcome when stack has no members", async () => {
-    globalThis.fetch = function () {
-      return Promise.resolve(
-        new Response(JSON.stringify({ assets: [], page: { nextCursor: null } }), { status: 200 }),
-      );
-    };
-    try {
-      const result = await la.trashStack("p", "s1");
-      assert.deepEqual(result, { total: 0, succeeded: 0, failed: 0, failedIds: [], firstError: "" });
-    } finally {
-      globalThis.fetch = ORIGINAL_FETCH;
-    }
-  });
-});
-
 // ---------------------------------------------------------------------------
 // Real-server integration tests
 // Uses direct fetch calls (not the library-actions module) to avoid ESM

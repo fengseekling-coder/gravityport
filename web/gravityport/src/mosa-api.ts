@@ -1,6 +1,7 @@
 import { isVideoPath, isVideoUrl } from "./original-display.js"
 import { describeError } from "./error-messages.js"
 import { posterParams, type ExtractedVideoPoster } from "./video-poster.js"
+import { selectionBatches } from "./selection-batches.js"
 
 /**
  * GravityPort -> MOSA service boundary.
@@ -112,8 +113,15 @@ export type AssetQuery = {
   q: string
   /** "manual" is a stack view's own order (stack views only). */
   sort: "newest" | "oldest" | "name" | "manual"
-  scope: "all" | "favorite" | "unorganized" | "trash"
+  scope: "all" | "favorite" | "unorganized" | "trash" | "recent"
   mediaKind: "all" | "img" | "video"
+  recent?: boolean
+  category?: string
+  style?: string
+  conversation?: string
+  generationBatch?: string
+  createdAfter?: string
+  createdBefore?: string
   source?: string
   group?: string
   learningLibrary?: string
@@ -1057,20 +1065,19 @@ export async function reportViewerPresence(projectId: string, assetId: string | 
 }
 
 function buildAssetParams(q: AssetQuery, options: { limit: number; cursor?: string; includeTotal?: boolean }) {
+  const request = galleryRequestOf(q)
   const params = new URLSearchParams({
-    project: q.project, q: q.q, sort: q.sort, limit: String(options.limit),
+    project: q.project, q: request.query, sort: request.sort, limit: String(options.limit),
   })
   if (options.includeTotal === false) params.set("includeTotal", "0")
-  if (q.scope === "favorite") params.set("favorite", "1")
-  if (q.scope === "unorganized") params.set("unorganized", "1")
-  if (q.scope === "trash") params.set("trash", "1")
-  if (q.mediaKind !== "all") params.set("mediaKind", q.mediaKind)
-  if (q.source) params.set("source", q.source)
-  if (q.group) params.set("group", q.group)
-  if (q.learningLibrary) {
-    params.set("learningLibrary", q.learningLibrary)
-    if (q.learningEntry) params.set("learningEntry", q.learningEntry)
-    if (q.learningRun) params.set("learningRun", q.learningRun)
+  if (request.scope !== "all") params.set(request.scope, "1")
+  if (request.recent) params.set("recent", "1")
+  for (const [name, value] of Object.entries(request.facets)) {
+    if (value) params.set(name, value)
+  }
+  for (const name of ["mediaKind", "createdAfter", "createdBefore", "learningLibrary", "learningEntry", "learningRun"] as const) {
+    const value = request[name]
+    if (value) params.set(name, value)
   }
   if (options.cursor) params.set("cursor", options.cursor)
   return params
@@ -1202,18 +1209,21 @@ export async function fetchLibraryChanges(project: string, since: number, signal
 }
 
 /** The current gallery request, in the shape POST /api/gallery-rows reads. */
-export type MosaGalleryRowsQuery = {
-  project: string
-  scope: "all" | "favorite" | "unorganized" | "trash"
+export type MosaGalleryRowsQuery = Omit<AssetQuery, "q" | "cursor" | "sort"> & {
   query: string
   sort: string
-  mediaKind: "all" | "img" | "video"
-  source?: string
-  group?: string
-  learningLibrary?: string
-  learningEntry?: string
-  learningRun?: string
-  stackId?: string
+}
+
+export function galleryRowsQueryOf({ q, cursor: _cursor, ...filters }: AssetQuery): MosaGalleryRowsQuery {
+  return { ...filters, query: q }
+}
+
+export type GalleryScope = {
+  request: ReturnType<typeof galleryRequestOf>
+  stackOf?: Record<string, string>
+  loadedThrough?: string | null
+  /** Client-only hint that keeps a matching member in a split stack's last batch. */
+  coverOf?: Record<string, string>
 }
 
 export type MosaGalleryRows = {
@@ -1222,6 +1232,36 @@ export type MosaGalleryRows = {
   afterCursorRowIds: string[]
   total: number | null
   stack: { id: string; name: string; count: number; cover_asset_id: string | null } | null
+}
+
+// Pages, reconciliation and writes must agree on membership. Paging and
+// journal cursors only constrain a read, never the selection itself.
+export function galleryRequestOf(input: AssetQuery | MosaGalleryRowsQuery) {
+  const query = "q" in input ? galleryRowsQueryOf(input) : input
+  return {
+    view: "gallery" as const,
+    scope: query.scope,
+    query: query.query,
+    sort: query.sort,
+    facets: {
+      group: query.group || "",
+      ...(query.source ? { source: query.source } : {}),
+      ...(query.category ? { category: query.category } : {}),
+      ...(query.style ? { style: query.style } : {}),
+      ...(query.conversation ? { conversation: query.conversation } : {}),
+      ...(query.generationBatch ? { generationBatch: query.generationBatch } : {}),
+    },
+    ...(query.scope === "recent" || query.recent ? { recent: true } : {}),
+    ...(query.createdAfter ? { createdAfter: query.createdAfter } : {}),
+    ...(query.createdBefore ? { createdBefore: query.createdBefore } : {}),
+    ...(query.mediaKind !== "all" ? { mediaKind: query.mediaKind } : {}),
+    ...(query.learningLibrary ? {
+      learningLibrary: query.learningLibrary,
+      ...(query.learningEntry ? { learningEntry: query.learningEntry } : {}),
+      ...(query.learningRun ? { learningRun: query.learningRun } : {}),
+    } : {}),
+    ...(query.stackId ? { stackId: query.stackId } : {}),
+  }
 }
 
 // The server answers 413 above 1000 ids per request; chunk and merge.
@@ -1236,21 +1276,7 @@ export async function fetchGalleryRows(
   const ids = [...new Set(assetIds)]
   const stacks = [...new Set(stackIds)]
   const request: JsonValue = {
-    view: "gallery",
-    scope: query.scope,
-    query: query.query,
-    sort: query.sort,
-    // The source rides inside `facets`, where the server reads it; sent beside
-    // it, a source view reconciled against the whole project (foreign rows and
-    // the project's total).
-    facets: { group: query.group || "", ...(query.source ? { source: query.source } : {}) },
-    ...(query.mediaKind !== "all" ? { mediaKind: query.mediaKind } : {}),
-    ...(query.learningLibrary ? {
-      learningLibrary: query.learningLibrary,
-      ...(query.learningEntry ? { learningEntry: query.learningEntry } : {}),
-      ...(query.learningRun ? { learningRun: query.learningRun } : {}),
-    } : {}),
-    ...(query.stackId ? { stackId: query.stackId } : {}),
+    ...galleryRequestOf(query),
     ...(boundaryCursor ? { boundaryCursor } : {}),
     ...(stacks.length ? { affectedStackIds: stacks } : {}),
   }
@@ -1445,7 +1471,10 @@ export async function uploadVideoPoster(project: string, id: string, frame: Extr
   }
 }
 
-type BatchResult = { id: string; ok?: boolean; error?: string; previous_curated?: boolean }
+type BatchResult = {
+  id: string; ok?: boolean; code?: string; error?: string
+  trashed?: boolean; restored?: boolean; previous_curated?: boolean
+}
 
 /** What the server actually confirmed for a batch action. Callers must speak
  * in these counts — a partial failure is never allowed to look like success. */
@@ -1453,19 +1482,21 @@ export type BatchOutcome = {
   total: number
   succeeded: number
   failed: number
-  /** Ids without a server confirmation; local state may only drop the rest. */
   failedIds: string[]
+  /** Rejected by the view check. Never count these as failures or undo them. */
+  outOfScopeIds: string[]
   firstError: string
 }
 
-const emptyOutcome = (total: number): BatchOutcome =>
-  ({ total, succeeded: 0, failed: 0, failedIds: [], firstError: "" })
+export function isTargetOutOfScope(error: unknown): boolean {
+  return (error as { code?: string } | null)?.code === "TARGET_OUT_OF_SCOPE"
+}
 
 // One /api/assets/batch request caps at 1000 ids (the server answers 413
 // ASSET_BATCH_TOO_LARGE above that) and /api/asset-stacks/move at 2000, so
 // cross-page select-alls are submitted in sequential chunks.
 const BATCH_CHUNK_SIZE = 1000
-const STACK_MOVE_CHUNK_SIZE = 2000
+export const STACK_MOVE_CHUNK_SIZE = 2000
 
 // 任务 359：客户端错误带 code，describeError 按码出双语整句（原文进 message
 // 供日志与 {detail} 兜底）。
@@ -1496,88 +1527,103 @@ function failureMessage(error: unknown): string {
 // 整句（任务 359：全部失败不再把这句英文原样上屏），它只作内部兜底。
 const BATCH_PARTIAL_FALLBACK = "Some assets could not be updated"
 
-async function runBatchAction(
-  project: string,
-  action: "favorite" | "trash" | "restore" | "group" | "curate",
+async function runSelectionBatches(
   assetIds: string[],
-  extra: JsonValue = {},
+  limit: number,
+  scope: GalleryScope | undefined,
+  send: (ids: string[], scope?: GalleryScope) => Promise<BatchResult[]>,
   onConfirmed?: (item: BatchResult) => void,
 ): Promise<BatchOutcome> {
   const ids = [...new Set(assetIds)]
-  if (!ids.length) return emptyOutcome(0)
-  const failedIds = new Set<string>()
+  const failedIds: string[] = []
+  const outOfScopeIds: string[] = []
   let firstError = ""
-  // Every chunk is attempted: a failed chunk never masks the others, and the
-  // counts only grow by rows the server confirmed — never by assumption.
-  for (let offset = 0; offset < ids.length; offset += BATCH_CHUNK_SIZE) {
-    const chunk = ids.slice(offset, offset + BATCH_CHUNK_SIZE)
+  for (const batch of selectionBatches(ids, limit, scope)) {
+    let results: BatchResult[]
     try {
-      const result = await requestJson<{ results?: BatchResult[] }>("/api/assets/batch", {
-        method: "POST",
-        body: { action, projectId: project, assetIds: chunk, ...extra },
-      })
-      const results = Array.isArray(result.results) ? result.results : []
-      const confirmed = new Set<string>()
-      for (const item of results) {
-        if (typeof item?.id !== "string") continue
-        confirmed.add(item.id)
-        onConfirmed?.(item)
-        if (item.ok === false) {
-          failedIds.add(item.id)
-          if (!firstError) firstError = item.error || BATCH_PARTIAL_FALLBACK
-        }
-      }
-      // Rows the response stayed silent about were not confirmed either.
-      for (const id of chunk) {
-        if (!confirmed.has(id) && !failedIds.has(id)) {
-          failedIds.add(id)
-          if (!firstError) firstError = BATCH_PARTIAL_FALLBACK
-        }
-      }
+      results = await send(batch.ids, batch.scope)
     } catch (error) {
-      const message = failureMessage(error)
-      for (const id of chunk) failedIds.add(id)
-      if (!firstError) firstError = message
+      if (isTargetOutOfScope(error)) outOfScopeIds.push(...batch.ids)
+      else {
+        failedIds.push(...batch.ids)
+        firstError ||= failureMessage(error)
+      }
+      continue
+    }
+    // Only an unambiguous answer for a requested id can enter an undo plan.
+    const byId = new Map<string, BatchResult | null>()
+    for (const item of results) {
+      if (typeof item?.id === "string") byId.set(item.id, byId.has(item.id) ? null : item)
+    }
+    for (const id of batch.ids) {
+      const item = byId.get(id)
+      if (isTargetOutOfScope(item)) outOfScopeIds.push(id)
+      else if (!item || item.ok === false || item.error) {
+        failedIds.push(id)
+        firstError ||= item?.error || BATCH_PARTIAL_FALLBACK
+      } else onConfirmed?.(item)
     }
   }
   return {
     total: ids.length,
-    succeeded: ids.length - failedIds.size,
-    failed: failedIds.size,
-    failedIds: [...failedIds],
+    succeeded: ids.length - failedIds.length - outOfScopeIds.length,
+    failed: failedIds.length,
+    failedIds,
+    outOfScopeIds,
     firstError,
   }
 }
 
-export async function moveAssetsToTrash(project: string, ids: string[]): Promise<BatchOutcome> {
-  return runBatchAction(project, "trash", ids)
+function runBatchAction(
+  project: string,
+  action: "favorite" | "trash" | "restore" | "group" | "curate",
+  ids: string[],
+  scope?: GalleryScope,
+  extra: JsonValue = {},
+  onConfirmed?: (item: BatchResult) => void,
+): Promise<BatchOutcome> {
+  return runSelectionBatches(ids, BATCH_CHUNK_SIZE, scope, async (assetIds, batchScope) => {
+    const result = await requestJson<{ results?: BatchResult[] }>("/api/assets/batch", {
+      method: "POST",
+      body: { action, projectId: project, assetIds, ...extra, scope: batchScope },
+    })
+    if (!Array.isArray(result.results)) return []
+    if (action !== "trash" && action !== "restore") return result.results
+    const field = action === "trash" ? "trashed" : "restored"
+    return result.results.map(item => {
+      // Never remove or offer undo on the strength of an echoed id alone.
+      if (!item || item[field] === true || (item[field] == null && item.ok === true)) return item
+      return { ...item, ok: false }
+    })
+  }, onConfirmed)
 }
 
-/** Undo of a move to Trash: one request per chunk instead of one per asset.
- * Per-asset failures come back in `failedIds` / `firstError` like every other
- * batch action. */
-export async function restoreAssetsBatch(project: string, ids: string[]): Promise<BatchOutcome> {
-  return runBatchAction(project, "restore", ids)
+export async function moveAssetsToTrash(project: string, ids: string[], scope?: GalleryScope): Promise<BatchOutcome> {
+  return runBatchAction(project, "trash", ids, scope)
 }
 
-export async function setAssetsGroup(project: string, ids: string[], group: string): Promise<BatchOutcome> {
-  return runBatchAction(project, "group", ids, { group })
+export async function restoreAssetsBatch(project: string, ids: string[], scope?: GalleryScope): Promise<BatchOutcome> {
+  return runBatchAction(project, "restore", ids, scope)
 }
 
-export async function setAssetsFavorite(project: string, ids: string[], favorite: boolean): Promise<BatchOutcome> {
-  return runBatchAction(project, "favorite", ids, { favorite })
+export async function setAssetsGroup(project: string, ids: string[], group: string, scope?: GalleryScope): Promise<BatchOutcome> {
+  return runBatchAction(project, "group", ids, scope, { group })
+}
+
+export async function setAssetsFavorite(project: string, ids: string[], favorite: boolean, scope?: GalleryScope): Promise<BatchOutcome> {
+  return runBatchAction(project, "favorite", ids, scope, { favorite })
 }
 
 /** 标为已整理 / undo (task 304). `newlyOrganizedIds` are the confirmed rows
  * whose curated flag this call turned on; an undo turns off exactly those, so
  * a stack member that was already organized another way (favorite, group…)
  * does not keep a leftover flag after undo. */
-export async function setAssetsCurated(project: string, ids: string[], curated: boolean) {
+export async function setAssetsCurated(project: string, ids: string[], curated: boolean, scope?: GalleryScope) {
   const flagTurnedOn: string[] = []
-  const outcome = await runBatchAction(project, "curate", ids, { curated }, item => {
+  const outcome = await runBatchAction(project, "curate", ids, scope, { curated }, item => {
     if (item.previous_curated === false) flagTurnedOn.push(item.id)
   })
-  const newlyOrganizedIds = curated ? flagTurnedOn.filter(id => !outcome.failedIds.includes(id)) : []
+  const newlyOrganizedIds = curated ? flagTurnedOn : []
   return { outcome, newlyOrganizedIds }
 }
 
@@ -1904,32 +1950,37 @@ export async function fetchRawGroupAssets(project: string, group: string, signal
   }
 }
 
-export async function moveAssetsToStack(project: string, assetIds: string[], targetStackId: string | null): Promise<BatchOutcome> {
-  const ids = [...new Set(assetIds)]
-  if (!ids.length) return emptyOutcome(0)
-  const failedIds = new Set<string>()
-  let firstError = ""
-  // Same discipline as the asset batch: sequential chunks at the server's
-  // per-request cap, each attempted, nothing reported that was not confirmed.
-  for (let offset = 0; offset < ids.length; offset += STACK_MOVE_CHUNK_SIZE) {
-    const chunk = ids.slice(offset, offset + STACK_MOVE_CHUNK_SIZE)
-    try {
-      await requestJson<JsonValue>("/api/asset-stacks/move", {
-        method: "POST", body: { project, assetIds: chunk, targetStackId },
-      })
-    } catch (error) {
-      const message = failureMessage(error)
-      for (const id of chunk) failedIds.add(id)
-      if (!firstError) firstError = message
-    }
-  }
-  return {
-    total: ids.length,
-    succeeded: ids.length - failedIds.size,
-    failed: failedIds.size,
-    failedIds: [...failedIds],
-    firstError,
-  }
+// Stack transfers acknowledge a whole chunk except the ids named as rejected.
+// A move can also be a no-op for an asset already at its destination.
+export function runStackTransfer(
+  assetIds: string[],
+  scope: GalleryScope | undefined,
+  send: (ids: string[], scope?: GalleryScope) => Promise<{ outOfScopeIds?: string[] }>,
+): Promise<BatchOutcome> {
+  return runSelectionBatches(assetIds, STACK_MOVE_CHUNK_SIZE, scope, async (ids, batchScope) => {
+    const result = await send(ids, batchScope)
+    const rejected = new Set(result.outOfScopeIds)
+    return ids.map(id => rejected.has(id) ? { id, code: "TARGET_OUT_OF_SCOPE" } : { id })
+  })
+}
+
+export async function moveAssetsToStack(
+  project: string,
+  assetIds: string[],
+  targetStackId: string | null,
+  scope?: GalleryScope,
+): Promise<BatchOutcome & { movedAssetIds: string[] }> {
+  const movedAssetIds: string[] = []
+  const outcome = await runStackTransfer(assetIds, scope, async (ids, batchScope) => {
+    const result = await requestJson<{ movedAssetIds?: string[]; outOfScopeIds?: string[] }>("/api/asset-stacks/move", {
+      method: "POST", body: { project, assetIds: ids, targetStackId, scope: batchScope },
+    })
+    const moved = new Set(result.movedAssetIds)
+    const rejected = new Set(result.outOfScopeIds)
+    movedAssetIds.push(...ids.filter(id => moved.has(id) && !rejected.has(id)))
+    return result
+  })
+  return { ...outcome, movedAssetIds }
 }
 
 // ─── Manual-import dedupe (task 291) ─────────────────────────────────────────

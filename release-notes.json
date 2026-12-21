@@ -19,6 +19,7 @@
         "支持在未全部加载的大型堆叠中直接拖动调整顺序，排序菜单在堆叠内显示为「手动顺序」，其他窗口的改动会即时同步且不打断浏览位置。"
       ],
       "fixed": [
+        "修复堆叠换封面或素材移出当前视图后，批量操作可能误改其他素材的问题。",
         "收藏和待整理的数量与筛选不再把只打了评分的素材计入收藏或已整理。",
         "带文档类型声明或较长前导注释的 SVG 可以正常导入。",
         "只含音轨的 MP4 不再被当作视频导入。",
@@ -56,6 +57,7 @@
         "Enabled drag reordering in large stacks before every page has loaded. Inside a stack the sort menu shows Custom order, and changes from other windows sync without moving the reading position."
       ],
       "fixed": [
+        "Fixed an issue where batch actions could affect unintended assets after a stack cover changed or assets left the current view.",
         "Favorites and Inbox counts and filters no longer treat assets that only have a rating as favorited or organized.",
         "SVGs that start with a DOCTYPE declaration or a long leading comment now import correctly.",
         "MP4 files that contain only audio are no longer imported as videos.",

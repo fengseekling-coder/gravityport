@@ -11,14 +11,14 @@ import { pinterestFormat, pinterestText } from "./pinterest-strings"
 import { canCopyPinterestImage, fetchPinterestStatus, type PinterestPin, type PinterestStatus } from "./pinterest-api"
 import { translate, type Language } from "./i18n"
 import { buildContextMenu, buildGroupMenu, buildLearningLibraryMenu, buildPinterestPinMenu, type MenuContext, type MenuEntry } from "./context-menus"
-import { createStack, renameStack, dissolveStack, removeAssetsFromStack, addAssetsToStack, reorderStack, moveStackMembers, assignStackToGroup, trashStack, restoreAssets, permanentlyDeleteAssets, emptyTrash, listStackMemberIds, listStackMemberPaths, dropAssetsOnCard } from "./library-actions"
-import { planStackDropUndo, runStackDropUndo } from "./stack-drop-undo"
+import { createStack, renameStack, dissolveStack, removeAssetsFromStack, reorderStack, moveStackMembers, assignStackToGroup, restoreAssets, permanentlyDeleteAssets, emptyTrash, listStackMemberIds, listStackMemberPaths } from "./library-actions"
+import { dropSelection } from "./selection-drop"
+import { planStackDropUndo, runStackDropUndo, type StackDropUndoPlan } from "./stack-drop-undo"
 import { describeError, importFailureTail, messageForErrorCode, errorMessage } from "./error-messages"
 import {
-  dragIdsForCard, dragGhostCount, pointOutsideWindow, nativeDragPaths,
-  createNativeDragController, moveBlockRelative, stackMemberPaths, undoPlanForStackDrop, planStackMerge,
+  pointOutsideWindow, nativeDragPaths,
+  createNativeDragController, moveBlockRelative, stackMemberPaths,
   collectDragOutPaths, type DragOutUnit,
-  type StackUndoPlan,
 } from "./card-drag"
 import { runImport, collectDroppedFiles, excludeLibraryFiles } from "./import-pipeline"
 import { groupNameForActive } from "./import-target"
@@ -27,8 +27,14 @@ import { trashRemainingDays } from "./trash-ui"
 import { desktopAPI, isClipboardTurn, takeClipboardTurn, writeTextToClipboard as writeText, type UpdateReadyState } from "./desktop"
 import { AnnouncementLayer } from "./AnnouncementLayer"
 import { useAnnouncements } from "./use-announcements"
-import { focusSelection, logicalSelection, pruneSelection, replaceSelection, syncSelectionDropped, syncSelectionKeep, syncSelectionPrune, toggleModifierSelection } from "./selection"
-import { captureMenuTarget, deleteSubject, expandDeleteTargets, galleryViewKey, galleryViewState, menuTargetStillValid, type DeleteSubject, type MenuTarget } from "./operation-target"
+import {
+  assetKey, stackKey, keyOfCard, parseKey, indexCards, selectionFromCards, displaySelection, logicalSelection,
+  normalizeSelection, sameSelection, operationKeys, coverHints, splitSelectionStacks, selectAllKeys,
+  focusSelection, windowSelection, replaceSelection, toggleModifierSelection, type Selection, type SelectionKey, type CardIndex,
+} from "./selection"
+import { confirmedIds } from "./selection-batches"
+import { galleryRequestOf, galleryRowsQueryOf, isTargetOutOfScope, type GalleryScope } from "./mosa-api"
+import { captureMenuTarget, deleteSubject, expandTargets, type ExpandedTarget, galleryViewKey, galleryViewState, menuTargetStillValid, type DeleteSubject, type MenuTarget } from "./operation-target"
 import { boxFromPoints, boxesIntersect, marqueeAutoScrollDelta, marqueeAutoScrollStep, marqueeSelection, masonryCardBoxes, MARQUEE_AUTO_SCROLL_TICK_MS, MARQUEE_DRAG_THRESHOLD_PX, type Box } from "./marquee"
 import { resolvePromptSaveTarget, type PromptDraft } from "./prompt-edit"
 import { isEditableTarget } from "./keyboard"
@@ -140,15 +146,20 @@ const NATIVE_DRAG_MAX_FILES = 512
 // left alone.
 const primaryPressEnded = (event: PointerEvent) => event.isTrusted && (event.buttons & 1) === 0
 
-type CardDragGesture = {
-  pointerId: number
-  startX: number; startY: number; lastX: number; lastY: number
+type CardDragFinish = {
+  keys: SelectionKey[]
+  scope: GalleryScope
+  viewKey: string
+  cursor: string | null
   pressedId: string
   dragIds: string[]
-  /** Root-gallery stack cards among the dragged cards (their stack ids): each
-   *  stack travels as one unit, to the sidebar or out of the window. */
   stackIds: string[]
   insideStack: boolean
+}
+
+type CardDragGesture = CardDragFinish & {
+  pointerId: number
+  startX: number; startY: number; lastX: number; lastY: number
   /** Inside a stack, some dragged members are not loaded (a cross-page
    *  selection): the drag still hands off out of the window, but cannot
    *  reorder. Set once the user has been told. */
@@ -162,8 +173,6 @@ type CardDragGesture = {
   membersAbort: AbortController | null
   membersPromise: Promise<{ paths: string[]; overLimit: boolean }> | null
 }
-type CardDragFinish = { dragIds: string[]; pressedId: string; stackIds: string[]; insideStack: boolean }
-
 type CardDropTarget = { cardId: string; placement: "before" | "after"; mode: "stack-target" | "reorder" }
 type CardSideTarget = { kind: "group"; name: string } | { kind: "ungrouped" } | { kind: "learning-library"; id: string }
 
@@ -370,7 +379,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   const [refreshKey, setRefreshKey] = useState(0)
   const [project, setProject] = useState("default")
   const [projects, setProjects] = useState<string[]>([])
-  const [selectedIds, setSelectedIds] = useState<string[]>([])
+  const [selection, setSelection] = useState<Selection>({ keys: [], focus: "" })
   const [marquee, setMarquee] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null)
   const [navHistory, setNavHistory] = useState<{ stack: NavSnapshot[]; index: number }>(() => ({
     stack: [{ active: "所有素材", stackId: "", stackName: "", query: "", sortOrder: "newest", assetType: "all" }],
@@ -381,7 +390,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   const [active, setActive] = useState("所有素材")
   const [stackId, setStackId] = useState("")
   const [stackName, setStackName] = useState("")
-  const [selected, setSelected] = useState("")
+
   const [settings, setSettings] = useState(false)
   // 11-16 用户定：左下角显示安装编号（和官网后台安装明细一样取前 8 位…后 4 位），
   // 点它仍打开设置；浏览器预览、旧主进程拿不到编号时照旧写「设置」。
@@ -477,6 +486,13 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   const [tagDraft, setTagDraft] = useState("")
   const [tagError, setTagError] = useState("")
   const [preview, setPreview] = useState(false)
+  const heldOutsideRef = useRef(new Set<string>())
+  const pinnedPictureRef = useRef("")
+  const cardIndex = useMemo(() => indexCards(assets, Boolean(stackId)), [assets, stackId])
+  const displayed = useMemo(() => displaySelection(selection, cardIndex), [selection, cardIndex])
+  const selected = (preview && pinnedPictureRef.current) || displayed.selected
+  const selectedIds = displayed.selectedIds
+  const multi = selection.keys.length > 1
   // Mirrors of the viewer for async work that finishes after the user has
   // moved on: whether it is open now, and the picture a delete started from
   // while its request is still in flight (a second delete waits for the next
@@ -532,7 +548,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   const [deleting, setDeleting] = useState(false)
   // The ids the move-to-trash confirmation was opened for. The dialog names
   // them and confirming moves exactly them, whatever is selected by then.
-  const [deleteTargetIds, setDeleteTargetIds] = useState<string[]>([])
+  const [deleteTarget, setDeleteTarget] = useState<ExpandedTarget>({ ids: [] })
   // What the open confirmation names, fixed together with its target.
   const [deleteSubjectNow, setDeleteSubjectNow] = useState<DeleteSubject | null>(null)
   const [query, setQuery] = useState("")
@@ -547,13 +563,15 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   const [groupRename, setGroupRename] = useState<{ original: string; draft: string } | null>(null)
   const [stackRename, setStackRename] = useState<{ stackId: string; initialName: string; draft: string } | null>(null)
   const [stackDissolveConfirm, setStackDissolveConfirm] = useState<{ stackId: string; stackCount: number } | null>(null)
-  const [stackTrashConfirm, setStackTrashConfirm] = useState<{ stackId: string; stackCount: number } | null>(null)
+  const [stackTrashConfirm, setStackTrashConfirm] = useState<ExpandedTarget | null>(null)
   // Task 142: the trash's own confirmations — permanent delete carries the ids
   // captured at menu time; neither shares state with the move-to-trash dialog
   // and neither honors the 「不再提醒」 suppression.
-  const [permanentDeleteIds, setPermanentDeleteIds] = useState<string[] | null>(null)
+  const [permanentTarget, setPermanentTarget] = useState<(ExpandedTarget & { subject: DeleteSubject; session?: number }) | null>(null)
+  const permanentDeleteIds = permanentTarget?.ids ?? null
+  const cancelPermanentDelete = () => setPermanentTarget(null)
   const [emptyTrashConfirm, setEmptyTrashConfirm] = useState(false)
-  const [groupCreateWithSelection, setGroupCreateWithSelection] = useState<{ target: "asset" | "stack"; targetStackId?: string; ids?: string[]; draft: string } | null>(null)
+  const [groupCreateWithSelection, setGroupCreateWithSelection] = useState<{ target: "asset" | "stack"; keys: SelectionKey[]; scope?: GalleryScope; draft: string } | null>(null)
   const [groupCreateError, setGroupCreateError] = useState("")
   const [groupStats, setGroupStats] = useState<{ name: string; values: Record<string, unknown> } | null>(null)
   const [groupDeleteConfirm, setGroupDeleteConfirm] = useState<string | null>(null)
@@ -794,6 +812,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   // exitStackReplace): that view's kept list is reused only if it holds it.
   const viewerHandoffRef = useRef("")
   const cutIdsRef = useRef<string[]>([])
+  const cutOriginRef = useRef<{ project: string; scope?: GalleryScope } | null>(null)
   // One-up token per blank-menu open: the async clipboard answer may only
   // patch the menu that asked for it, never one opened later in its place.
   const blankMenuTokenRef = useRef(0)
@@ -947,6 +966,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     // still shows the outgoing view.
     const isViewSwitch = viewKeyRef.current !== viewKey
     const revealId = isViewSwitch ? pendingInspectRef.current : ""
+    const rememberedKey = isViewSwitch && !revealId ? scrollMemoryRef.current.get(viewKey)?.focusKey : ""
     const revealMember = stackId ? revealId : ""
     // Set below when the open viewer's picture is handed to this view.
     let handoffTarget = ""
@@ -993,7 +1013,8 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
           loaded: assetsRef.current.length || base.loaded,
           // A focus the app picked is not remembered as the user's: coming
           // back lands on the first card again, still implicit.
-          selected: selectionRef.current.selected === implicitFocusRef.current ? "" : selectionRef.current.selected,
+          selected: selectionRef.current.selected,
+          focusKey: selectionRef.current.focus === implicitFocusRef.current ? "" : selectionRef.current.focus,
         })
       }
       liveScrollRef.current = null
@@ -1010,9 +1031,6 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       selectionViewKeyRef.current = viewKey
       // Task 152: a view remembered with a focused card re-inspects it instead
       // of falling back to the first card; "show in library" still wins.
-      const preserve = pendingInspectRef.current
-        || scrollMemoryRef.current.get(viewKey)?.selected
-        || ""
       pendingInspectRef.current = ""
       handoffTarget = viewerHandoffRef.current
       viewerHandoffRef.current = ""
@@ -1020,8 +1038,10 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       // post-load prune below can seat the new view's implicit single card.
       selectAllAbortRef.current?.abort()
       pendingSelectAllRef.current = null
-      applySelection([], preserve)
-      anchorIdRef.current = ""
+      if (!handoffTarget) selectIds([], "")
+      heldOutsideRef.current.clear()
+      pinnedPictureRef.current = ""
+      anchorKeyRef.current = ""
     }
     setLoading(true)
     galleryLoadingRef.current = true
@@ -1139,11 +1159,6 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
           exitStackReplace()
           return
         }
-        // Cross-page selections outrun the loaded window, so only ids the
-        // PREVIOUS window contained can be re-judged against the fresh one:
-        // a member that left the view is dropped, off-page members are kept
-        // (no information about them changed).
-        const previousIds = new Set(assetsRef.current.map(item => item.id))
         // The displayed view becomes this key only now — scroll recording and
         // restore consumption key off it, so anything still in flight files
         // under the outgoing view.
@@ -1163,39 +1178,13 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         // The list now comes straight from the server: nothing this client
         // removed earlier can reappear in it, so the page filter starts over.
         removedLocallyRef.current = new Set()
-        // Keep only the selection entries the fresh view still contains; the
-        // inspector re-lands on a member of the surviving selection, or —
-        // when the view change emptied it — on the view's first card, the
-        // design's implicit single selection.
-        const validIds = new Set(collected.map(item => item.id))
-        const kept = selectionRef.current
-        const pruned = pruneSelection(
-          kept.selectedIds,
-          kept.selected,
-          id => validIds.has(id) || !previousIds.has(id),
-        )
-        // A background refresh must not touch the selection while a
-        // select-all is running or queued: applySelection bumps the selection
-        // revision, which the select-all loop reads as "the user took over"
-        // and silently drops the whole run. The commit replaces the selection
-        // wholesale anyway; a real view switch is reset above, not here.
-        const selectAllBusy = selectAllInFlightRef.current || pendingSelectAllRef.current !== null
-        // 任务 464：学习库里点了「来自 N 张」或学习记录行（或正过滤着），换出来的
-        // 图墙不隐式选第一张——459 的规则会因此把右栏切到「详情」，收走用户刚
-        // 点的手册。不在图墙里了的选中照常剪掉。
-        const keepUnselectedForLearn = Boolean(learnFilterKey) || suppressLearnAutoFocusRef.current
+        heldOutsideRef.current.clear()
+        pinnedPictureRef.current = ""
+        const next = indexCards(collected, Boolean(stackId))
+        const restore = revealId ? next.keyById.get(revealId) : rememberedKey
+        const suppress = Boolean(learnFilterKey) || suppressLearnAutoFocusRef.current
         suppressLearnAutoFocusRef.current = false
-        const firstCardFallback = keepUnselectedForLearn ? "" : collected[0]?.id
-        if (!selectAllBusy && (pruned.changed || (!keepUnselectedForLearn && !pruned.selectedIds.length && !pruned.selected))) {
-          const fallback = pruned.selected
-            || (pruned.selectedIds.length ? pruned.selectedIds[0] : firstCardFallback)
-            || ""
-          // The first card, or a kept focus that was already the app's pick,
-          // stays implicit (see implicitFocusRef).
-          const implicit = !pruned.selectedIds.length
-            && (!pruned.selected || pruned.selected === implicitFocusRef.current)
-          applySelection(pruned.selectedIds, fallback, implicit)
-        }
+        reconcileSelection(next, suppress ? "" : collected[0]?.id, restore ? { keys: [], focus: restore } : undefined)
         lastGoodProjectRef.current = project
         if (!firstPageOkRef.current) {
           firstPageOkRef.current = true
@@ -1657,7 +1646,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     const loadEpoch = detailEpoch
     // A card the view picked by itself is nobody's click: its sections wait
     // for the first screen to settle (see inspector-secondary.ts).
-    const implicit = implicitFocusRef.current === selected
+    const implicit = implicitFocusRef.current === selection.focus
     const load = startInspectorSecondaryLoad({
       delayMs: INSPECTOR_SECONDARY_DELAY_MS,
       idle: implicit ? { minMs: INSPECTOR_SECONDARY_IMPLICIT_MIN_MS, timeoutMs: INSPECTOR_SECONDARY_IMPLICIT_IDLE_TIMEOUT_MS } : undefined,
@@ -1745,13 +1734,9 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       if (epoch !== textEpochRef.current) return read()
       // A loaded row keeps its sort keys (stack_position, node_sort): a detail
       // answer carries none, and a manual-order stack re-sorts on every echo.
+      const merged = mergeHistoryAsset(assetsRef.current, full)
       setAssets(old => mergeHistoryAsset(old, full))
-      // The revision guard above pins the selection to the click-time one, so
-      // focusSelection resolves against exactly the state the user acted on:
-      // a version focused from a multi-selection collapses the batch onto it
-      // instead of leaving hidden A/B members as batch targets.
-      const committed = focusSelection(selectionRef.current.selectedIds, selectionRef.current.selected, id)
-      applySelection(committed.selectedIds, committed.selected)
+      focusAsset(id, merged)
       })
     }
     read().catch(error => {
@@ -1790,7 +1775,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   const pendingVisible = viewState === "failed" || (viewPendingDimmed(pendingPhase) && (viewState === "loading" || pendingTail))
   // The same question for event handlers, read from the refs the load effect
   // flips the moment a switch starts (state would lag a render behind).
-  const cardsLiveNow = () => committedViewKeyRef.current !== "" && committedViewKeyRef.current === viewKeyRef.current
+  const cardsLiveNow = () => committedViewKeyRef.current === requestedViewKey && requestedViewKey === viewKeyRef.current
   // Answers of tag and note writes are put onto the card field by field (see
   // asset-responses.ts): a slow answer never undoes a newer one, and an answer
   // for another project's asset with the same id never reaches the grid.
@@ -1803,7 +1788,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     setAssets(old => old.map(a => isCardOf(a, requestProject, updated.id) ? mergeAssetField(a, updated, field) : a))
     return true
   }
-  const asset = assets.find((a) => a.id === selected) || assets[0]
+  const asset = assets.find(a => a.id === selected)
   // Gallery cards are card rows (MosaAsset.complete === false: long texts cut
   // to a prefix). Text that is copied, edited or exported comes from a
   // complete row — the card itself when it already is one, else the single
@@ -1955,7 +1940,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   // that runs between renders still names the picture on screen.
   const shownAssetNow = (): MosaAsset | undefined => {
     const list = assetsRef.current
-    return list.find(item => item.id === selectionRef.current.selected) || list[0]
+    return list.find(item => item.id === selectionRef.current.selected)
   }
   // What the viewer reports about its stage (see ImageViewer): `null` while the
   // asset that just took the stage has nothing on screen yet.
@@ -2236,17 +2221,29 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   // failure shows the action's own fixed sentence (never the server's raw
   // text), a partial failure uses the named {count}/{failed} template, and a
   // full success picks the singular or counted line by number.
+  const withSkipped = (text: string, skipped: number) => skipped
+    ? fillNamed(skipped === 1 ? "{result}，1 个已不在当前视图" : "{result}，{count} 个已不在当前视图", { result: tr(text), count: skipped })
+    : tr(text)
+  // A stack may disappear before its member list can be expanded.
+  const scopeError = (error: unknown) => {
+    if (!isTargetOutOfScope(error) && (error as { code?: string })?.code !== "STACK_NOT_FOUND") return notify(errorMessage(error, language))
+    notify("所选素材已不在当前视图")
+    scheduleSync()
+  }
+  const noneProcessed = (outcome: { succeeded: number; failed: number; outOfScopeIds: string[] }, failure: string) => {
+    if (outcome.succeeded) return false
+    const skipped = outcome.outOfScopeIds.length
+    notify(skipped && !outcome.failed ? "所选素材已不在当前视图" : withSkipped(failure, skipped))
+    if (skipped) scheduleSync()
+    return true
+  }
   const notifyBatchOutcome = (doneCount: number, failed: number, texts: {
     single: string; multi: string; partialSingle: string; partialMulti: string; allFailed: string
-  }) => {
-    if (failed && !doneCount) { notify(texts.allFailed); return }
-    if (failed) {
-      notify(doneCount === 1
-        ? fillNamed(texts.partialSingle, { failed })
-        : fillNamed(texts.partialMulti, { count: doneCount, failed }))
-      return
-    }
-    notify(doneCount === 1 ? texts.single : fillNamed(texts.multi, { count: doneCount }))
+  }, skipped = 0) => {
+    const text = failed && !doneCount ? texts.allFailed
+      : failed ? fillNamed(doneCount === 1 ? texts.partialSingle : texts.partialMulti, { count: doneCount, failed })
+      : doneCount === 1 ? texts.single : fillNamed(texts.multi, { count: doneCount })
+    notify(withSkipped(text, skipped))
   }
   // The in-flight lock lives in a ref: the render-state flag is stale inside
   // same-tick re-entrancy (scroll listener + IntersectionObserver firing
@@ -2890,18 +2887,17 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     if (project === lastGoodProjectRef.current) {
       const snapshot = {
         project, navHistory, stackId, stackName, active, query, debouncedQuery,
-        sortOrder, assetType, selected, selectedIds, preview,
+        sortOrder, assetType, selection, implicit: implicitFocusRef.current, preview, assets, cardIndex, pages: selectAllPagesRef.current,
       }
-      projectRevertKeyRef.current = JSON.stringify([
-        snapshot.project, snapshot.active, snapshot.debouncedQuery,
-        snapshot.sortOrder, snapshot.assetType, snapshot.stackId,
-      ])
+      projectRevertKeyRef.current = requestedViewKey
       projectRevertRef.current = () => {
         setNavHistory(snapshot.navHistory)
         setStackId(snapshot.stackId); setStackName(snapshot.stackName)
         setActive(snapshot.active); setQuery(snapshot.query); setDebouncedQuery(snapshot.debouncedQuery)
         setSortOrder(snapshot.sortOrder); setAssetType(snapshot.assetType)
-        applySelection(snapshot.selectedIds, snapshot.selected)
+        setAssets(snapshot.assets)
+        selectAllPagesRef.current = snapshot.pages
+        applySelection(snapshot.selection, Boolean(snapshot.implicit), snapshot.cardIndex)
         setPreview(snapshot.preview)
         setLoadError(null)
         setProject(snapshot.project)
@@ -2910,7 +2906,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     setNavHistory({ stack: [{ active: "所有素材", stackId: "", stackName: "", query: "", sortOrder, assetType }], index: 0 })
     setStackId(""); setStackName(""); setActive("所有素材")
     setQuery(""); setDebouncedQuery("")
-    applySelection([], "")
+    selectIds([], "")
     setVersions(null); setGenerationHistory(null)
     setPromptEdit(null)
     // Old-project rows must never linger under the new project, not even
@@ -3008,7 +3004,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         snap = stack[next]
       }
     }
-    applySelection([], selectionRef.current.selected)
+    clearSelection()
     setNavHistory(old => ({ ...old, index: next }))
     setStackId(snap.stackId); setStackName(snap.stackName)
     setActive(snap.active); setQuery(snap.query); setDebouncedQuery(snap.query)
@@ -3028,40 +3024,61 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   }, [debouncedQuery])
 
   // ── multi-selection ──
-  // The Shift-click range anchor is a card ID, not an index: a reorder or a
-  // live-sync merge moves cards, and an index would then point elsewhere.
-  const anchorIdRef = useRef<string>("")
-  // Mirror of the current selection so consecutive same-tick interactions
-  // (rapid ctrl-clicks) compose instead of reading stale render state. The
-  // revision counter rises on every commit; long-running selection work
-  // (cross-page select-all) compares it to detect a user taking over.
-  const selectionRef = useRef({ selectedIds: [] as string[], selected: "" })
+  const anchorKeyRef = useRef<Selection["focus"]>("")
+  const selectionRef = useRef({ ...selection, selected })
   const selectionRevisionRef = useRef(0)
-  selectionRef.current = { selectedIds, selected }
-  // The card the app focused on its own (a view's first card after a load or
-  // a trash move), not one the user picked. The inspector still shows it, but
-  // it never joins a ⌘-click batch or answers the Delete key: after trashing
-  // cards deep in the gallery the focus falls back to the newest card, out of
-  // sight at the top, and the next ⌘-click batch used to carry it into the
-  // trash too.
-  const implicitFocusRef = useRef("")
-  const applySelection = (nextIds: string[], nextSelected: string, implicit = false) => {
-    selectionRevisionRef.current += 1
-    // The user takes the card the app had focused on its own: its sections
-    // follow the click rule from here (the effect does not run again, the
-    // selected card is the same one).
-    const takesOverImplicit = !implicit && nextSelected !== "" && nextSelected === selectionRef.current.selected
-      && implicitFocusRef.current === nextSelected
-    implicitFocusRef.current = implicit && !nextIds.length ? nextSelected : ""
-    if (takesOverImplicit) secondaryLoadRef.current?.load.promote()
-    selectionRef.current = { selectedIds: nextIds, selected: nextSelected }
-    setSelectedIds(nextIds)
-    setSelected(nextSelected)
+  selectionRef.current = { ...selection, selected }
+  // An automatic focus can be inspected, but must never arm Delete or a modifier click.
+  const implicitFocusRef = useRef<Selection["focus"]>("")
+  const windowIndexRef = useRef(cardIndex)
+  const currentIndex = () => assetsRef.current === assets ? cardIndex : indexCards(assetsRef.current, Boolean(stackId))
+  const applySelection = (input: Selection, implicit = false, index = currentIndex(), background = false) => {
+    const next = normalizeSelection(input, index.idByKey, input.keys.length === 1 ? input.keys[0] : input.focus)
+    if (!background) selectionRevisionRef.current += 1
+    if (!implicit && next.focus && implicitFocusRef.current === next.focus) secondaryLoadRef.current?.load.promote()
+    implicitFocusRef.current = implicit && !next.keys.length ? next.focus : ""
+    const id = next.focus && index.idByKey.get(next.focus) || ""
+    selectionRef.current = { ...next, selected: (previewRef.current && pinnedPictureRef.current) || id }
+    windowIndexRef.current = index
+    setSelection(next)
   }
-  const clearSelection = () => applySelection([], selectionRef.current.selected)
-  // A batch action is done: the batch is dropped. The viewer keeps its picture
-  // (it is the selected one), the gallery drops the focus as it always did.
-  const clearBatchSelection = () => applySelection([], previewRef.current ? selectionRef.current.selected : "")
+  const selectIds = (ids: string[], id: string, implicit = false) => {
+    const index = currentIndex()
+    applySelection(selectionFromCards(ids, id, index), implicit, index)
+  }
+  const clearSelection = () => {
+    const { focus } = selectionRef.current
+    applySelection({ keys: [], focus }, focus === implicitFocusRef.current)
+  }
+  const clearBatchSelection = () => previewRef.current ? clearSelection() : selectIds([], "")
+  const reconcileSelection = (next: CardIndex, fallback = "", restore?: Selection) => {
+    const previous = windowIndexRef.current
+    const old = selectionRef.current
+    const busy = selectAllInFlightRef.current || pendingSelectAllRef.current !== null
+    const { selection: result, automatic } = windowSelection(old, previous, next, {
+      restore, excluded: heldOutsideRef.current, fallback: busy || pinnedPictureRef.current ? "" : fallback,
+    })
+    windowIndexRef.current = next
+    const unchanged = sameSelection(old, result)
+    const shown = pinnedPictureRef.current || (result.focus && next.idByKey.get(result.focus))
+    if (!unchanged || restore || old.selected !== shown) {
+      applySelection(result, automatic || (!restore && result.focus === implicitFocusRef.current), next, busy || unchanged)
+    }
+  }
+  // Local echoes, pagination and metadata updates also replace the card window.
+  useLayoutEffect(() => {
+    if (!preview) pinnedPictureRef.current = ""
+    if (cardsViewKey !== requestedViewKey) return
+    reconcileSelection(cardIndex)
+  }, [cardIndex, selection, preview, cardsViewKey, requestedViewKey])
+  const galleryKeys = () => {
+    const current = selectionRef.current
+    if (!cardsLiveNow()) return []
+    // A single target must be a card this view really holds (`asset`), never a
+    // focus left behind by a list that has moved on. Whether the inspector is
+    // open makes no difference: the ring on the card shows the target too.
+    return operationKeys(current, currentIndex(), asset?.id ?? "", heldOutsideRef.current)
+  }
   // Every explicit focus switch outside the version fetch (related
   // recommendation, double-click preview, viewer arrows, right-click refocus)
   // commits through here: the inspector lands on an asset the batch selection
@@ -3070,14 +3087,16 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   // inspected card keeps its menu's batch target honest): the latest intent
   // is "stay here", so a late version response can never retake the focus or
   // collapse the batch afterwards.
-  const focusAsset = (id: string) => {
+  const focusAsset = (id: string, list = assetsRef.current) => {
     if (!id) return
     historyIntentRef.current += 1
     historySelectAbortRef.current?.abort()
     historySelectAbortRef.current = null
-    if (id === selectionRef.current.selected) return
-    const next = focusSelection(selectionRef.current.selectedIds, selectionRef.current.selected, id)
-    applySelection(next.selectedIds, next.selected)
+    const index = list === assets ? cardIndex : indexCards(list, Boolean(stackId))
+    const key = index.keyById.get(id)
+    if (!key || (id === selectionRef.current.selected && key === selectionRef.current.focus)) return
+    pinnedPictureRef.current = ""
+    applySelection(focusSelection(selectionRef.current.keys, key), false, index)
   }
   // Keyboard focus and the selection ring are one thing. A card that Tab (or
   // Shift+Tab) lands on becomes the focused card, so Enter, Delete and the
@@ -3101,10 +3120,10 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     }
   }, [])
   const focusAssetFromKeyboard = (id: string) => {
-    anchorIdRef.current = id
+    anchorKeyRef.current = cardIndex.keyById.get(id) ?? ""
     // Tabbing onto the card the app had focused on its own makes it the user's
     // pick: the ring was already there, but Delete ignored it until now.
-    if (id === selectionRef.current.selected && implicitFocusRef.current === id) { applySelection([], id); return }
+    if (id === selectionRef.current.selected && implicitFocusRef.current === selectionRef.current.focus) { selectIds([], id); return }
     focusAsset(id)
   }
   // When the viewer, a card menu or the delete confirmation closes, keyboard
@@ -3135,7 +3154,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     const attempt = (left: number) => {
       if (token !== arrowFocusTokenRef.current || userHasFocus()) return
       const id = cardId ?? selectionRef.current.selected
-      if (!id || (mode === "return" && selectionRef.current.selectedIds.length > 1)) return
+      if (!id || (mode === "return" && selectionRef.current.keys.length > 1)) return
       const find = () => Array.from(gridRef.current?.querySelectorAll<HTMLElement>("[data-asset-id]") || []).find(node => node.dataset.assetId === id)
       let card = find()
       if (mode === "return" && (!card || card.classList.contains("asset-card-virtual-placeholder")) && focusPinRef.current !== id && id === selectionRef.current.selected) {
@@ -3194,7 +3213,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     const frozen = menu?.frozen
     if (!frozen) return
     if (!menuTargetStillValid(frozen.target, { viewKey: viewKeyRef.current, selectionRevision: selectionRevisionRef.current })) setMenu(null)
-  }, [menu, requestedViewKey, selectedIds, selected])
+  }, [menu, requestedViewKey, selection, selected])
   // A confirmation names cards of the view it was opened in. When another
   // view lands (search text, filter, group, project) it is void: it closes and
   // is never re-pointed, so confirming can no longer move a card that has left
@@ -3205,8 +3224,10 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     if (confirmedViewKeyRef.current === requestedViewKey) return
     confirmedViewKeyRef.current = requestedViewKey
     deleteRequestRef.current += 1
+    setStackTrashConfirm(null)
+    setGroupCreateWithSelection(null)
     setDeleting(false)
-    setPermanentDeleteIds(null)
+    cancelPermanentDelete()
   }, [requestedViewKey])
   // Whichever confirmation is open, a card menu that was still on its way is
   // withdrawn: it must not open on top of the dialog.
@@ -3241,7 +3262,6 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   // window and the app's own mutations are exactly what the sync saw.
   const applySyncCommit = (commit: LibrarySyncCommit) => {
     const previousIds = assetsRef.current.map(item => item.id)
-    const followed = (id: string) => commit.selectionFollow[id] ?? id
     // A complete row read meanwhile, not yet in assetsRef, keeps its texts.
     setAssets(old => keepLoadedTexts(old, commit.cards))
     if (commit.pageTotal != null) setPageTotal(commit.pageTotal)
@@ -3249,59 +3269,25 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     // places in the view again — another window restored it — is a member
     // like any other: a later page must not filter it out.
     for (const id of [...commit.cards.map(item => item.id), ...commit.pastWindowIds]) removedLocallyRef.current.delete(id)
-    // Selection prunes like a full reload (loaded-and-gone drops, off-page
-    // stays), with stack-cover swaps followed to the card that now stands for
-    // the stack. The rows answer decides cards it names: one still in the
-    // view past the loaded window stays selected, one that left the view
-    // drops even if it was never loaded (a cross-page selection).
-    const validIds = new Set(commit.cards.map(item => item.id))
-    const keepSelected = syncSelectionKeep({
-      mergedIds: commit.cards.map(item => item.id),
-      previousIds,
-      pastWindowIds: commit.pastWindowIds,
-      leftViewIds: commit.leftViewIds,
-    })
-    // A kept selection past the loaded window still acts as what it is: a
-    // stack card deletes as a stack, a drag out carries its file.
-    rememberOffWindowCards(commit.pastWindowRows)
-    const kept = selectionRef.current
-    const selectAllBusy = selectAllInFlightRef.current || pendingSelectAllRef.current !== null
-    if (selectAllBusy) {
-      // The select-all answer in flight may have been read before this merge:
-      // whatever the merge settles as gone from the view must not come back
-      // with it.
-      const dropped = syncSelectionDropped({ leftViewIds: commit.leftViewIds, previousIds, follow: followed, keep: keepSelected })
-      for (const id of dropped) selectAllDroppedRef.current.add(id)
-    } else {
-      const mappedSelected = kept.selected ? followed(kept.selected) : ""
-      const pruned = syncSelectionPrune({
-        selectedIds: kept.selectedIds,
-        selected: kept.selected,
-        follow: followed,
-        keep: keepSelected,
-        loaded: id => validIds.has(id),
-      })
-      if (pruned.changed || (!pruned.selectedIds.length && !pruned.selected)) {
-        const focus = pruned.selected
-          || focusAfterRemoval(previousIds, commit.cards.map(item => item.id), mappedSelected)
-          || pruned.selectedIds.find(id => validIds.has(id))
-          || commit.cards[0]?.id
-          || ""
-        // A kept focus that was already the app's pick stays implicit.
-        const implicit = !pruned.selectedIds.length
-          && (!pruned.selected || pruned.selected === implicitFocusRef.current)
-        applySelection(pruned.selectedIds, focus, implicit)
-      }
-    }
+    const next = indexCards(commit.cards, Boolean(stackId))
+    const held = heldOutsideRef.current
+    for (const id of held) if (!next.keyById.has(id) || commit.matchedIds.includes(id)) held.delete(id)
+    for (const id of commit.leftViewIds) if (next.keyById.has(id) && librarySyncRef.current?.isPinned(id)) held.add(id)
+    const before = selectionRef.current.selected
+    const returned = previewRef.current && pinnedPictureRef.current === before && !held.has(before)
+      ? next.keyById.get(before) : undefined
+    pinnedPictureRef.current = previewRef.current && held.has(before) ? before : ""
+    const fallback = focusAfterRemoval(previousIds, commit.cards.map(item => item.id), before) || commit.cards[0]?.id
+    reconcileSelection(next, fallback, returned ? { keys: [], focus: returned } : undefined)
     // Viewer: step off a card that really left the library, keep showing (and
     // pin) one that merely left this view.
     if (commit.viewer.action === "close") setPreview(false)
-    else if (commit.viewer.action === "move") focusAsset(commit.viewer.id)
+    else if (commit.viewer.action === "move" && previewRef.current) focusAsset(commit.viewer.id, commit.cards)
     // The inspected card was among the touched ids (favorites, metadata,
     // derivatives): re-fetch its detail instead of waiting for a re-selection.
     if (commit.inspectorRefreshNeeded) {
-      const targetId = followed(selectionRef.current.selected)
-      if (targetId && validIds.has(targetId)) {
+      const targetId = selectionRef.current.selected
+      if (targetId && next.keyById.has(targetId)) {
         const epoch = textEpochRef.current
         trackDetailRequest(project, targetId, fetchAsset(project, targetId).then(full => {
           // Read before the library changed under it: the selection reads
@@ -3348,12 +3334,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     project,
     cards: assetsRef.current,
     loadedCardIds: assetsRef.current.map(item => item.id),
-    query: {
-      project, scope, query: debouncedQuery, sort: gallerySort, mediaKind,
-      ...(source ? { source } : {}), ...(group ? { group } : {}),
-      ...(learningLibraryId ? { learningLibrary: learningLibraryId, ...learnFilterQuery } : {}),
-      ...(stackId ? { stackId } : {}),
-    },
+    query: galleryRowsQueryOf(buildQuery()),
     viewedId: selected,
     viewerOpen: preview,
   })
@@ -3383,7 +3364,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   ;(window as unknown as { __mosaLibrarySync?: unknown }).__mosaLibrarySync = {
     stats: () => librarySyncRef.current?.stats() ?? {},
     baseline: () => librarySyncRef.current?.getBaseline() ?? null,
-    selection: () => ({ selectedIds: [...selectionRef.current.selectedIds], selected: selectionRef.current.selected }),
+    selection: () => ({ ...selectionRef.current, keys: [...selectionRef.current.keys], selectedIds: [...selectedIds] }),
   }
   // One Space gesture: the card it went down on. Focus leaving that card, the
   // key coming up somewhere else, the window losing focus or the view changing
@@ -3405,39 +3386,36 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   }, [])
   useEffect(() => { spaceDownCardRef.current = null }, [requestedViewKey])
   const selectCard = (id: string, event: { shiftKey: boolean; metaKey: boolean; ctrlKey: boolean }) => {
+    const key = cardIndex.keyById.get(id)
+    if (!key || heldOutsideRef.current.has(id)) return
     const index = assets.findIndex(a => a.id === id)
-    const anchorIndex = anchorIdRef.current ? assets.findIndex(a => a.id === anchorIdRef.current) : -1
+    const anchor = anchorKeyRef.current
+    const anchorIndex = anchor ? assets.findIndex(a => cardIndex.keyById.get(a.id) === anchor) : -1
     if (event.shiftKey && anchorIndex >= 0 && index >= 0) {
-      const [from, to] = [Math.min(anchorIndex, index), Math.max(anchorIndex, index)]
-      const range = assets.slice(from, to + 1).map(a => a.id)
-      applySelection(range, replaceSelection(range, selectionRef.current.selected))
+      const range = assets.slice(Math.min(anchorIndex, index), Math.max(anchorIndex, index) + 1)
+      selectKeys(range.map(card => keyOfCard(card, Boolean(stackId))))
       return
     }
+    anchorKeyRef.current = key
     if (event.metaKey || event.ctrlKey) {
-      // The inspected card is the implicit selection: the first ⌘-click adds
-      // to it instead of replacing it — unless the app picked it, not the user.
-      const { selectedIds: current, selected: focused } = selectionRef.current
-      const base = !current.length && focused === implicitFocusRef.current ? [] : logicalSelection(current, focused)
-      const toggled = toggleModifierSelection(base, focused, id)
-      applySelection(toggled.selectedIds, toggled.selected)
-      anchorIdRef.current = id
+      applySelection(toggleModifierSelection(modifierBase(), selectionRef.current.focus, key))
       return
     }
-    anchorIdRef.current = id
-    applySelection([], id)
+    selectIds([], id)
     setDetail(true)
   }
-  // Select-all takes stack cards too: a root-gallery stack card stands for
-  // the whole stack in every batch action (splitSelectionStacks).
-  const selectAllLoaded = () => {
-    const ids = assets.map(a => a.id).filter(Boolean)
-    applySelection(ids, replaceSelection(ids, selectionRef.current.selected))
+  const modifierBase = () => {
+    const current = selectionRef.current
+    return !current.keys.length && current.focus === implicitFocusRef.current ? [] : selectAllKeys(logicalSelection(current), heldOutsideRef.current)
   }
-  // What a cross-page select-all learned about the cards it fetched but the
-  // grid has not loaded: which ids are stack covers (and of which stack), and
-  // each card's file path for a drag out of the window. Bound to the view it
-  // was fetched in; a loaded card always wins over this snapshot.
-  const selectAllPagesRef = useRef<{ viewKey: string; stackOf: Map<string, string>; pathOf: Map<string, string> } | null>(null)
+  const selectKeys = (keys: SelectionKey[]) => {
+    const kept = selectAllKeys(keys, heldOutsideRef.current)
+    applySelection(replaceSelection(kept, selectionRef.current.focus))
+    return selectionRef.current.keys.length
+  }
+  const selectAllLoaded = () => selectKeys([...cardIndex.idByKey.keys()])
+  // Off-page paths and batching hints never decide the type of a target.
+  const selectAllPagesRef = useRef<{ viewKey: string; coverOf: Map<string, string>; pathOf: Map<string, string> } | null>(null)
   // Cross-page select-all reads only the fields needed to act on the selection.
   // Keep the 50,000-item cap and commit once. Any selection change, view change or Escape
   // cancels it mid-flight; when everything is already loaded it reduces to
@@ -3448,25 +3426,6 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   // or stack switch (or any selection takeover) invalidates the stale intent.
   const selectAllInFlightRef = useRef(false)
   const pendingSelectAllRef = useRef<{ viewKey: string; revision: number } | null>(null)
-  // Ids a live-sync merge settled as gone from the view while a select-all
-  // was reading: its answer may predate the merge and must not re-add them.
-  const selectAllDroppedRef = useRef<Set<string>>(new Set())
-  // Stack and file path of cards kept selected past the loaded window, in the
-  // same per-view snapshot a cross-page select-all fills.
-  const rememberOffWindowCards = (rows: readonly MosaAsset[]) => {
-    if (!rows.length) return
-    const viewKey = viewKeyRef.current
-    const current = selectAllPagesRef.current
-    const snapshot = current && current.viewKey === viewKey
-      ? current
-      : { viewKey, stackOf: new Map<string, string>(), pathOf: new Map<string, string>() }
-    for (const row of rows) {
-      if (row.stack?.id && !stackId) snapshot.stackOf.set(row.id, row.stack.id)
-      else snapshot.stackOf.delete(row.id)
-      if (row.image_path) snapshot.pathOf.set(row.id, row.image_path)
-    }
-    selectAllPagesRef.current = snapshot
-  }
   const selectAllAcrossPages = async (attempt = 0) => {
     if (selectAllInFlightRef.current) return
     if (loading) {
@@ -3483,13 +3442,12 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     const controller = new AbortController()
     selectAllAbortRef.current = controller
     selectAllInFlightRef.current = true
-    selectAllDroppedRef.current = new Set()
     let retry = false
     setToast({ text: tr("正在全选…") })
     try {
-      const collected: string[] = []
+      const collected: SelectionKey[] = []
       const seen = new Set<string>()
-      const stackOf = new Map<string, string>()
+      const coverOf = new Map<string, string>()
       const pathOf = new Map<string, string>()
       let cursor: string | undefined
       let total: number | null = null
@@ -3507,10 +3465,11 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         if (controller.signal.aborted || viewKeyRef.current !== requestViewKey
           || selectionRevisionRef.current !== startRevision) return
         for (const item of page.assets) {
-          if (!item.id || seen.has(item.id)) continue
-          seen.add(item.id)
-          collected.push(item.id)
-          if (item.stack?.id && !stackId) stackOf.set(item.id, item.stack.id)
+          const key = keyOfCard(item, Boolean(stackId))
+          if (!item.id || seen.has(key)) continue
+          seen.add(key)
+          collected.push(key)
+          if (item.stack?.id && !stackId) coverOf.set(item.stack.id, item.id)
           if (item.image_path) pathOf.set(item.id, item.image_path)
         }
         total = page.total ?? total
@@ -3523,24 +3482,18 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       }
       if (controller.signal.aborted || viewKeyRef.current !== requestViewKey
         || selectionRevisionRef.current !== startRevision) return
-      // The window was reloaded from scratch meanwhile (the live sync fell
-      // back): no merge recorded what left the view, so read again.
+      // Avoid combining pages read across a full window reload.
       if (loadGenerationRef.current !== startGeneration) { retry = attempt < 2; return }
-      const dropped = selectAllDroppedRef.current
-      const kept = dropped.size ? collected.filter(id => !dropped.has(id)) : collected
-      if (kept.length) {
-        selectAllPagesRef.current = { viewKey: requestViewKey, stackOf, pathOf }
-        applySelection(kept, replaceSelection(kept, selectionRef.current.selected))
-        setToast({ text: morePages
-          ? fillNamed("已选择前 {count} 项。已达选择上限。", { count: collected.length })
-          : fillNamed("已选择 {count} 项", { count: kept.length }) })
-      }
+      selectAllPagesRef.current = { viewKey: requestViewKey, coverOf, pathOf }
+      const count = selectKeys(collected)
+      setToast(!count ? null : { text: morePages
+        ? fillNamed("已选择前 {count} 项。已达选择上限。", { count })
+        : fillNamed("已选择 {count} 项", { count }) })
     } catch (error) {
       if (!controller.signal.aborted) notify(errorMessage(error, language))
     } finally {
       if (selectAllAbortRef.current === controller) selectAllAbortRef.current = null
       selectAllInFlightRef.current = false
-      selectAllDroppedRef.current = new Set()
       // In finally: the early return above that asks for the retry skips
       // anything after the try statement.
       if (retry) void selectAllAcrossPages(attempt + 1)
@@ -3570,8 +3523,10 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   const galleryWindowRef = useRef(galleryWindow)
   galleryWindowRef.current = galleryWindow
   const marqueeRef = useRef<{ pointerId: number } | null>(null)
-  const cardIsSelected = (id: string) =>
-    Boolean(id) && logicalSelection(selectionRef.current.selectedIds, selectionRef.current.selected).includes(id)
+  const cardIsSelected = (id: string) => {
+    const key = currentIndex().keyById.get(id)
+    return Boolean(key && !heldOutsideRef.current.has(id) && logicalSelection(selectionRef.current).includes(key))
+  }
   const onGridPointerDown = (event: React.PointerEvent) => {
     const grid = gridRef.current
     if (!grid || marqueeRef.current || event.button !== 0 || event.pointerType === "touch" || preview || settings || !cardsLiveNow()) return
@@ -3586,10 +3541,10 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     const pressY = event.clientY
     // Shift adds to the selection — never to a focus the app picked itself
     // (see implicitFocusRef).
-    const { selectedIds: heldIds, selected: heldFocus } = selectionRef.current
-    const base = !event.shiftKey ? []
-      : !heldIds.length && heldFocus === implicitFocusRef.current ? [] : logicalSelection(heldIds, heldFocus)
+    const base = event.shiftKey ? modifierBase() : []
     const startId = startCard?.dataset.assetId || ""
+    const startKey = cardIndex.keyById.get(startId)
+    const view = viewKeyRef.current
     const toContent = (clientX: number, clientY: number) => {
       const bounds = grid.getBoundingClientRect()
       return {
@@ -3653,8 +3608,11 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       const clipY = (y: number) => Math.min(Math.max(bounds.top + y - grid.scrollTop, bounds.top), bounds.bottom)
       setMarquee({ x0: clipX(origin.x), y0: clipY(origin.y), x1: clipX(current.x), y1: clipY(current.y) })
       const hits = candidates.filter(entry => boxesIntersect(entry.box, rect)).map(entry => entry.id)
-      const ids = marqueeSelection({ base, startId, hits })
-      applySelection(ids, replaceSelection(ids, selectionRef.current.selected))
+      if (view !== viewKeyRef.current || !cardsLiveNow()) return
+      const index = currentIndex()
+      const hitKeys = hits.flatMap(id => index.keyById.get(id) ?? [])
+      const keptBase = base.filter(key => !cardIndex.idByKey.has(key) || index.idByKey.has(key))
+      selectKeys(marqueeSelection({ base: keptBase, startId: startKey && index.idByKey.has(startKey) ? startKey : "", hits: hitKeys }))
     }
     const autoScroll = () => {
       timer = 0
@@ -3692,7 +3650,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       if (dragging && startCard) suppressCardDragClickRef.current = true
       // 任务 459：学习库视图里点图墙空白处（无位移的空白按下）取消选择，右栏
       // 随之从「详情」切回「手册」；其他视图保持原行为（点空白不清选择）。
-      if (!dragging && !startCard && learningLibraryId) applySelection([], "")
+      if (!dragging && !startCard && learningLibraryId) selectIds([], "")
       marqueeRef.current = null
       setMarquee(null)
       window.removeEventListener("pointermove", move)
@@ -3705,45 +3663,31 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   }
   // Batch helpers: every action in the context menu applies to the whole
   // selection once more than one card is marked.
-  const selectionIds = logicalSelection(selectedIds, selected)
-  const selectionSet = new Set(selectionIds)
-  const batchIds = selectionIds
-  // Root-gallery stack cards in a batch, keyed by their cover asset id. Inside
-  // a stack view every card is a plain member. Ids a cross-page select-all
-  // picked up beyond the loaded pages resolve through its snapshot.
+  const selectionSet = new Set(selectedIds.filter(id => !heldOutsideRef.current.has(id)))
   const pagesSnapshot = () => {
     const snapshot = selectAllPagesRef.current
     return snapshot && snapshot.viewKey === viewKeyRef.current ? snapshot : null
   }
-  const stackOfCard = () => {
-    const loaded = new Map(assetsRef.current.map(item => [item.id, item]))
-    const stackOf = pagesSnapshot()?.stackOf
-    return (id: string): string => {
-      if (stackId) return ""
-      const item = loaded.get(id)
-      return item ? item.stack?.id || "" : stackOf?.get(id) || ""
-    }
-  }
-  const splitSelectionStacks = (ids: string[]) => {
-    const plainIds: string[] = []
-    const stackIds: string[] = []
-    const stackOf = stackOfCard()
-    for (const id of ids) {
-      const stack = stackOf(id)
-      if (stack) { if (!stackIds.includes(stack)) stackIds.push(stack) } else plainIds.push(id)
-    }
-    return { plainIds, stackIds }
-  }
+  // What the picture in the viewer stands for: a stack card opened from the
+  // gallery is still that stack; a picture that left the view is only itself.
+  const viewerKeyOf = (shown: MosaAsset): SelectionKey =>
+    heldOutsideRef.current.has(shown.id) ? assetKey(shown.id) : keyOfCard(shown, Boolean(stackId))
+  // The one picture on screen is acted on as such, whatever view it belongs to
+  // by now. The members of a stack are not on screen, so those are verified.
+  const viewerScope = (key: SelectionKey) => parseKey(key).kind === "stack" ? galleryScope([key]) : undefined
+  const galleryScope = (keys: SelectionKey[]): GalleryScope => ({
+    request: galleryRequestOf(buildQuery()),
+    coverOf: coverHints(keys, currentIndex(), pagesSnapshot()?.coverOf),
+  })
   // File paths for a batch, in selection order with each root-gallery stack
   // card expanded to its members (all pages, stack order), duplicates
   // collapsed. Shared by the system drag-out and the menu's copy actions.
-  const batchFilePaths = (ids: string[], { limit = Number.POSITIVE_INFINITY, signal }: { limit?: number; signal?: AbortSignal } = {}) => {
+  const batchFilePaths = (keys: SelectionKey[], { limit = Number.POSITIVE_INFINITY, signal }: { limit?: number; signal?: AbortSignal } = {}) => {
     const loaded = new Map(assetsRef.current.map(item => [item.id, item]))
     const pathOf = pagesSnapshot()?.pathOf
-    const stackOf = stackOfCard()
-    const units: DragOutUnit[] = ids.map(id => {
-      const stack = stackOf(id)
-      return stack ? { kind: "stack", stackId: stack } : { kind: "asset", path: loaded.get(id)?.image_path || pathOf?.get(id) || "" }
+    const units: DragOutUnit[] = keys.map(key => {
+      const target = parseKey(key)
+      return target.kind === "stack" ? target : { kind: "asset", path: loaded.get(target.id)?.image_path || pathOf?.get(target.id) || "" }
     })
     return stackFilePaths(units, signal, limit)
   }
@@ -3752,28 +3696,37 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   // Group assignment for a batch: plain cards in one request, each stack card
   // through the stack's own endpoint (all members follow). The outcome counts
   // one per stack, like a plain card.
-  const assignBatchToGroup = async (targetProject: string, ids: string[], name: string) => {
-    const { plainIds, stackIds } = splitSelectionStacks(ids)
+  const assignBatchToGroup = async (targetProject: string, keys: SelectionKey[], name: string, frozen?: GalleryScope) => {
+    const { plainIds, stackIds } = splitSelectionStacks(keys)
     const assignStacks = async () => {
       let failed = 0
       let firstError = ""
+      const outOfScopeIds: string[] = []
       for (const id of stackIds) {
-        try { await assignStackToGroup(targetProject, id, name) } catch (error) { failed += 1; firstError ||= errorMessage(error, language) }
+        try { await assignStackToGroup(targetProject, id, name, frozen) } catch (error) {
+          if (isTargetOutOfScope(error)) outOfScopeIds.push(id)
+          else { failed += 1; firstError ||= errorMessage(error, language) }
+        }
       }
-      return { succeeded: stackIds.length - failed, failed, firstError }
+      return { succeeded: stackIds.length - failed - outOfScopeIds.length, failed, firstError, outOfScopeIds }
     }
     const [plain, stacks] = await Promise.all([
-      plainIds.length ? setAssetsGroup(targetProject, plainIds, name) : Promise.resolve({ succeeded: 0, failed: 0, firstError: "" }),
+      setAssetsGroup(targetProject, plainIds, name, frozen),
       assignStacks(),
     ])
     return {
       succeeded: plain.succeeded + stacks.succeeded,
       failed: plain.failed + stacks.failed,
       firstError: plain.firstError || stacks.firstError,
+      outOfScopeIds: [...plain.outOfScopeIds, ...stacks.outOfScopeIds],
       stackCount: stackIds.length,
     }
   }
-  const clearSelectionAndReload = () => { clearSelection(); refreshNavigation() }
+  const expandSelection = async (targetProject: string, keys: SelectionKey[], frozen?: GalleryScope) => {
+    const members = new Map(await Promise.all(splitSelectionStacks(keys).stackIds.map(async id =>
+      [id, await listStackMemberIds(targetProject, id)] as const)))
+    return expandTargets(keys, members, frozen)
+  }
   // ─── Card dragging (task 146): press a card and move ≥8px to drag. Drop on
   // ─── another card to build/join a stack (6s undo), on a sidebar group row /
   // ─── 待整理 to regroup, leave the window to hand off to the system drag, or
@@ -3827,15 +3780,9 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     // is a marquee, owned by onGridPointerDown.
     if (!cardIsSelected(pressedId)) return
     const insideStack = Boolean(stackId)
-    // The whole selection drags in the root gallery and inside a stack alike
-    // (task 308): in the root each stack card stands for its whole stack
-    // (never just its cover), inside a stack the selected members drag out and
-    // reorder as one block. A single (or implicit) selection still drags that
-    // one card alone — dragIdsForCard returns [pressedId] for it, and a press
-    // on an unselected card never reaches here (task 155).
-    const dragIds = dragIdsForCard(new Set(selectionIds), pressedId)
-    const stackOf = stackOfCard()
-    const stackIds = insideStack ? [] : [...new Set(dragIds.map(stackOf).filter(Boolean))]
+    const keys = galleryKeys()
+    if (!keys.length || !keys.includes(keyOfCard(a, insideStack))) return
+    const { plainIds: dragIds, stackIds } = splitSelectionStacks(keys)
     const nativeController = createNativeDragController({
       api: desktopAPI(),
       onError: () => notify("无法将素材拖到其他应用"),
@@ -3860,7 +3807,8 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       pointerId: event.pointerId,
       startX: event.clientX, startY: event.clientY,
       lastX: event.clientX, lastY: event.clientY,
-      pressedId, dragIds, stackIds, insideStack,
+      pressedId, dragIds, stackIds, insideStack, keys, scope: galleryScope(keys),
+      viewKey: viewKeyRef.current, cursor: nextCursorRef.current,
       dragging: false, awaitingPaths: false, frame: null, pathsOverLimit,
       nativeController, membersAbort: null, membersPromise: null,
     }
@@ -3880,7 +3828,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     if (drag.membersPromise || !drag.stackIds.length || !drag.nativeController.supported()) return
     const abort = new AbortController()
     drag.membersAbort = abort
-    drag.membersPromise = batchFilePaths(drag.dragIds, { limit: NATIVE_DRAG_MAX_FILES, signal: abort.signal })
+    drag.membersPromise = batchFilePaths(drag.keys, { limit: NATIVE_DRAG_MAX_FILES, signal: abort.signal })
     drag.membersPromise.catch(() => {})
   }
   const handOffToNativeDrag = (drag: CardDragGesture, event: PointerEvent): boolean => {
@@ -3956,7 +3904,8 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     if (!cardId) { setCardDrop(null); return }
     // A drag carrying stacks merges into the card under it (task 196), but
     // never into one of its own cards.
-    if (drag.stackIds.length && drag.dragIds.includes(cardId)) { setCardDrop(null); return }
+    const dropKey = currentIndex().keyById.get(cardId)
+    if (!dropKey || heldOutsideRef.current.has(cardId) || drag.keys.includes(dropKey)) { setCardDrop(null); return }
     if (drag.insideStack) {
       // Reorder insertion line; no line while over the dragged cards. With a
       // search term or an incomplete view the drag only serves the hand-off.
@@ -3994,7 +3943,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       const pressed = assetsRef.current.find(item => item.id === drag.pressedId)
       setCardDragGhost({
         src: pressed?.thumbnail_url || "",
-        count: dragGhostCount({ assetIds: drag.dragIds }),
+        count: drag.keys.length,
       })
     }
     if (handOffToNativeDrag(drag, event)) return
@@ -4012,9 +3961,9 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     const completed = drag.dragging && !drag.awaitingPaths
     const drop = dropRef.current
     const side = sideDropRef.current
-    const gesture: CardDragFinish = { dragIds: [...drag.dragIds], pressedId: drag.pressedId, stackIds: [...drag.stackIds], insideStack: drag.insideStack }
+    const gesture: CardDragFinish = drag
     cancelCardDrag(drag)
-    if (!completed) return
+    if (!completed || gesture.viewKey !== viewKeyRef.current || !cardsLiveNow()) return
     suppressCardDragClickRef.current = true
     cardDragFinishRef.current(drop, side, gesture)
   }
@@ -4056,34 +4005,11 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       window.removeEventListener("pointerdown", press, true)
     }
   }, [])
-  const runStackUndo = async (undo: StackUndoPlan | null) => {
-    if (!undo) return
+  const runStackUndo = async (plan: StackDropUndoPlan) => {
     try {
-      if (undo.kind === "dissolve-stack") await dissolveStack(undo.project, undo.stackId)
-      else if (undo.kind === "remove-from-stack") await removeAssetsFromStack(undo.project, undo.stackId, undo.assetIds)
-      else if (undo.kind === "stack-drop") {
-        await runStackDropUndo(undo.plan, {
-          moveAssetsToStack,
-          createStack,
-          renameStack,
-          reorderStack,
-          listStackMemberIds,
-          dissolveStack,
-        })
-      } else {
-        // Unmerge: loosen everything the merge moved, then rebuild each
-        // dragged stack with its old order, cover (first member) and name.
-        if (undo.createdStackId) await dissolveStack(undo.project, undo.createdStackId)
-        else if (undo.movedIds.length) {
-          const loosened = await moveAssetsToStack(undo.project, undo.movedIds, null)
-          if (loosened.failed) throw new Error(loosened.firstError || "undo failed")
-        }
-        for (const source of undo.sources) {
-          if (source.memberIds.length < 2) continue
-          const rebuilt = await createStack(undo.project, source.memberIds, source.memberIds[0])
-          if (source.name && rebuilt.name !== source.name) await renameStack(undo.project, rebuilt.id, source.name)
-        }
-      }
+      await runStackDropUndo(plan, {
+        moveAssetsToStack, createStack, renameStack, reorderStack, listStackMemberIds, dissolveStack,
+      })
       notify("已撤销")
       refreshCurrentView()
     } catch {
@@ -4109,124 +4035,32 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       finally { cardDragMutationRef.current = false }
       return
     }
-    const groupName = side.kind === "group" ? side.name : ""
-    cardDragMutationRef.current = true
-    try {
-      if (gesture.dragIds.length === 1 && gesture.stackIds.length === 1) {
-        await assignStackToGroup(project, gesture.stackIds[0], groupName)
-        notify(groupName ? fillNamed("已将堆叠移到「{group}」", { group: groupName }) : "已将堆叠移出分组")
-      } else if (gesture.stackIds.length) {
-        // A selection with stacks: every stack moves whole, plain cards as
-        // themselves; the count is one per card, like the menu's batch.
-        const outcome = await assignBatchToGroup(project, gesture.dragIds, groupName)
-        if (!outcome.succeeded) { notify(groupName ? fillNamed("无法将素材移到「{group}」", { group: groupName }) : "无法将素材移出分组"); return }
-        notify(outcome.failed
-          ? (groupName
-              ? (outcome.succeeded === 1
-                  ? fillNamed("已将 1 项移到「{group}」，{failed} 项无法移动", { group: groupName, failed: outcome.failed })
-                  : fillNamed("已将 {count} 项移到「{group}」，{failed} 项无法移动", { count: outcome.succeeded, group: groupName, failed: outcome.failed }))
-              : (outcome.succeeded === 1
-                  ? fillNamed("已将 1 项移出分组，{failed} 项无法移出", { failed: outcome.failed })
-                  : fillNamed("已将 {count} 项移出分组，{failed} 项无法移出", { count: outcome.succeeded, failed: outcome.failed })))
-          : groupName
-            ? (outcome.succeeded === 1
-                ? fillNamed("已将 1 项移到「{group}」", { group: groupName })
-                : fillNamed("已将 {count} 项移到「{group}」", { count: outcome.succeeded, group: groupName }))
-            : (outcome.succeeded === 1
-                ? "已将 1 项移出分组"
-                : fillNamed("已将 {count} 项移出分组", { count: outcome.succeeded })))
-      } else {
-        const outcome = await setAssetsGroup(project, gesture.dragIds, groupName)
-        if (!outcome.succeeded) { notify(groupName ? fillNamed("无法将素材移到「{group}」", { group: groupName }) : "无法将素材移出分组"); return }
-        notify(groupName
-          ? (outcome.succeeded === 1
-              ? fillNamed("已将 1 个素材移到「{group}」", { group: groupName })
-              : fillNamed("已将 {count} 个素材移到「{group}」", { count: outcome.succeeded, group: groupName }))
-          : (outcome.succeeded === 1
-              ? "已将 1 个素材移出分组"
-              : fillNamed("已将 {count} 个素材移出分组", { count: outcome.succeeded })))
-      }
-      applySelection([], "")
-      scheduleSync()
-    } catch (error) { notify(errorMessage(error, language)) }
-    finally { cardDragMutationRef.current = false }
+    await assignSelectionToGroup(side.kind === "group" ? side.name : "", gesture.keys, project, gesture.scope, true)
   }
-  // Task 196: a drag carrying stacks merges. Onto a stack card, every
-  // dragged stack's members (each in its own order) and the plain cards join
-  // after the target's own members; the target keeps its name and cover.
-  // Onto a plain card, they all form a new stack with that card as cover.
-  // The server dissolves a stack once it is moved empty.
-  const runStackMergeDrop = async (drop: CardDropTarget, gesture: CardDragFinish) => {
-    if (!drop.cardId || gesture.dragIds.includes(drop.cardId)) return
-    const targetAsset = assetsRef.current.find(item => item.id === drop.cardId)
-    if (!targetAsset) return
-    const originProject = targetAsset.project_id || project
-    const stackOfCard = new Map<string, { id: string; name: string }>()
-    for (const item of assetsRef.current) {
-      if (item.stack?.id && gesture.dragIds.includes(item.id)) stackOfCard.set(item.id, { id: item.stack.id, name: item.stack.name || "" })
-    }
-    cardDragMutationRef.current = true
-    try {
-      const stackIds = [...new Set([...stackOfCard.values()].map(stack => stack.id))]
-      const membersOf = new Map(await Promise.all(stackIds.map(async id => [id, await listStackMemberIds(originProject, id)] as const)))
-      const { movedIds, sources } = planStackMerge(gesture.dragIds, stackOfCard, membersOf)
-      const targetStack = targetAsset.stack?.id ? targetAsset.stack : null
-      if (targetStack) {
-        const outcome = await moveAssetsToStack(originProject, movedIds, targetStack.id)
-        if (!outcome.succeeded) { notify("无法合并堆叠"); return }
-        const moved = movedIds.filter(id => !outcome.failedIds.includes(id))
-        const undo: StackUndoPlan = { kind: "unmerge", project: originProject, movedIds: moved, sources }
-        notifyWithAction(outcome.failed
-          ? fillNamed("已将 {count} 个素材合并到堆叠，{failed} 个无法合并", { count: outcome.succeeded, failed: outcome.failed })
-          : targetStack.name
-            ? fillNamed("已将 {count} 个素材合并到堆叠「{name}」", { name: targetStack.name, count: moved.length })
-            : fillNamed("已将 {count} 个素材合并到堆叠", { count: moved.length }), {
-          label: tr("撤销"),
-          run: () => { void runStackUndo(undo) },
-        })
-      } else {
-        // A new stack only takes loose assets: free the dragged stacks' members
-        // first (their stacks dissolve), then stack everything on the target.
-        const sourceIds = sources.flatMap(source => source.memberIds)
-        const loosened = await moveAssetsToStack(originProject, sourceIds, null)
-        if (loosened.failed) {
-          notify("无法合并堆叠")
-          scheduleSync()
-          return
-        }
-        const ids = [drop.cardId, ...movedIds]
-        const stack = await createStack(originProject, ids, drop.cardId)
-        const undo: StackUndoPlan = { kind: "unmerge", project: originProject, movedIds: [], sources, createdStackId: stack.id }
-        notifyWithAction(ids.length === 1 ? tr("已堆叠 1 个素材") : fillNamed("已堆叠 {count} 个素材", { count: ids.length }), {
-          label: tr("撤销"),
-          run: () => { void runStackUndo(undo) },
-        })
-      }
-      applySelection([], "")
-      scheduleSync()
-    } catch (error) { notify(errorMessage(error, language)); scheduleSync() }
-    finally { cardDragMutationRef.current = false }
-  }
+  // One drop verifies both ends before moving any member. Detaching the
+  // source first would invalidate its own scope and lose the undo history.
   const runRootStackDrop = async (drop: CardDropTarget, gesture: CardDragFinish) => {
-    if (gesture.stackIds.length) { void runStackMergeDrop(drop, gesture); return }
-    if (!drop.cardId || gesture.dragIds.includes(drop.cardId)) return
-    // Dropping a multi-selection back onto one of its own members is a common
-    // tiny mouse-jitter path — treat it as a no-op instead of surprising the
-    // user with a new stack.
-    const targetAsset = assetsRef.current.find(item => item.id === drop.cardId)
-    if (!targetAsset) return
-    // The undo closes over the project the drop ran in, even if the user has
-    // switched away by the time the button is pressed.
-    const originProject = targetAsset.project_id || project
+    const target = assetsRef.current.find(item => item.id === drop.cardId)
+    if (!target || gesture.keys.includes(keyOfCard(target, false)) || heldOutsideRef.current.has(target.id)) return
+    const originProject = project
     cardDragMutationRef.current = true
     try {
-      const result = await dropAssetsOnCard(originProject, gesture.dragIds, drop.cardId)
+      const { ids, scope } = await expandSelection(originProject, gesture.keys, gesture.scope)
+      if (!scope || !ids.length || ids.includes(drop.cardId)) { notify("所选素材已不在当前视图"); scheduleSync(); return }
+      const result = await dropSelection(originProject, ids, drop.cardId, target.stack?.id, scope)
+      const skipped = result.outOfScopeIds?.length ?? 0
       if (result.mode === "noop" || !result.movedAssetIds.length) {
-        notify("素材已在此堆叠中")
+        notify(result.failed ? withSkipped("无法合并堆叠", skipped) : skipped ? "所选素材已不在当前视图" : "素材已在此堆叠中")
       } else {
         const movedCount = result.movedAssetIds.length
         let message = ""
-        if (result.mode === "joined") {
+        if (result.failed) {
+          message = fillNamed("已将 {count} 个素材合并到堆叠，{failed} 个无法合并", { count: movedCount, failed: result.failed })
+        } else if (result.mode === "joined" && gesture.stackIds.length) {
+          message = result.stack?.name
+            ? fillNamed("已将 {count} 个素材合并到堆叠「{name}」", { count: movedCount, name: result.stack.name })
+            : fillNamed("已将 {count} 个素材合并到堆叠", { count: movedCount })
+        } else if (result.mode === "joined") {
           const hasFromOtherStack = result.sources.some(s => s.movedAssetIds.length > 0)
           if (hasFromOtherStack) {
             message = result.stack?.name
@@ -4239,27 +4073,26 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
           const totalCount = result.stack?.count ?? (movedCount + 1)
           message = totalCount === 1 ? tr("已堆叠 1 个素材") : fillNamed("已堆叠 {count} 个素材", { count: totalCount })
         }
-        const plan = planStackDropUndo(originProject, result)
+        message = withSkipped(message, skipped)
+        const plan = result.undoUnsafe ? null : planStackDropUndo(originProject, result)
         if (plan) {
-          const undo: StackUndoPlan = { kind: "stack-drop", plan }
           notifyWithAction(message, {
             label: tr("撤销"),
-            run: () => { void runStackUndo(undo) },
+            run: () => { void runStackUndo(plan) },
           })
         } else {
           notify(message)
         }
       }
-      applySelection([], "")
+      if (gesture.viewKey === viewKeyRef.current && result.movedAssetIds.length) selectIds([], "")
       scheduleSync()
     } catch (error) {
-      notify(errorMessage(error, language))
-      scheduleSync()
+      scopeError(error)
     } finally {
       cardDragMutationRef.current = false
     }
   }
-  const runReorderDrop = async (drop: CardDropTarget, gesture: { dragIds: string[] }) => {
+  const runReorderDrop = async (drop: CardDropTarget, gesture: CardDragFinish) => {
     if (!drop.cardId || gesture.dragIds.includes(drop.cardId) || !stackReorderAllowed()) return
     // Nothing visible would move (and no dragged member is off the loaded
     // pages): skip the request.
@@ -4282,7 +4115,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     const generation = loadGenerationRef.current
     const cursorAtRequest = nextCursorRef.current
     try {
-      const moved = await moveStackMembers(project, stackId, gesture.dragIds, drop.cardId, drop.placement, cursorAtRequest)
+      const moved = await moveStackMembers(project, stackId, gesture.dragIds, drop.cardId, drop.placement, cursorAtRequest, { ...gesture.scope, loadedThrough: gesture.cursor })
       // Local echo of the server's answer, through the same order keys the
       // live sync merges. The answer describes the loaded window as it was
       // at the request (its page cursor): it applies only while that window
@@ -4314,7 +4147,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       // was written. The live sync brings the list up to date.
       if ((error as { code?: string })?.code === "STACK_MOVE_STALE") {
         notify("堆叠内容已变化，请重新拖动。")
-      } else notify(errorMessage(error, language))
+      } else notify(isTargetOutOfScope(error) ? "所选素材已不在当前视图" : errorMessage(error, language))
       scheduleSync()
     } finally { cardDragMutationRef.current = false }
   }
@@ -4447,7 +4280,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         else if (deleting) setDeleting(false)
         else if (stackDissolveConfirm) setStackDissolveConfirm(null)
         else if (stackTrashConfirm) setStackTrashConfirm(null)
-        else if (permanentDeleteIds) setPermanentDeleteIds(null)
+        else if (permanentDeleteIds) cancelPermanentDelete()
         else if (emptyTrashConfirm) setEmptyTrashConfirm(false)
         else if (menu) setMenu(null)
         // Fullscreen sits above the viewer in the chain: Esc first leaves the
@@ -4462,9 +4295,9 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         // A user selection clears first. Inside a stack without one, Esc
         // leaves the stack — a plain goTo, so 后退 can come back to it. Only
         // the app's implicit focus falls through to being cleared.
-        else if (selectedIds.length || (selected && selected !== implicitFocusRef.current)) applySelection([], "")
+        else if (selection.keys.length || (selection.focus && selection.focus !== implicitFocusRef.current)) selectIds([], "")
         else if (stackId && !isEditableTarget(e.target)) goTo({ stackId: "", stackName: "" })
-        else applySelection([], "")
+        else selectIds([], "")
       }
       // Find works from inside a text field too (the desktop menu's Find is
       // the same key and arrives through onMenuSearch instead).
@@ -4528,8 +4361,8 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       // the viewer, Settings, a menu or a dialog is up, and for a batch.
       if (plainKey && galleryIdle && (e.key === "ArrowLeft" || e.key === "ArrowRight" || e.key === "ArrowUp" || e.key === "ArrowDown")) {
         const grid = gridRef.current
-        const current = selectionRef.current.selected || asset?.id || ""
-        if (!grid || !current || selectionRef.current.selectedIds.length > 1) return
+        const current = selectionRef.current.selected || assets[0]?.id || ""
+        if (!grid || !current || selectionRef.current.keys.length > 1) return
         // Neighbours come from the layout model, not from the cards that happen
         // to be mounted: in a windowed list the next card (or the whole next
         // row) may not exist in the DOM yet when keys arrive back to back.
@@ -4558,8 +4391,8 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         // Arrow navigation scrolls the gallery itself: a position hold still
         // waiting for its frame must not pull the view back afterwards.
         pendingHoldRef.current = null
-        anchorIdRef.current = next
-        applySelection([], next)
+        anchorKeyRef.current = cardIndex.keyById.get(next) ?? ""
+        selectIds([], next)
         // The ring and the keyboard focus move together: Space or Enter right
         // after an arrow press acts on the card the ring shows.
         const nextIndex = assets.findIndex(item => item.id === next)
@@ -4584,7 +4417,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         if (target?.closest("button, a, [role='menuitem']") && !target.closest("[data-asset-id]")) return
         const action = galleryKeyAction(e, {
           viewIsLibrary: true,
-          hasSelection: selectionRef.current.selectedIds.length > 1,
+          hasSelection: selectionRef.current.keys.length > 1,
           targetIsTextEntry: false,
           insideStack: Boolean(stackId),
           currentAsset: asset ? { stackId: asset.stack?.id } : null,
@@ -4606,8 +4439,8 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       }
       if (
         (e.key === "Delete" || e.key === "Backspace") &&
-        !settings && !deleting && selectionIds.length > 0 && active !== "回收站"
-        && (preview || selectedIds.length > 0 || selected !== implicitFocusRef.current)
+        !settings && !deleting && active !== "回收站"
+        && (preview || (galleryKeys().length && (selectionRef.current.keys.length || selectionRef.current.focus !== implicitFocusRef.current)))
       )
         // Same entry as the menu's 移至回收站: 不再提醒 skips the dialog.
         requestDelete()
@@ -4617,7 +4450,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       if (copyKey && (e.key === "c" || e.key === "C")) {
         if (overlaysUp || cardDragRef.current || active === "回收站") return
         if (window.getSelection()?.toString()) return
-        if (!selectionIds.length && !preview) return
+        if (!preview && !galleryKeys().length) return
         e.preventDefault()
         copySelection()
         return
@@ -4663,7 +4496,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       if (pinterestActive) return copyPinterestSelection(event)
       if (active === "回收站" || !cardsLiveNow()) return
       if (window.getSelection()?.toString()) return
-      if (!selectionIds.length && !preview) return
+      if (!preview && !galleryKeys().length) return
       event.preventDefault()
       copySelection()
     }
@@ -4684,7 +4517,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       window.removeEventListener("cut", onCut)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [settings, deleting, menu, viewerFullscreen, assets, asset, stackId, active, language, selectedIds, selected, selectionIds, preview, skipConfirm, renameNoticeOpen, schemaNoticeOpen, authorizationActive,
+  }, [settings, deleting, menu, viewerFullscreen, assets, asset, stackId, active, language, selection, selected, detail, learnTab, requestedViewKey, preview, skipConfirm, renameNoticeOpen, schemaNoticeOpen, authorizationActive,
     groupRename, stackRename, groupMerge, groupCreateWithSelection, groupDeleteConfirm, groupStats, stackDissolveConfirm, stackTrashConfirm, emptyTrashConfirm, permanentDeleteIds, canvasOpen,
     learningLibraryCreate, learningLibraryRename, learningLibraryDeleteConfirm])
   // Fullscreen belongs to the open viewer, never outlives it: the back button,
@@ -5179,9 +5012,9 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   }
   // The inspector's heart acts on the inspected card; a card menu passes the
   // card it was opened on.
-  const toggleFavorite = () => toggleFavoriteOf(asset)
-  const toggleFavoriteOf = async (target: MosaAsset | undefined) => {
-    if (!target || !cardsLiveNow()) return
+  const toggleFavorite = async () => { if (asset) await toggleFavoriteOf(asset) }
+  const toggleFavoriteOf = async (target: MosaAsset) => {
+    if (!cardsLiveNow()) return
     const epoch = textEpochRef.current
     try {
       const updated = await toggleAssetFavorite(target.project_id, target.id)
@@ -5191,6 +5024,29 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       if (epoch === textEpochRef.current) setAssets(old => old.map(a => a.id === updated.id ? mergeDetailAnswer(a, updated) : a))
       scheduleSync()
     } catch (error) { notify(errorMessage(error, language)) }
+  }
+  // Favorites mark pictures, not stacks: a stack card in the batch passes the
+  // heart to the member it shows, still checked as part of that stack.
+  const favoriteSelection = async (targetProject: string, keys: SelectionKey[], favorite: boolean, frozen: GalleryScope) => {
+    const shown = new Map(Object.entries(frozen.coverOf ?? {}).map(([stack, cover]) => [stack, [cover]]))
+    const { ids, scope } = expandTargets(keys, shown, frozen)
+    try {
+      const outcome = await setAssetsFavorite(targetProject, ids, favorite, scope)
+      if (noneProcessed(outcome, favorite ? "无法收藏素材" : "无法取消收藏")) return
+      clearSelection()
+      const { succeeded: count, failed } = outcome
+      if (failed || outcome.outOfScopeIds.length) {
+        const message = favorite
+          ? failed
+            ? count === 1 ? "已收藏 1 个素材，{failed} 个无法收藏" : "已收藏 {count} 个素材，{failed} 个无法收藏"
+            : count === 1 ? "已收藏 1 个素材" : "已收藏 {count} 个素材"
+          : failed
+            ? count === 1 ? "已取消收藏 1 个素材，{failed} 个无法取消收藏" : "已取消收藏 {count} 个素材，{failed} 个无法取消收藏"
+            : count === 1 ? "已取消收藏 1 个素材" : "已取消收藏 {count} 个素材"
+        notify(withSkipped(fillNamed(message, { count, failed }), outcome.outOfScopeIds.length))
+      }
+      scheduleSync()
+    } catch (error) { scopeError(error) }
   }
   // The open viewer's picture is leaving the list it pages through (trashed,
   // restored out of the trash, permanently deleted). Resolves to the picture
@@ -5238,7 +5094,10 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   // selection collapses onto it: a delete from the viewer is about one
   // picture, so no batch picked earlier (⌘A inside the viewer, say) stays
   // armed for the next Delete.
-  const selectViewerPicture = (successor: string) => applySelection([], successor)
+  const selectViewerPicture = (successor: string) => {
+    pinnedPictureRef.current = ""
+    selectIds([], successor)
+  }
   // What an operation's answer may touch: only the project and view it began
   // in. Once either has changed, the answer leaves the list, the selection and
   // the viewer alone (the live sync owns the new view).
@@ -5272,19 +5131,20 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         // The viewer paged onto another removed picture meanwhile: step from there.
         const target = shownNow.id === shownBefore?.id ? successor : viewerSuccessorAfterRemoval(startIds, shownNow.id, gone).id
         if (target) selectViewerPicture(target)
-        else { applySelection([], ""); setPreview(false); closed = true }
+        else { selectIds([], ""); setPreview(false); closed = true }
       }
-    } else applySelection([], gone.has(selectionRef.current.selected) ? "" : selectionRef.current.selected)
+    } else {
+      const { selected: focused, keys } = selectionRef.current
+      if (gone.has(focused) || keys.length) selectIds([], gone.has(focused) ? "" : focused)
+    }
     return { applied: true, closed }
   }
-  const remove = async (targetIds: string[], resolved = false) => {
-    // The ids were fixed when the delete was requested (the menu's batch, the
-    // selection a key press found, or the ones the dialog names). The
-    // selection is bound to its view, so it is a legitimate batch target even
-    // when it spans pages that are not loaded into the grid. `resolved` ids
-    // already hold every stack member: the dialog counted exactly these.
-    const selection = targetIds
-    if (!selection.length) return
+  const remove = async (target: ExpandedTarget, stackOnly = false) => {
+    // The ids were fixed when the delete was requested, with every stack
+    // already expanded: the dialog counted exactly these. A target picked in
+    // the gallery is not carried out from inside the viewer, nor the reverse.
+    const { ids } = target
+    if (!ids.length || Boolean(target.inViewer) !== previewRef.current) return
     // From the viewer, a delete starts only on a picture that is on screen and
     // only while no other viewer operation is waiting for its answer; the
     // operation then holds the viewer until it has decided where it goes.
@@ -5299,25 +5159,12 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     let closedViewer = false
     // The undo restores against the project the deletion ran in, even if the
     // user has switched projects by the time the button is pressed.
-    const originProject = asset?.project_id ?? project
+    const originProject = scope.project
     try {
-      // A stack card in the selection stands for the whole stack: trash every
-      // member (as the single-stack menu does), so undo restores all of them.
-      let ids = [...new Set(selection)]
-      if (!resolved) {
-        const { plainIds, stackIds } = splitSelectionStacks(selection)
-        const memberIds = (await Promise.all(stackIds.map(id => listStackMemberIds(originProject, id)))).flat()
-        ids = [...new Set([...plainIds, ...memberIds])]
-      }
-      const outcome = await moveAssetsToTrash(originProject, ids)
+      const outcome = await moveAssetsToTrash(originProject, ids, target.scope)
       setDeleting(false)
-      if (!outcome.succeeded) {
-        notify("无法将素材移到回收站")
-        return
-      }
-      // Only rows the server confirmed leave the grid; a partial chunk
-      // failure keeps the rest selectable and says so.
-      const movedIds = ids.filter(id => !outcome.failedIds.includes(id))
+      if (noneProcessed(outcome, stackOnly ? "无法将堆叠移到回收站" : "无法将素材移到回收站")) return
+      const movedIds = confirmedIds(ids, outcome)
       const moved = new Set(movedIds)
       // A note typed for an image that is now in the Trash is not kept, and a
       // retry offered for it no longer writes.
@@ -5329,11 +5176,14 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       closedViewer = (await settleRemoval(moved, startIds, scope)).closed
       // A partial failure still offers undo for the rows that did move. The
       // toast rides over the viewer when it stays open, so undo stays in reach.
-      notifyWithAction(outcome.failed
+      const message = outcome.failed
         ? (movedIds.length === 1
             ? fillNamed("已将 1 个素材移到回收站，{failed} 个无法移动", { failed: outcome.failed })
             : fillNamed("已将 {count} 个素材移到回收站，{failed} 个无法移动", { count: movedIds.length, failed: outcome.failed }))
-        : (movedIds.length === 1 ? tr("已将 1 个素材移到回收站") : fillNamed("已将 {count} 个素材移到回收站", { count: movedIds.length })), {
+        : stackOnly && !outcome.outOfScopeIds.length
+          ? fillNamed(movedIds.length === 1 ? "已将堆叠及其中 1 个素材移到回收站" : "已将堆叠及其中 {count} 个素材移到回收站", { count: movedIds.length })
+          : fillNamed(movedIds.length === 1 ? "已将 1 个素材移到回收站" : "已将 {count} 个素材移到回收站", { count: movedIds.length })
+      notifyWithAction(withSkipped(message, outcome.outOfScopeIds.length), {
         label: tr("撤销"),
         run: () => { void undoTrashMove(originProject, movedIds) },
       }, 6000, previewRef.current && !closedViewer)
@@ -5368,10 +5218,10 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   // that is not loaded — so a selection with stacks is resolved first and the
   // dialog opens only with the exact number. Its target (ids and wording) is
   // fixed here: later changes to the selection or the list do not move it.
-  const openDeleteConfirm = (ids: string[]) => {
+  const openDeleteConfirm = (target: ExpandedTarget) => {
     const names = new Map(assets.map(card => [card.id, { name: card.name }]))
-    setDeleteTargetIds(ids)
-    setDeleteSubjectNow(deleteSubject(ids, names))
+    setDeleteTarget(target)
+    setDeleteSubjectNow(deleteSubject(target.ids, names))
     setDeleting(true)
   }
   // In the viewer the three entries (toolbar, Delete key, menu) belong to the
@@ -5396,10 +5246,10 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         return
       }
     }
-    await remove(deleteTargetIds, true)
+    await remove(deleteTarget)
   }
-  const requestDelete = (targetIds?: string[]) => {
-    const { asset: viewerShown, blocked } = viewerEntryTarget(targetIds)
+  const requestDelete = (menuTarget?: MenuTarget, stackOnly = false) => {
+    const { asset: viewerShown, blocked } = viewerEntryTarget(menuTarget ? [menuTarget.assetId] : undefined)
     if (blocked) return
     setMenu(null)
     // A card menu that is still on its way must not open over the dialog.
@@ -5407,55 +5257,51 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     const request = ++deleteRequestRef.current
     deleteViewerRef.current = viewerShown ? { session: viewerSessionRef.current, assetId: viewerShown.id } : null
     if (!cardsLiveNow()) return
-    const ids = viewerShown ? [viewerShown.id]
-      : targetIds?.length ? [...targetIds] : [...logicalSelection(selectionRef.current.selectedIds, selectionRef.current.selected)]
-    if (!ids.length) return
-    const { plainIds, stackIds } = splitSelectionStacks(ids)
+    const inViewer = Boolean(viewerShown)
+    const keys = viewerShown ? [viewerKeyOf(viewerShown)] : menuTarget?.keys ?? galleryKeys()
+    if (!keys.length) return
+    const frozen = viewerShown ? viewerScope(keys[0]) : menuTarget?.scope ?? galleryScope(keys)
+    const { plainIds, stackIds } = splitSelectionStacks(keys)
     if (!stackIds.length) {
-      if (skipConfirm) void remove(ids)
-      else openDeleteConfirm(ids)
+      const target = { ids: plainIds, scope: frozen, inViewer }
+      if (skipConfirm) void remove(target)
+      else openDeleteConfirm(target)
       return
     }
     const moment = currentMenuMoment()
     void (async () => {
       try {
-        const members = new Map<string, string[]>()
-        await Promise.all(stackIds.map(async id => { members.set(id, await listStackMemberIds(project, id)) }))
+        const expanded = { ...await expandSelection(project, keys, frozen), inViewer }
         // A newer request, another view or another selection voids this one.
-        if (request !== deleteRequestRef.current || !menuTargetStillValid(moment, currentMenuMoment())) return
-        const expanded = expandDeleteTargets(plainIds, stackIds, members)
+        if (request !== deleteRequestRef.current || !menuTargetStillValid(moment, currentMenuMoment()) || previewRef.current !== inViewer) return
         // A stack that lists no members (emptied elsewhere) leaves nothing to
         // delete: say so instead of opening a "0 items" confirmation.
-        if (!expanded.length) { notify(language === "zh" ? "没有可删除的素材" : "Nothing to delete"); return }
-        openDeleteConfirm(expanded)
-      } catch (error) { notify(errorMessage(error, language)) }
+        if (!expanded.ids.length) { notify("没有可删除的素材"); scheduleSync(); return }
+        if (stackOnly) setStackTrashConfirm(expanded)
+        else openDeleteConfirm(expanded)
+      } catch (error) { scopeError(error) }
     })()
   }
   // Restore the selection (or just the focused asset when nothing else is
   // selected) back into the library; confirmed rows leave the trash view.
-  const restoreSelection = async (targetIds?: string[], clicked?: MosaAsset) => {
+  const restoreSelection = async (ids: string[], inViewer: boolean, frozen?: GalleryScope) => {
     // The viewer restores the picture it shows, not the batch picked before it opened.
-    const { asset: viewerShown, blocked } = viewerEntryTarget(targetIds)
-    if (blocked) return
-    const ids = viewerShown ? [viewerShown.id]
-      : targetIds?.length ? [...targetIds] : selectionIds.length ? [...selectionIds] : asset ? [asset.id] : []
-    if (!ids.length) return
+    const { asset: viewerShown, blocked } = viewerEntryTarget(ids)
+    if (blocked || !ids.length || inViewer !== Boolean(viewerShown)) return
     const op = viewerShown ? beginViewerOp(viewerShown.id) : null
     const scope = removalScope()
     const startIds = assetsRef.current.map(item => item.id)
     try {
-      const outcome = await restoreAssets(clicked?.project_id ?? asset?.project_id ?? project, ids)
+      const outcome = await restoreAssets(scope.project, ids, frozen)
       setMenu(null)
-      const restored = new Set(ids.filter(id => !outcome.failedIds.includes(id)))
-      // Restored out of the trash view: the viewer steps to the picture that
-      // takes its place, like a delete does.
-      if (viewerShown) { if (restored.size) await settleRemoval(restored, startIds, scope) }
-      else applySelection([], "")
+      if (noneProcessed(outcome, "无法恢复素材")) return
+      const restored = new Set(confirmedIds(ids, outcome))
+      await settleRemoval(restored, startIds, scope)
       notifyBatchOutcome(restored.size, outcome.failed, {
         single: "已恢复 1 个素材", multi: "已恢复 {count} 个素材",
         partialSingle: "已恢复 1 个素材，{failed} 个无法恢复", partialMulti: "已恢复 {count} 个素材，{failed} 个无法恢复",
         allFailed: "无法恢复素材",
-      })
+      }, outcome.outOfScopeIds.length)
       scheduleSync()
     } catch (error) { notify(errorMessage(error, language)) }
     finally { endViewerOp(op) }
@@ -5474,8 +5320,9 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   // video is released first.
   const confirmPermanentDelete = async () => {
     const ids = permanentDeleteIds || []
-    setPermanentDeleteIds(null)
-    if (!ids.length) return
+    cancelPermanentDelete()
+    if (!ids.length || !permanentTarget || Boolean(permanentTarget.inViewer) !== previewRef.current) return
+    if (previewRef.current && viewerSessionRef.current !== permanentTarget.session) return
     let viewerShown: MosaAsset | null = null
     if (previewRef.current) {
       const entry = viewerEntryTarget(ids)
@@ -5488,16 +5335,16 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     let released = false
     try {
       if (viewerShown?.mediaKind === "video") { released = true; await releaseViewerMedia(viewerShown.id) }
-      const outcome = await permanentlyDeleteAssets(scope.project, ids)
-      if (!outcome.succeeded) { notify("无法永久删除素材"); return }
-      const deleted = new Set(ids.filter(id => !outcome.failedIds.includes(id)))
+      const outcome = await permanentlyDeleteAssets(scope.project, ids, permanentTarget.scope)
+      if (noneProcessed(outcome, "无法永久删除素材")) return
+      const deleted = new Set(confirmedIds(ids, outcome))
       for (const id of deleted) assetNoteDrafts.forget(scope.project, id)
       await settleRemoval(deleted, startIds, scope)
       notifyBatchOutcome(deleted.size, outcome.failed, {
         single: "已永久删除 1 个素材", multi: "已永久删除 {count} 个素材",
         partialSingle: "已永久删除 1 个素材，{failed} 个无法删除", partialMulti: "已永久删除 {count} 个素材，{failed} 个无法删除",
         allFailed: "无法永久删除素材",
-      })
+      }, outcome.outOfScopeIds.length)
       scheduleSync()
     } catch (error) { notify(errorMessage(error, language)) }
     finally {
@@ -5514,7 +5361,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         ? tr("1 个素材无法永久删除，将稍后重试")
         : fillNamed("{count} 个素材无法永久删除，将稍后重试", { count: failedCount }))
       else notify("已清空回收站")
-      applySelection([], "")
+      selectIds([], "")
       // Every card on screen was in the Trash: whatever draft they carried goes with them.
       for (const gone of assetsRef.current) assetNoteDrafts.forget(gone.project_id, gone.id)
       setAssets([])
@@ -5585,23 +5432,22 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   // Menu commands pass their frozen targets. Keyboard and native clipboard
   // events use the displayed picture in the viewer, even after Select All.
   // Only gallery cards expand a stack to the files of all its members.
-  const copySelection = (ids = selectionIds, clicked?: MosaAsset) => {
+  const copySelection = (keys = galleryKeys(), clicked?: MosaAsset) => {
     const target = preview ? clicked ?? viewerShownAsset() : clicked
     if (preview && !target) return
     cutIdsRef.current = []
-    if (target && (preview || ids.length === 1) && !desktopAPI()?.writeClipboardFiles) void copyImage(target)
+    if (target && (preview || keys.length === 1) && !desktopAPI()?.writeClipboardFiles) void copyImage(target)
     else if (preview && target) void copyFiles(limit => stackFilePaths([{ kind: "asset", path: target.image_path }], undefined, limit))
-    else void copyFiles(limit => batchFilePaths(ids, { limit }))
+    else void copyFiles(limit => batchFilePaths(keys, { limit }))
   }
-  const cutSelection = (frozenIds?: string[]) => {
-    let ids = frozenIds ?? selectionIds
-    if (preview && !frozenIds) {
-      const shown = viewerShownAsset()
-      if (!shown) return false
-      ids = [shown.id]
-    }
-    if (active === "回收站" || !ids.length || splitSelectionStacks(ids).stackIds.length) return false
-    cutIdsRef.current = [...ids]
+  const cutSelection = (target?: MenuTarget) => {
+    const shown = preview ? viewerShownAsset() : null
+    if (preview && !shown) return false
+    const keys = target?.keys ?? (shown ? [viewerKeyOf(shown)] : galleryKeys())
+    const { plainIds: ids, stackIds } = splitSelectionStacks(keys)
+    if (active === "回收站" || !ids.length || stackIds.length) return false
+    cutIdsRef.current = ids
+    cutOriginRef.current = { project, scope: shown ? undefined : target?.scope ?? galleryScope(keys) }
     notify(ids.length === 1 ? tr("已剪切 1 个素材") : fillNamed("已剪切 {count} 个素材", { count: ids.length }))
     return true
   }
@@ -5659,7 +5505,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     link.click()
     link.remove()
   }
-  const revealAssetPath = async (target: MosaAsset | null = asset) => {
+  const revealAssetPath = async (target: MosaAsset | null = asset ?? null) => {
     if (!target) return
     try {
       await openLibraryFolder(target.image_path, true)
@@ -5745,14 +5591,16 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     if (!cardsLiveNow()) return
     const request = ++menuRequestRef.current
     const inViewer = previewRef.current
+    const clickedKey = inViewer ? viewerKeyOf(clicked) : keyOfCard(clicked, Boolean(stackId))
+    // The viewer's menu is about the picture on screen alone.
+    const keys = inViewer ? [clickedKey] : logicalSelection(selectionRef.current)
     const frozenTarget = captureMenuTarget({
-      project, ...currentMenuMoment(), clickedId: clicked.id,
-      // The viewer's menu is about the picture on screen alone.
-      selectionIds: !inViewer && selectedIds.includes(clicked.id) ? batchIds : [clicked.id],
+      project, ...currentMenuMoment(), clickedId: clicked.id, clickedKey, keys,
+      inViewer, scope: inViewer ? viewerScope(clickedKey) : galleryScope(keys),
     })
-    const ids = frozenTarget.ids
+    const count = frozenTarget.keys.length
     let offerCanvas = false
-    if (VERSION_CANVAS_ENTRY && scope !== "trash" && ids.length === 1) {
+    if (VERSION_CANVAS_ENTRY && scope !== "trash" && count === 1) {
       const shown = historyForAsset(generationHistory, clicked.id)
       const inspected = secondaryLoadRef.current
       if (shown) {
@@ -5774,15 +5622,16 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         if (request !== menuRequestRef.current || !menuTargetStillValid(frozenTarget, currentMenuMoment())) return
       }
     }
-    const loaded = assets.filter(entry => ids.includes(entry.id))
+    const selectedKeys = new Set(frozenTarget.keys)
+    const loaded = assets.filter(entry => selectedKeys.has(keyOfCard(entry, Boolean(stackId))))
     const ctx: MenuContext = {
       target: "asset",
       inViewer,
       scope: active === "回收站" ? "trash" : "all",
-      selectionCount: ids.length,
-      selectionHasStacks: splitSelectionStacks(ids).stackIds.length > 0,
-      anyGrouped: ids.length > 1
-        ? loaded.some(entry => Boolean(entry.group)) || loaded.length !== ids.length
+      selectionCount: count,
+      selectionHasStacks: splitSelectionStacks(frozenTarget.keys).stackIds.length > 0,
+      anyGrouped: count > 1
+        ? loaded.some(entry => Boolean(entry.group)) || loaded.length !== count
         : Boolean(clicked.group),
       favorite: Boolean(clicked.favorite),
       insideStackId: stackId || null,
@@ -5829,7 +5678,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       learningLibraries: learningLibraryMenuEntries(),
     }
     const entries = translateMenuEntries(buildContextMenu(ctx), 0)
-    setMenu({ x, y, entries, target: "stack", selectionCount: 0, stackId: stack.id, stackName: stack.name || cardName, stackCount: stack.count, frozen: { target: { project, ...currentMenuMoment(), assetId: "", ids: [] } } })
+    setMenu({ x, y, entries, target: "stack", selectionCount: 0, stackId: stack.id, stackName: stack.name || cardName, stackCount: stack.count, frozen: { target: { project, ...currentMenuMoment(), assetId: selectionRef.current.selected, keys: [stackKey(stack.id)], scope: galleryScope([stackKey(stack.id)]) } } })
   }
 
   const openBlankMenu = (x: number, y: number) => {
@@ -5866,7 +5715,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     const entries = translateMenuEntries(buildContextMenu(ctx), 0)
     // An empty builder result (stack surfaces inside the trash) opens nothing.
     if (!entries.length) return
-    setMenu({ x, y, entries, target: ctx.target, selectionCount: 0, stackId, stackName, stackCount: assets.length, frozen: { target: { project, ...currentMenuMoment(), assetId: "", ids: [] } } })
+    setMenu({ x, y, entries, target: ctx.target, selectionCount: 0, stackId, stackName, stackCount: assets.length, frozen: { target: { project, ...currentMenuMoment(), assetId: "", keys: [], scope: galleryScope([]) } } })
     if (!clipboardImportable || !api) return
     const token = ++blankMenuTokenRef.current
     api.clipboardImportable!().then(importable => {
@@ -6038,7 +5887,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   const applyLearnFilter = (next: LearningFilter | null) => {
     suppressLearnAutoFocusRef.current = true
     setLearnFilter(next)
-    applySelection([], "")
+    selectIds([], "")
   }
   // 顶栏名字点一下就地改名：回车或失焦保存、Esc 取消；规则和失败提示同重命名。
   const commitLearnLibraryName = () => {
@@ -6063,8 +5912,8 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   // 页签时本 effect 仍会在下一次选择变化时重置回跟随选择。
   useEffect(() => {
     learnTabUserSetRef.current = false
-    setLearnTab(selected ? "details" : "guide")
-  }, [selected])
+    setLearnTab(selected || multi ? "details" : "guide")
+  }, [selected, multi])
 
   // Shared paste: ⌘V and both menu paste entries move the cut ids into the
   // target stack, or back out to loose assets when the target is null.
@@ -6072,11 +5921,15 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     const ids = [...new Set(cutIdsRef.current)]
     if (!ids.length) return
     cutIdsRef.current = []
-    moveAssetsToStack(project, ids, targetStackId)
+    const origin = cutOriginRef.current
+    cutOriginRef.current = null
+    if (!origin || origin.project !== project) { notify("无法粘贴素材"); return }
+    moveAssetsToStack(project, ids, targetStackId, origin.scope)
       .then(outcome => {
-        if (!outcome.succeeded) { notify("无法粘贴素材"); return }
+        if (noneProcessed(outcome, "无法粘贴素材")) return
+        const report = (text: string) => notify(withSkipped(text, outcome.outOfScopeIds.length))
         if (outcome.failed) {
-          notify(targetStackId
+          report(targetStackId
             ? (outcome.succeeded === 1
                 ? fillNamed("已将 1 个素材移到堆叠，{failed} 个无法移动", { failed: outcome.failed })
                 : fillNamed("已将 {count} 个素材移到堆叠，{failed} 个无法移动", { count: outcome.succeeded, failed: outcome.failed }))
@@ -6084,7 +5937,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
                 ? fillNamed("已将 1 个素材移出堆叠，{failed} 个无法移出", { failed: outcome.failed })
                 : fillNamed("已将 {count} 个素材移出堆叠，{failed} 个无法移出", { count: outcome.succeeded, failed: outcome.failed })))
         } else {
-          notify(targetStackId
+          report(targetStackId
             ? (outcome.succeeded === 1 ? tr("已将 1 个素材移到堆叠") : fillNamed("已将 {count} 个素材移到堆叠", { count: outcome.succeeded }))
             : (outcome.succeeded === 1 ? tr("已将 1 个素材移出堆叠") : fillNamed("已将 {count} 个素材移出堆叠", { count: outcome.succeeded })))
         }
@@ -6095,52 +5948,57 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
 
   // Batch group assignment for the asset menu (add via submenu, remove, and
   // the trash menu's flat add-to-group, which still needs the sidebar group).
-  const assignSelectionToGroup = (name: string, ids: string[], targetProject: string) => {
-    if (!ids.length) return
-    assignBatchToGroup(targetProject, ids, name)
-      .then(outcome => {
-        if (!outcome.succeeded) { notify(name ? fillNamed("无法将素材移到「{group}」", { group: name }) : "无法将素材移出分组"); return }
-        setSelectedIds([])
-        notify(outcome.failed
-          ? (name
-              ? (outcome.succeeded === 1
-                  ? fillNamed("已将 1 个素材移到「{group}」，{failed} 个无法移动", { group: name, failed: outcome.failed })
-                  : fillNamed("已将 {count} 个素材移到「{group}」，{failed} 个无法移动", { count: outcome.succeeded, group: name, failed: outcome.failed }))
-              : (outcome.succeeded === 1
-                  ? fillNamed("已将 1 个素材移出分组，{failed} 个无法移出", { failed: outcome.failed })
-                  : fillNamed("已将 {count} 个素材移出分组，{failed} 个无法移出", { count: outcome.succeeded, failed: outcome.failed })))
-          : (name
-              ? (outcome.succeeded === 1
-                  ? fillNamed("已将 1 个素材移到「{group}」", { group: name })
-                  : fillNamed("已将 {count} 个素材移到「{group}」", { count: outcome.succeeded, group: name }))
-              : (outcome.succeeded === 1
-                  ? "已将 1 个素材移出分组"
-                  : fillNamed("已将 {count} 个素材移出分组", { count: outcome.succeeded }))))
-        scheduleSync()
-      })
-      .catch(error => notify(errorMessage(error, language)))
+  const assignSelectionToGroup = async (name: string, keys: SelectionKey[], targetProject: string, frozen?: GalleryScope, drag = false) => {
+    if (!keys.length) return
+    if (drag) cardDragMutationRef.current = true
+    try {
+      const outcome = await assignBatchToGroup(targetProject, keys, name, frozen)
+      const { succeeded: count, failed, stackCount } = outcome
+      if (noneProcessed(outcome, name ? fillNamed("无法将素材移到「{group}」", { group: name }) : "无法将素材移出分组")) return
+      if (drag) clearBatchSelection()
+      else clearSelection()
+      const params = { group: name, count, failed }
+      const message = stackCount && keys.length === 1
+        ? name ? fillNamed("已将堆叠移到「{group}」", params) : "已将堆叠移出分组"
+        : stackCount && drag
+          ? name
+            ? fillNamed(failed ? "已将 {count} 项移到「{group}」，{failed} 项无法移动" : "已将 {count} 项移到「{group}」", params)
+            : fillNamed(failed ? "已将 {count} 项移出分组，{failed} 项无法移出" : "已将 {count} 项移出分组", params)
+          : name
+            ? fillNamed(failed
+              ? count === 1 ? "已将 1 个素材移到「{group}」，{failed} 个无法移动" : "已将 {count} 个素材移到「{group}」，{failed} 个无法移动"
+              : count === 1 ? "已将 1 个素材移到「{group}」" : "已将 {count} 个素材移到「{group}」", params)
+            : fillNamed(failed
+              ? count === 1 ? "已将 1 个素材移出分组，{failed} 个无法移出" : "已将 {count} 个素材移出分组，{failed} 个无法移出"
+              : count === 1 ? "已将 1 个素材移出分组" : "已将 {count} 个素材移出分组", params)
+      notify(withSkipped(message, outcome.outOfScopeIds.length))
+      scheduleSync()
+    } catch (error) { scopeError(error) }
+    finally { if (drag) cardDragMutationRef.current = false }
   }
 
   // 标为已整理 (task 304): plain cards plus every member of each stack card,
   // whatever their state. The toast undo turns off only the curated flags this
   // call turned on. The grid loses the cards through the
   // library change event, so only the navigation counts refresh here.
-  const markSorted = async (targetProject: string, plainIds: string[], stackIds: string[]) => {
+  const markSorted = async (target: MenuTarget) => {
+    const targetProject = target.project
     try {
-      const members = await Promise.all(stackIds.map(id => listStackMemberIds(targetProject, id)))
-      const ids = [...new Set([...plainIds, ...members.flat()])]
-      if (!ids.length) return
-      const { outcome, newlyOrganizedIds } = await setAssetsCurated(targetProject, ids, true)
-      if (!outcome.succeeded) { notify("无法标为已整理"); return }
+      const { ids, scope } = await expandSelection(targetProject, target.keys, target.scope)
+      if (!ids.length) { notify("所选素材已不在当前视图"); scheduleSync(); return }
+      const { outcome, newlyOrganizedIds } = await setAssetsCurated(targetProject, ids, true, scope)
+      if (noneProcessed(outcome, "无法标为已整理")) return
       clearBatchSelection()
-      const text = outcome.failed
+      const text = withSkipped(outcome.failed
         ? fillNamed("已将 {count} 个素材标为已整理，{failed} 个无法标记", { count: outcome.succeeded, failed: outcome.failed })
-        : "已标为已整理"
+        : outcome.outOfScopeIds.length
+          ? fillNamed(outcome.succeeded === 1 ? "已将 1 个素材标为已整理" : "已将 {count} 个素材标为已整理", { count: outcome.succeeded })
+          : "已标为已整理", outcome.outOfScopeIds.length)
       if (newlyOrganizedIds.length) {
         notifyWithAction(text, { label: tr("撤销"), run: () => { void undoMarkSorted(targetProject, newlyOrganizedIds) } })
       } else notify(text)
       scheduleSync()
-    } catch (error) { notify(errorMessage(error, language)) }
+    } catch (error) { scopeError(error) }
   }
   const undoMarkSorted = async (targetProject: string, ids: string[]) => {
     try {
@@ -6160,10 +6018,13 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     // The menu acts on what it was opened for. A view or selection that moved
     // since then voids it (the effect above normally closed it already).
     const frozen = target.frozen
-    if (frozen && !menuTargetStillValid(frozen.target, currentMenuMoment())) return
-    const ids = frozen && frozen.target.ids.length ? [...frozen.target.ids] : [...batchIds]
-    // The card that was right-clicked (asset menus only).
-    const clicked = frozen?.asset ?? asset
+    if (!frozen || !menuTargetStillValid(frozen.target, currentMenuMoment())) return
+    const { keys, scope: frozenScope, project: origin } = frozen.target
+    const inViewer = Boolean(frozen.target.inViewer)
+    if (inViewer !== previewRef.current) return
+    if (inViewer ? viewerShownAsset()?.id !== frozen.target.assetId : keys.length === 1 && galleryKeys()[0] !== keys[0]) return
+    const { plainIds: ids, stackIds } = splitSelectionStacks(keys)
+    const clicked = frozen.asset
     // Asset menu
     if (id === "open-viewer") { if (clicked) focusAsset(clicked.id); setPreview(true) }
     else if (id === "open-version-canvas") {
@@ -6177,40 +6038,23 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     // asset 即右键那张：onContextMenu 在开菜单前已用 applySelection/focusAsset
     // 把焦点换到被右键的卡（App.tsx 卡片 onContextMenu 处）。
     else if (id === "reveal-in-folder") void revealAssetPath(clicked ?? null)
-    else if (id === "copy-image") copySelection(ids, clicked)
-    else if (id === "cut") cutSelection(ids)
+    else if (id === "copy-image") copySelection(keys, clicked)
+    else if (id === "cut") cutSelection(frozen.target)
     else if (id === "copy-prompt") copyAssetPrompt(clicked)
-    else if (id === "copy-path" && ids.length > 1) void copyPaths(() => batchFilePaths(ids))
+    else if (id === "copy-path" && keys.length > 1) void copyPaths(() => batchFilePaths(keys))
     else if (id === "copy-path") {
       if (!clicked) return
       writeText(clicked.image_path || clicked.image_url).then(() => notify("已复制路径")).catch(() => notify("无法复制路径"))
     }
-    else if (id === "toggle-favorite") {
-      if (ids.length > 1 && clicked) {
-        const favoriting = !clicked.favorite
-        setAssetsFavorite(clicked.project_id, ids, favoriting)
-          .then(outcome => {
-            if (!outcome.succeeded) { notify(favoriting ? "无法收藏素材" : "无法取消收藏"); return }
-            setSelectedIds([])
-            if (outcome.failed) {
-              notify(outcome.succeeded === 1
-                ? (favoriting
-                    ? fillNamed("已收藏 1 个素材，{failed} 个无法收藏", { failed: outcome.failed })
-                    : fillNamed("已取消收藏 1 个素材，{failed} 个无法取消收藏", { failed: outcome.failed }))
-                : (favoriting
-                    ? fillNamed("已收藏 {count} 个素材，{failed} 个无法收藏", { count: outcome.succeeded, failed: outcome.failed })
-                    : fillNamed("已取消收藏 {count} 个素材，{failed} 个无法取消收藏", { count: outcome.succeeded, failed: outcome.failed })))
-            }
-            scheduleSync()
-          })
-          .catch(error => notify(errorMessage(error, language)))
-      } else void toggleFavoriteOf(clicked)
+    else if (id === "toggle-favorite" && clicked) {
+      if (keys.length > 1 && frozenScope) void favoriteSelection(origin, keys, !clicked.favorite, frozenScope)
+      else void toggleFavoriteOf(clicked)
     }
     else if (id === "add-to-group") {
       // The trash menu keeps the old flat entry: it still needs the group
       // picked in the sidebar.
       if (!group) { notify("请先在侧栏中选择或新建分组"); return }
-      assignSelectionToGroup(group, ids, clicked?.project_id ?? project)
+      assignSelectionToGroup(group, keys, origin, frozenScope)
     }
     else if (id === "add-to-group:create" || id === "stack-add-to-group:create") {
       // Must be matched before the add-to-group: prefix or the ":create"
@@ -6219,15 +6063,12 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       setGroupCreateError("")
       setGroupCreateWithSelection({
         target: forStack ? "stack" : "asset",
-        targetStackId: forStack ? target.stackId : undefined,
-        // The batch the menu was opened on, not whatever is selected when the
-        // dialog is submitted.
-        ids: forStack ? [] : ids,
+        keys, scope: frozenScope,
         draft: `新分组 ${(navigation?.groups.length ?? 0) + 1}`,
       })
     }
-    else if (id.startsWith("add-to-group:")) assignSelectionToGroup(id.slice("add-to-group:".length), ids, clicked?.project_id ?? project)
-    else if (id === "remove-from-group") assignSelectionToGroup("", ids, clicked?.project_id ?? project)
+    else if (id.startsWith("add-to-group:")) assignSelectionToGroup(id.slice("add-to-group:".length), keys, origin, frozenScope)
+    else if (id === "remove-from-group") assignSelectionToGroup("", keys, origin, frozenScope)
     // 任务 459：加入学习库（所选里有堆叠时整叠加入）、移出学习库、三个入口
     // 的「新建学习库…」。三种来源共用同一个对话框，建好接着把来源加进去。
     // :create 必须先于 add-to-learning-library: 前缀匹配（否则 "create" 会被
@@ -6237,7 +6078,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         ? { stackIds: target.stackId ? [target.stackId] : [] }
         : id.startsWith("group-")
           ? { groupName: target.groupName || "" }
-          : (() => { const { plainIds, stackIds } = splitSelectionStacks(ids); return { assetIds: plainIds, stackIds } })()
+          : { assetIds: ids, stackIds }
       setLearningLibraryCreate({
         draft: `新学习库 ${(navigation?.learningLibraries || []).length + 1}`,
         error: "",
@@ -6245,8 +6086,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       })
     }
     else if (id.startsWith("add-to-learning-library:")) {
-      const { plainIds, stackIds } = splitSelectionStacks(ids)
-      void runAddToLearningLibrary(id.slice("add-to-learning-library:".length), { assetIds: plainIds, stackIds })
+      void runAddToLearningLibrary(id.slice("add-to-learning-library:".length), { assetIds: ids, stackIds })
     }
     else if (id === "remove-from-learning-library") {
       if (!learningLibraryId) return
@@ -6258,65 +6098,55 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     else if (id.startsWith("group-add-to-learning-library:")) {
       void runAddToLearningLibrary(id.slice("group-add-to-learning-library:".length), { groupName: target.groupName || "" })
     }
-    else if (id === "mark-sorted") {
-      const { plainIds, stackIds } = splitSelectionStacks(ids)
-      void markSorted(clicked?.project_id || project, plainIds, stackIds)
-    }
+    else if (id === "mark-sorted") void markSorted(frozen.target)
     else if (id === "export") exportAsset(clicked)
-    else if (id === "restore-selection") void restoreSelection(ids, clicked)
+    else if (id === "restore-selection") void restoreSelection(ids, inViewer, frozenScope)
     else if (id === "permanent-delete") {
       if (previewRef.current && !viewerEntryTarget(ids).asset) return
-      setPermanentDeleteIds(ids)
+      setPermanentTarget({
+        ids, inViewer, scope: frozenScope, subject: deleteSubject(ids, new Map(assets.map(card => [card.id, { name: card.name }]))),
+        session: previewRef.current ? viewerSessionRef.current : undefined,
+      })
     }
     else if (id === "empty-trash") {
       if ((navigation?.trash ?? 0) > 0) setEmptyTrashConfirm(true)
     }
-    else if (id === "move-to-trash") requestDelete(ids)
+    else if (id === "move-to-trash") requestDelete(frozen.target)
     else if (id === "remove-from-stack") {
       if (!stackId) return
-      removeAssetsFromStack(project, stackId, ids)
-        .then(() => {
-          notify(ids.length === 1 ? tr("已将 1 个素材移出堆叠") : fillNamed("已将 {count} 个素材移出堆叠", { count: ids.length }))
+      removeAssetsFromStack(origin, stackId, ids, frozenScope)
+        .then(outcome => {
+          if (noneProcessed(outcome, "无法将素材移出堆叠")) return
+          notifyBatchOutcome(outcome.succeeded, outcome.failed, {
+            single: "已将 1 个素材移出堆叠", multi: "已将 {count} 个素材移出堆叠",
+            partialSingle: "已将 1 个素材移出堆叠，{failed} 个无法移出", partialMulti: "已将 {count} 个素材移出堆叠，{failed} 个无法移出",
+            allFailed: "无法将素材移出堆叠",
+          }, outcome.outOfScopeIds.length)
           clearBatchSelection()
           scheduleSync()
         })
-        .catch(error => notify(errorMessage(error, language)))
+        .catch(scopeError)
     }
-    else if (id === "stack-selected") {
-      createStack(project, ids, clicked?.id || ids[0] || "")
+    else if (id === "stack-selected" && !stackIds.length) {
+      createStack(origin, ids, clicked?.id || ids[0] || "", frozenScope)
         .then(() => {
           notify(ids.length === 1 ? tr("已堆叠 1 个素材") : fillNamed("已堆叠 {count} 个素材", { count: ids.length }))
-          applySelection([], "")
+          selectIds([], "")
           scheduleSync()
         })
-        .catch(error => notify(errorMessage(error, language)))
+        .catch(scopeError)
     }
     // Stack menu — every action reads the stack the menu was opened on.
     else if (id === "open-stack") goTo({ stackId: target.stackId, stackName: target.stackName })
     else if (id === "paste-into-stack") pasteCut(target.stackId)
     else if (id === "stack-copy-images") void copyFiles(limit => stackFilePaths([{ kind: "stack", stackId: target.stackId }], undefined, limit))
     else if (id === "stack-copy-paths") void copyPaths(() => stackFilePaths([{ kind: "stack", stackId: target.stackId }]))
-    else if (id.startsWith("stack-add-to-group:")) {
-      const groupName = id.slice("stack-add-to-group:".length)
-      assignStackToGroup(project, target.stackId, groupName)
-        .then(() => {
-          notify(fillNamed("已将堆叠移到「{group}」", { group: groupName }))
-          scheduleSync()
-        })
-        .catch(error => notify(errorMessage(error, language)))
-    }
-    else if (id === "stack-mark-sorted") void markSorted(project, [], [target.stackId])
-    else if (id === "stack-remove-from-group") {
-      assignStackToGroup(project, target.stackId, "")
-        .then(() => {
-          notify("已将堆叠移出分组")
-          scheduleSync()
-        })
-        .catch(error => notify(errorMessage(error, language)))
-    }
+    else if (id.startsWith("stack-add-to-group:")) void assignSelectionToGroup(id.slice("stack-add-to-group:".length), keys, origin, frozenScope)
+    else if (id === "stack-mark-sorted") void markSorted(frozen.target)
+    else if (id === "stack-remove-from-group") void assignSelectionToGroup("", keys, origin, frozenScope)
     else if (id === "rename-stack") setStackRename({ stackId: target.stackId, initialName: target.stackName, draft: target.stackName })
     else if (id === "dissolve-stack") setStackDissolveConfirm({ stackId: target.stackId, stackCount: target.stackCount })
-    else if (id === "stack-move-to-trash") setStackTrashConfirm({ stackId: target.stackId, stackCount: target.stackCount })
+    else if (id === "stack-move-to-trash") requestDelete(frozen.target, true)
     // Blank-area menus
     else if (id === "back-to-library") goTo({ stackId: "", stackName: "" })
     else if (id === "paste") pasteCut(target.target === "stack-blank" ? target.stackId : null)
@@ -6353,7 +6183,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     const switching = active !== "所有素材" || stackId !== destination || Boolean(debouncedQuery) || type !== assetType
     pendingInspectRef.current = switching ? target.id : ""
     goTo({ active: "所有素材", stackId: destination, stackName: name, query: "", assetType: type })
-    if (!switching) applySelection([], target.id)
+    if (!switching) selectIds([], target.id)
   }
   const addToActiveGroup = () => {
     if (!asset) return
@@ -6625,7 +6455,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       if (event.nativeEvent.isComposing) return
       if (spaceDownCardRef.current !== a.id) return
       spaceDownCardRef.current = null
-      if (!cardsLiveNow() || selectionRef.current.selectedIds.length > 1) return
+      if (!cardsLiveNow() || selectionRef.current.keys.length > 1) return
       // The gesture is the press that started it: plain, on this card. A
       // modifier added before the key came up is not part of it.
       selectCard(a.id, { shiftKey: false, metaKey: false, ctrlKey: false })
@@ -6640,7 +6470,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     },
     onDoubleClick: () => {
       if (!cardsLiveNow()) return
-      if (a.stack) {
+      if (!stackId && a.stack) {
         // No selection reset here: the load effect resets the selection on the
         // view change anyway, and leaving this view first records the cover
         // card as the focused one so coming back re-inspects it (task 152).
@@ -6662,10 +6492,11 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       // whole selection. Trash keeps its restore menu, but stack
       // cards stay inert there.
       if (a.stack && active === "回收站") return
-      const inMultiSelection = selectedIds.includes(a.id) && batchIds.length > 1
-      if (!selectedIds.includes(a.id)) applySelection([], a.id)
+      if (heldOutsideRef.current.has(a.id)) return
+      const inMultiSelection = cardIsSelected(a.id) && multi
+      if (!cardIsSelected(a.id)) selectIds([], a.id)
       else focusAsset(a.id)
-      if (a.stack && !inMultiSelection) {
+      if (!stackId && a.stack && !inMultiSelection) {
         openStackMenu(a.stack, a.name, e.clientX, e.clientY)
         return
       }
@@ -6692,7 +6523,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         switchProject={switchProject}
         active={active}
         goTo={goTo}
-        setSelectedIds={setSelectedIds}
+        clearSelection={clearSelection}
         cardDropSide={cardDropSide}
         navigation={navigation}
         expandedSections={expandedSections}
@@ -6727,8 +6558,8 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         navigation={navigation}
         tr={tr} fillNamed={fillNamed} notify={notify} errorMessage={errorMessage}
         goTo={goTo} scheduleSync={scheduleSync} sourceDisplayLabel={sourceDisplayLabel}
-        setAssets={setAssets} setStackName={setStackName} setSelectedIds={setSelectedIds}
-        assignBatchToGroup={assignBatchToGroup}
+        setAssets={setAssets} setStackName={setStackName} clearSelection={clearSelection}
+        assignBatchToGroup={assignBatchToGroup} withSkipped={withSkipped} trashConfirmed={target => void remove(target, true)}
       />
       {/* 任务 459：学习库的填写框 ×2（新建 / 重命名，照分组的历史实现
       .group-dialog）和确认框（照「删除分组」）。重名红字显示在输入框下、
@@ -7247,7 +7078,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       )}
       {/* 任务 459：学习库视图右栏在没有选中图片时也要开着（「手册」页签是空
       的设计手册和学习记录）；别的视图保持原来的 detail && asset 条件。 */}
-      {!(canvasOpen && asset) && detail && !(pinterestActive && !preview) && (LEARNING_LIBRARY_ENTRY && learningLibraryId ? true : Boolean(asset)) && (
+      {!(canvasOpen && asset) && detail && !(pinterestActive && !preview) && (LEARNING_LIBRARY_ENTRY && learningLibraryId ? true : Boolean(asset || multi)) && (
         <aside className="details" inert={staleWithCards}>
           {/* 任务 459：学习库视图里右栏顶部多一行页签「手册」「详情」，别的视图
           没有这行。默认「手册」，选中图片自动切「详情」（effect 跟随选择）；
@@ -7276,7 +7107,12 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
           )}
           {/* 「手册」页签是学习库面板；详情页签没图可看时只剩页签行。「手册」
           面板里的说明文字也兜住「点了详情但还没选图」的空档。 */}
-          {LEARNING_LIBRARY_ENTRY && learningLibraryId && (learnTab === "guide" || !asset) ? (
+          {!preview && multi && !asset && (!learningLibraryId || learnTab === "details") ? (
+            <div className="detail-heading">
+              <strong>{fillNamed("已选择 {count} 项", { count: selection.keys.length })}</strong>
+              <button aria-label={tr("关闭素材详情")} onClick={() => setDetail(false)}><Icon name="inspector" size={16} /></button>
+            </div>
+          ) : LEARNING_LIBRARY_ENTRY && learningLibraryId && (learnTab === "guide" || !asset) ? (
             <LearningLibraryPanel
               tr={tr}
               fillNamed={fillNamed}
@@ -7444,9 +7280,9 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         setSkipConfirm={setSkipConfirm}
         remove={confirmDelete}
         deleteSubject={deleting ? deleteSubjectNow : null}
-        permanentDeleteSubject={permanentDeleteIds ? deleteSubject(permanentDeleteIds, new Map(assets.map(card => [card.id, { name: card.name, stackCount: card.stack?.count }]))) : null}
+        permanentDeleteSubject={permanentTarget?.subject ?? null}
         permanentDeleteIds={permanentDeleteIds}
-        setPermanentDeleteIds={setPermanentDeleteIds}
+        setPermanentDeleteIds={cancelPermanentDelete}
         confirmPermanentDelete={confirmPermanentDelete}
         emptyTrashConfirm={emptyTrashConfirm}
         setEmptyTrashConfirm={setEmptyTrashConfirm}

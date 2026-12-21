@@ -354,7 +354,7 @@ export async function run(ctx) {
     const selectAllInViewer = async () => {
       await keyDown({ key: "a", code: "KeyA", windowsVirtualKeyCode: 65 }, { modifiers: MOD_CTRL_OR_META });
       await keyUp({ key: "a", code: "KeyA", windowsVirtualKeyCode: 65 });
-      await sleep(900); /* e2e-sleep: the select-all runs across pages in the background; nothing on screen reports its end */
+      await waitForValue("window.__mosaLibrarySync.selection().keys.length === 6", "all six viewer targets selected");
     };
     for (const entry of ["key", "toolbar", "menu"]) {
       await scenario(`multi-${entry}`, async () => {
@@ -422,6 +422,10 @@ export async function run(ctx) {
       const expectedPosition = Math.min(stackIndex + 1, rest.length);
       check("stack: counter counts the remaining cards", after.counter === `${expectedPosition} / ${rest.length}`, after.counter);
       check("stack: every member is in the trash", sameSet(await trashIds(), members.map((item) => item.id)), JSON.stringify(await trashIds()));
+      const writes = await writesOf("trash");
+      const scope = writes.length === 1 ? JSON.parse(writes[0].body).scope : null;
+      check("stack: one write, every member verified as part of the shown stack", Boolean(scope)
+        && Object.keys(scope.stackOf || {}).length === 3 && new Set(Object.values(scope.stackOf)).size === 1, JSON.stringify(scope));
       const toast = await toastText();
       check("stack: the toast counts three", toast.includes("已将 3 个素材移到回收站"), toast);
       await closeViewer();

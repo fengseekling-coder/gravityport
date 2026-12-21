@@ -1,3 +1,6 @@
+import { parseKey, type SelectionKey } from "./selection.js"
+import type { GalleryScope } from "./mosa-api"
+
 /**
  * Operation targets. What a gesture acts on is decided when the gesture
  * happens; nothing re-reads "the current selection" later.
@@ -58,7 +61,11 @@ export type MenuTarget = {
   assetId: string
   /** The batch the menu acts on: the whole selection when the clicked card is
    * part of it, otherwise the clicked card alone. */
-  ids: string[]
+  keys: SelectionKey[]
+  /** The view the keys were picked in. Absent for the one picture the viewer shows. */
+  scope?: GalleryScope
+  /** Opened on the viewer's picture: its actions belong to the viewer. */
+  inViewer?: boolean
 }
 
 export function captureMenuTarget(input: {
@@ -66,16 +73,19 @@ export function captureMenuTarget(input: {
   viewKey: string
   selectionRevision: number
   clickedId: string
-  /** The selection as it stands right after the right-click's focus change. */
-  selectionIds: string[]
+  clickedKey: SelectionKey
+  keys: SelectionKey[]
+  scope?: GalleryScope
+  inViewer?: boolean
 }): MenuTarget {
-  const inSelection = input.selectionIds.includes(input.clickedId)
   return {
     project: input.project,
     viewKey: input.viewKey,
     selectionRevision: input.selectionRevision,
     assetId: input.clickedId,
-    ids: inSelection ? [...input.selectionIds] : [input.clickedId],
+    keys: input.keys.includes(input.clickedKey) ? [...input.keys] : [input.clickedKey],
+    scope: input.scope,
+    ...(input.inViewer ? { inViewer: true } : {}),
   }
 }
 
@@ -109,14 +119,23 @@ export function deleteSubject(
  * stack card replaced by every member the server lists for it, duplicates
  * collapsed. The confirmation counts exactly these, and the move sends exactly
  * these, so the number on screen is the number that leaves the library. */
-export function expandDeleteTargets(
-  plainIds: readonly string[],
-  stackIds: readonly string[],
+export type ExpandedTarget = { ids: string[]; scope?: GalleryScope; inViewer?: boolean }
+export function expandTargets(
+  keys: readonly SelectionKey[],
   membersOfStack: ReadonlyMap<string, readonly string[]>,
-): string[] {
-  const ids = new Set<string>(plainIds)
-  for (const stackId of stackIds) {
-    for (const member of membersOfStack.get(stackId) ?? []) ids.add(member)
+  scope?: GalleryScope,
+): ExpandedTarget {
+  const stackOf: Record<string, string> = {}
+  // In selection order: a merge stacks the assets in the order this returns.
+  const ids = new Set<string>()
+  for (const key of keys) {
+    const target = parseKey(key)
+    if (target.kind === "asset") { ids.add(target.id); continue }
+    for (const member of membersOfStack.get(target.stackId) ?? []) {
+      if (ids.has(member)) continue
+      ids.add(member)
+      stackOf[member] = target.stackId
+    }
   }
-  return [...ids]
+  return { ids: [...ids], scope: scope && keys.some(key => parseKey(key).kind === "stack") ? { ...scope, stackOf } : scope }
 }

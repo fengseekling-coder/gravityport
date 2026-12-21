@@ -9,15 +9,16 @@ import { appFragment } from "./helpers/app-fragment.mjs";
 const repositoryRoot = resolve(import.meta.dirname, "..");
 const srcRoot = join(repositoryRoot, "web", "gravityport", "src");
 
-let cardDragModule;
+let cardDragModule, selection;
 let tempRoot;
 before(async () => {
   tempRoot = await mkdtemp(join(tmpdir(), "mosa-gp-card-drag-"));
   const entry = join(srcRoot, "card-drag.ts");
   execFileSync(join(repositoryRoot, "node_modules", ".bin", "tsc"), [
-    entry, "--outDir", tempRoot, "--module", "esnext", "--target", "es2022",
+    entry, join(srcRoot, "selection.ts"), "--outDir", tempRoot, "--module", "esnext", "--target", "es2022",
     "--moduleResolution", "bundler", "--skipLibCheck",
   ], { stdio: "pipe" });
+  selection = await import(join(tempRoot, "selection.js"));
   cardDragModule = await import(join(tempRoot, "card-drag.js"));
 });
 after(async () => {
@@ -228,44 +229,6 @@ describe("stackMemberPaths", () => {
   });
 });
 
-describe("undoPlanForStackDrop", () => {
-  it("plans a dissolve for a newly created stack", () => {
-    assert.deepEqual(
-      cardDragModule.undoPlanForStackDrop({ kind: "created-stack", project: "p", stackId: "s1" }),
-      { kind: "dissolve-stack", project: "p", stackId: "s1" },
-    );
-  });
-
-  it("plans to move out exactly the added ids, never the cover", () => {
-    assert.deepEqual(
-      cardDragModule.undoPlanForStackDrop({
-        kind: "added-to-stack", project: "p", stackId: "s1",
-        addedIds: ["c", "d"], coverId: "cover",
-      }),
-      { kind: "remove-from-stack", project: "p", stackId: "s1", assetIds: ["c", "d"] },
-    );
-  });
-
-  it("excludes the cover id even when it slips into the added ids", () => {
-    assert.deepEqual(
-      cardDragModule.undoPlanForStackDrop({
-        kind: "added-to-stack", project: "p", stackId: "s1",
-        addedIds: ["c", "cover", "d"], coverId: "cover",
-      }),
-      { kind: "remove-from-stack", project: "p", stackId: "s1", assetIds: ["c", "d"] },
-    );
-  });
-
-  it("returns null when nothing would actually be undone", () => {
-    assert.equal(cardDragModule.undoPlanForStackDrop({
-      kind: "added-to-stack", project: "p", stackId: "s1",
-      addedIds: ["cover"], coverId: "cover",
-    }), null);
-    assert.equal(cardDragModule.undoPlanForStackDrop(null), null);
-    assert.equal(cardDragModule.undoPlanForStackDrop({ kind: "created-stack", project: "", stackId: "s1" }), null);
-  });
-});
-
 describe("createNativeDragController", () => {
   it("treats a missing api object as unsupported instead of throwing", () => {
     const controller = cardDragModule.createNativeDragController({ api: undefined, onError: () => {} });
@@ -357,34 +320,24 @@ describe("createNativeDragController", () => {
   });
 });
 
-describe("planStackMerge", () => {
-  const stacks = new Map([["coverA", { id: "sA", name: "甲" }], ["coverB", { id: "sB", name: "" }]]);
-  const members = new Map([["sA", ["coverA", "a2", "a3"]], ["sB", ["coverB", "b2"]]]);
-
-  it("expands stack cards to their members in stack order, plain cards as themselves", () => {
-    assert.deepEqual(cardDragModule.planStackMerge(["coverB", "p1", "coverA"], stacks, members), {
-      movedIds: ["coverB", "b2", "p1", "coverA", "a2", "a3"],
-      sources: [{ name: "", memberIds: ["coverB", "b2"] }, { name: "甲", memberIds: ["coverA", "a2", "a3"] }],
-    });
-  });
-
-  it("records each stack once and drops duplicate ids", () => {
-    assert.deepEqual(cardDragModule.planStackMerge(["coverA", "coverA", "a2"], stacks, members), {
-      movedIds: ["coverA", "a2", "a3"],
-      sources: [{ name: "甲", memberIds: ["coverA", "a2", "a3"] }],
-    });
-  });
-});
-
 it("Shift selects from the same asset after a newer card appears at the front", () => {
-  const selectionRef = { current: { selected: "", selectedIds: [] } };
-  const anchorIdRef = { current: "" };
-  const select = (ids, id, shiftKey) => appFragment("const selectCard =", "// Select-all takes", {
-    assets: ids.map(id => ({ id })), anchorIdRef, selectionRef,
-    applySelection: (selectedIds, selected) => { selectionRef.current = { selectedIds, selected }; },
-    replaceSelection: ids => ids[0], setDetail: () => {},
-  }, "selectCard")(id, { shiftKey });
+  const selectionRef = { current: { focus: "", keys: [] } };
+  const anchorKeyRef = { current: "" };
+  const select = (cards, id, shiftKey) => {
+    const assets = cards.map(card => typeof card === "string" ? { id: card } : card);
+    const cardIndex = selection.indexCards(assets, false);
+    const applySelection = next => { selectionRef.current = next; };
+    appFragment("const selectCard =", "const selectAllLoaded =", {
+      ...selection, assets, anchorKeyRef, selectionRef, cardIndex, stackId: "", heldOutsideRef: { current: new Set() },
+      applySelection, selectIds: (ids, selected) => applySelection(selection.selectionFromCards(ids, selected, cardIndex)),
+      setDetail: () => {},
+    }, "selectCard")(id, { shiftKey });
+    return selection.displaySelection(selectionRef.current, cardIndex).selectedIds;
+  };
   select(["A", "B", "C"], "B", false);
-  select(["D", "A", "B", "C"], "C", true);
-  assert.deepEqual(selectionRef.current.selectedIds, ["B", "C"]);
+  assert.deepEqual(select(["D", "A", "B", "C"], "C", true), ["B", "C"]);
+  const stack = { id: "s" };
+  select([{ id: "B", stack }, "C"], "B", false);
+  assert.deepEqual(select(["B", { id: "D", stack }, "C"], "C", true), ["D", "C"]);
+  assert.deepEqual(selectionRef.current.keys, ["s:s", "a:C"]);
 });

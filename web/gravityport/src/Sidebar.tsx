@@ -16,7 +16,7 @@ export type SidebarProps = {
   switchProject: (next: string) => void
   active: string
   goTo: (partial: Partial<{ active: string; stackId: string; stackName: string; query: string; sortOrder: string; assetType: string }>, options?: { replace?: boolean }) => void
-  setSelectedIds: React.Dispatch<React.SetStateAction<string[]>>
+  clearSelection: () => void
   cardDropSide: { kind: "group"; name: string } | { kind: "ungrouped" } | { kind: "learning-library"; id: string } | null
   navigation: MosaNavigation | null
   expandedSections: boolean[]
@@ -42,7 +42,7 @@ export type SidebarProps = {
 
 export function Sidebar(props: SidebarProps) {
   const {
-    tr, projects, project, switchProject, active, goTo, setSelectedIds, cardDropSide,
+    tr, projects, project, switchProject, active, goTo, clearSelection, cardDropSide,
     navigation, expandedSections, setExpandedSections, createNamedGroup, createLearningLibrary,
     updateReadyLine, restartPending, restartToUpdate, installationId, setSettings,
     preview, settings, importDroppedFiles, openGroupMenu, openLearningLibraryMenu,
@@ -77,7 +77,7 @@ export function Sidebar(props: SidebarProps) {
                   {...(label === "待整理" ? { "data-drop-ungroup": "" } : {})}
                   onClick={() => {
                     goTo({ active: label, stackId: "", stackName: "" })
-                    setSelectedIds([])
+                    clearSelection()
                   }}
                 >
                   {label === "Pinterest" ? <span className="brand-icon" aria-hidden="true" /> : <Icon
@@ -139,7 +139,7 @@ export function Sidebar(props: SidebarProps) {
                   aria-label={tr(g.name)}
                   aria-current={active === g.id ? "page" : undefined}
                   {...(g.id.startsWith("group:") ? { "data-drop-group": g.name } : {})}
-                  onClick={() => { goTo({ active: g.id, stackId: "", stackName: "" }); setSelectedIds([]) }}
+                  onClick={() => { goTo({ active: g.id, stackId: "", stackName: "" }); clearSelection() }}
                   onContextMenu={event => {
                     if (section !== 1) return
                     event.preventDefault()
@@ -193,7 +193,7 @@ export function Sidebar(props: SidebarProps) {
                     aria-label={tr(library.name)}
                     aria-current={active === `learn:${library.id}` ? "page" : undefined}
                     data-drop-learning-library={library.id}
-                    onClick={() => { goTo({ active: `learn:${library.id}`, stackId: "", stackName: "" }); setSelectedIds([]) }}
+                    onClick={() => { goTo({ active: `learn:${library.id}`, stackId: "", stackName: "" }); clearSelection() }}
                     onContextMenu={event => {
                       event.preventDefault()
                       openLearningLibraryMenu(library.id, library.name, event.clientX, event.clientY)

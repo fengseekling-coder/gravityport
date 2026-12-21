@@ -15,7 +15,7 @@
 import { PAGE_WAIT_SOURCE } from "./_shared.mjs";
 
 export const name = "operation-target-delete-count";
-export const description = "103 plain assets + a 3-member stack beyond the first page -> a dialog opened inside the search debounce window closes when the new list lands -> ⌘A then Backspace counts 106 -> confirming trashes exactly 106 (server truth) -> an emptied stack opens no dialog -> members picked inside a stack view count exactly -> a stack edited under an open dialog trashes exactly what was announced";
+export const description = "103 plain assets + a 3-member stack beyond the first page -> a dialog opened inside the search debounce window closes when the new list lands -> ⌘A then Backspace counts 106 -> confirming trashes exactly 106 (server truth) -> an emptied stack opens no dialog -> members picked inside a stack view count exactly -> a stack edited under an open dialog trashes only the announced members still in the stack";
 
 const FILLER = 101;
 const MEMBERS = 3;
@@ -119,16 +119,8 @@ export async function run(ctx) {
       throw new Error(`root selection of a plain card and the shrunken stack counted ${notes2.rootClaimed}, expected ${rootExpected.length} and all of them trashed: ${JSON.stringify({ trashed: [...newlyTrashed] })}`);
     }
     const changingNow = truth([...cases.changing.members, cases.joinerId]);
-    const announced = notes2.changingAnnounced;
-    if (announced === null || announced === undefined) {
-      if (changingNow.size) throw new Error(`the dialog went away but ${changingNow.size} asset(s) were trashed anyway`);
-    } else {
-      if (changingNow.size !== announced) {
-        throw new Error(`the dialog announced ${announced} when confirmed, the Trash received ${changingNow.size}: ${JSON.stringify({ trashed: [...changingNow], members: cases.changing.members, joiner: cases.joinerId })}`);
-      }
-      if (announced === 3 && !sameSet(changingNow, cases.changing.members)) {
-        throw new Error(`the dialog announced the 3 original members, the Trash received other assets: ${JSON.stringify([...changingNow])}`);
-      }
+    if (notes2.changingAnnounced !== 3 || !sameSet(changingNow, cases.changing.members.slice(0, 2))) {
+      throw new Error(`expected only the two original members still in the stack: ${JSON.stringify({ trashed: [...changingNow], cases, notes2 })}`);
     }
     result.stackCases = stackResult;
 
@@ -354,19 +346,14 @@ function stackFlowSource(config) {
     const left = await api('DELETE', '/api/asset-stacks/' + config.changing.stackId + '/assets', { projectId: 'default', assetIds: [config.changing.members[2]] });
     notes.stackEdit = { joined: Boolean(joined && joined.stack), left: JSON.stringify(left).slice(0, 80) };
     checks.stackEditWentThrough = notes.stackEdit.joined;
-    // Either the dialog goes away or its text changes, within a bound; a
-    // dialog that stays as announced is fine too, and judged by what it trashes.
-    const openedText = dialogText();
-    notes.dialogChangedOrClosed = await until(() => !dialog() || dialogText() !== openedText, 3000);
+    // The confirmation freezes the original members. The server excludes the
+    // detached one and the newcomer was never part of this gesture.
+    await waitFor(() => cardById(config.changing.members[2]) && !cardById(config.joinerId), 'the gallery reflects both changes');
     notes.dialogAfterEdit = dialogText();
-    if (dialog()) {
-      notes.changingAnnounced = claimed();
-      buttonNamed(dialog(), '移到回收站').click();
-      await waitFor(() => !dialog(), 'the stack confirmation closed');
-    } else {
-      notes.changingAnnounced = null;
-    }
-    await sleep(0); await sleep(0);
+    notes.changingAnnounced = claimed();
+    checks.changingDialogStillNamesOriginalCount = notes.changingAnnounced === notes.changingOpenedWith;
+    buttonNamed(dialog(), '移到回收站').click();
+    await waitFor(() => !dialog() && toastText().includes('已将 2 个素材移到回收站，1 个已不在当前视图'), 'only two announced members moved and one left the view');
     checks.noDialogLeftOpen = !dialog();
     return { checks, notes };
   })()

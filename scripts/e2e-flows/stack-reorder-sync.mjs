@@ -7,7 +7,7 @@
 // card (not its old index) after a move, the full rendered order equal to the
 // database after the next page loads, and the reading position holding while
 // another window reorders the stack, and the viewer stepping from a member
-// the move answer kept past the loaded window to its real successor.
+// moved past the loaded window by another writer to its real successor.
 import { PAGE_WAIT_SOURCE } from "./_shared.mjs";
 
 export const name = "stack-reorder-sync";
@@ -68,10 +68,14 @@ function pageSource(config) {
     const arrivals = new Map();
     const gate = (part) => { let open; const promise = new Promise((resolve) => { open = resolve; }); gates.set(part, promise); return () => { gates.delete(part); open(); }; };
     const starts = new Map();
+    const moveAnswers = [];
     window.fetch = async (input, init) => {
       const asked = String(input?.url || input);
       for (const [part] of gates) if (typeof part === 'function' ? part(asked) : asked.includes(part)) { starts.set(part, (starts.get(part) || 0) + 1); break; }
       const response = await realFetch(input, init);
+      if (asked.includes('/api/asset-stacks/' + config.stackId + '/move')) {
+        moveAnswers.push({ request: JSON.parse(init.body), status: response.status, result: await response.clone().json() });
+      }
       const url = String(input?.url || input);
       for (const [part, held] of gates) if (typeof part === 'function' ? part(url) : url.includes(part)) { arrivals.set(part, (arrivals.get(part) || 0) + 1); await held; break; }
       return response;
@@ -254,7 +258,7 @@ function pageSource(config) {
       expected = moveBlockRelative(expected, [solo], expected[expected.length - 1], 'after');
       await waitFor(() => syncs() > syncsMark && !cardFor(solo), 'the moved card leaves page one');
       const afterSolo = selection();
-      if (afterSolo.selected === solo || afterSolo.selectedIds.includes(solo)) {
+      if (afterSolo.selected === solo || afterSolo.selectedIds.includes(solo) || afterSolo.keys.includes('a:' + solo)) {
         throw new Error('a card past the loaded window stayed selected: ' + JSON.stringify(afterSolo));
       }
 
@@ -270,10 +274,12 @@ function pageSource(config) {
       await waitForGalleryStable();
       if (!(loadedCount() < config.stackSize)) throw new Error('the cross-page check needs unloaded members, loaded ' + loadedCount());
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', metaKey: true, bubbles: true }));
-      await waitFor(() => selection().selectedIds.length === config.stackSize, 'select-all takes every member across pages');
+      await waitFor(() => selection().keys.length === config.stackSize && expected.every(id => selection().keys.includes('a:' + id))
+        && selection().selectedIds.length === loadedCount(), 'select-all takes every member across pages and highlights only loaded cards');
       const view6 = renderedIds();
       const freed = view6[1];
-      await clickUntil(() => !selection().selectedIds.includes(freed), 'the target card leaves the selection', cardFor(freed), { metaKey: true });
+      await clickUntil(() => selection().keys.length === config.stackSize - 1 && !selection().keys.includes('a:' + freed)
+        && !selection().selectedIds.includes(freed), 'the target card leaves the selection', cardFor(freed), { metaKey: true });
       await waitForGalleryStable();
       const movesBeforeBlocked = requests('/move');
       {
@@ -301,24 +307,41 @@ function pageSource(config) {
       // ── Review-2 M3 / review-4 M3: the move answer lands while the viewer shows the card ──
       // Another window moves B past page one (after the 120th member) while
       // this window's sync is held, so this window still shows B on page one;
-      // dragging A after B puts A past page one as well. The viewer opens on
-      // A before the move answer, keeps it, and → then steps to the member
-      // after A in the server order (the 121st), not to the next page's
-      // first card.
+      // an attempted drop there must now be refused. A real move after a
+      // loaded C still echoes into the viewer. The other window then moves A
+      // past page one, so → must still find its real successor after B.
       await waitForGalleryStable();
       const view5 = renderedIds();
       const cardB = view5[2];
       const cardA = view5[0];
+      const cardC = view5[3];
       const holdSync = gate('/api/library-changes');
       const holdRows = gate('/api/gallery-rows');
       const farAnchor = expected[119];
       await api('/api/asset-stacks/' + config.stackId + '/move', 'POST', { projectId: 'default', assetIds: [cardB], anchorId: farAnchor, placement: 'after' });
       expected = moveBlockRelative(expected, [cardB], farAnchor, 'after');
+      const beforeRejected = moveAnswers.length;
+      await dragOnto(cardA, cardB, 'after');
+      await waitFor(() => moveAnswers.length === beforeRejected + 1, 'the stale drop received an answer');
+      const rejected = moveAnswers.at(-1);
+      if (rejected.status !== 409 || rejected.result.code !== 'TARGET_OUT_OF_SCOPE'
+        || rejected.request.scope?.request?.stackId !== config.stackId || !rejected.request.scope.loadedThrough
+        || rejected.request.scope.loadedThrough !== rejected.request.cursor) {
+        throw new Error('expected rejection at the loaded boundary: ' + JSON.stringify(rejected));
+      }
+      await waitFor(() => /已不在当前视图|no longer in (the|this) view/.test(document.querySelector('.toast')?.textContent || ''), 'the stale drop explains the scope change');
+      if (JSON.stringify(await serverOrder()) !== JSON.stringify(expected)) throw new Error('the rejected drag changed server order');
+      // Place C just inside the cursor while the grid still shows it near
+      // the top. A's echo will land between C and the old boundary member.
+      const boundary = expected[loadedCount() - 2];
+      await api('/api/asset-stacks/' + config.stackId + '/move', 'POST', { projectId: 'default', assetIds: [cardC], anchorId: boundary, placement: 'before' });
+      expected = moveBlockRelative(expected, [cardC], boundary, 'before');
       const holdMove = gate('/move');
       const movesMark = requests('/move');
-      await dragOnto(cardA, cardB, 'after');
-      expected = moveBlockRelative(expected, [cardA], cardB, 'after');
-      await waitFor(() => requests('/move') > movesMark, 'the move request is sent');
+      await dragOnto(cardA, cardC, 'after');
+      expected = moveBlockRelative(expected, [cardA], cardC, 'after');
+      await waitFor(() => requests('/move') > movesMark && arrivals.get('/move') === 1, 'the valid move answer is held');
+      if (JSON.stringify(await serverOrder()) !== JSON.stringify(expected)) throw new Error('the in-window move did not reach the server');
       await waitFor(() => selection().selected === cardA, 'A is the focused card');
       key('Enter');
       await waitFor(() => viewerName() !== '', 'the viewer opens on A');
@@ -330,11 +353,16 @@ function pageSource(config) {
       const viewerIndex = () => Number((document.querySelector('.viewer-title[data-loaded-assets] span')?.textContent || '').split('/')[0].trim() || 0);
       if (viewerIndex() !== 1) throw new Error('A should be the first card before the answer, viewer at ' + viewerIndex());
       holdMove();
-      // The echo lands when A takes its new key: it re-sorts to the end of
-      // the loaded list, still on screen, and the list keeps its size.
-      await waitFor(() => viewerIndex() === countBefore, 'the move echo re-sorts A to the end of the loaded list (viewer at ' + viewerIndex() + ' of ' + countBefore + ')');
+      // B is still in the local order until the held sync lands.
+      await waitFor(() => viewerIndex() === countBefore - 1, 'the move echo re-sorts A just before the boundary member');
       if (viewerName() !== shownName) throw new Error('the move answer pulled the viewer off its picture: ' + shownName + ' -> ' + viewerName());
       if (viewerCount() !== countBefore) throw new Error('the move answer changed the viewer list under it: ' + countBefore + ' -> ' + viewerCount());
+      // A past-window pin retains its local slot. Move the only remaining
+      // row behind it to the front so the pin sits exactly at the page edge.
+      await api('/api/asset-stacks/' + config.stackId + '/move', 'POST', { projectId: 'default', assetIds: [boundary], anchorId: cardC, placement: 'before' });
+      expected = moveBlockRelative(expected, [boundary], cardC, 'before');
+      await api('/api/asset-stacks/' + config.stackId + '/move', 'POST', { projectId: 'default', assetIds: [cardA], anchorId: cardB, placement: 'after' });
+      expected = moveBlockRelative(expected, [cardA], cardB, 'after');
       const syncMark = syncs();
       holdSync();
       holdRows();
