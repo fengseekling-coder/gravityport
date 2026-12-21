@@ -12,7 +12,9 @@ import Database from "better-sqlite3";
 
 import { createSqliteAssetStore, sqliteDatabasePath } from "../lib/sqlite-asset-store.mjs";
 import {
+  applyStackOrder,
   placeBetween,
+  STACK_TAIL_RESERVE,
   STACK_POSITION_BASE,
   STACK_POSITION_GAP,
   STACK_POSITION_QUANTUM,
@@ -76,6 +78,79 @@ function assertKeyChangesJournaled(before, after, changes, label) {
     if (!after.has(id)) assert.ok(listed.has(id), `${label}: ${id} left the stack without a journal record`);
   }
 }
+
+test("A2 review-2 M1: two 700-member moves into one tight gap re-key the movers and a neighbour or two", () => {
+  const db = new Database(":memory:");
+  db.exec("CREATE TABLE asset_stack_members (project_id TEXT, stack_id TEXT, asset_id TEXT, position INTEGER, UNIQUE (project_id, stack_id, position))");
+  const insert = db.prepare("INSERT INTO asset_stack_members VALUES ('p', 's', ?, ?)");
+  const ids = Array.from({ length: 5000 }, (_, index) => `m${String(index).padStart(4, "0")}`);
+  ids.forEach((id, index) => insert.run(id, STACK_POSITION_BASE + STACK_POSITION_GAP * index));
+  const read = () => db.prepare("SELECT asset_id, position FROM asset_stack_members ORDER BY position").all();
+  const move = (order, block, anchorId, placement) => {
+    const moving = new Set(block);
+    const rest = order.filter((id) => !moving.has(id));
+    const at = rest.indexOf(anchorId) + (placement === "after" ? 1 : 0);
+    rest.splice(at, 0, ...block);
+    return rest;
+  };
+  const [a, b] = [ids[1500], ids[1501]];
+  let order = move(ids, ids.slice(-700), b, "before");
+  const first = applyStackOrder(db, "p", "s", order);
+  assert.equal(first.length, 700);
+  order = move(order, order.slice(-700), a, "after");
+  const second = applyStackOrder(db, "p", "s", order);
+  assert.ok(second.length <= 703, `the second move re-keyed ${second.length} members`);
+  const rows = read();
+  assert.deepEqual(rows.map((row) => row.asset_id), order);
+  assert.ok(rows.every((row, index) => row.position % STACK_POSITION_QUANTUM === 0 && (index === 0 || row.position > rows[index - 1].position)));
+  db.close();
+});
+
+test("A2 review-2 M5: the top member keeps the older builds' append band clear, after moves and removals", async (t) => {
+  const { store, raw, newAsset, keys, revision, journalSince } = await fixture(t);
+  const ids = [];
+  for (let index = 0; index < 12; index += 1) ids.push(await newAsset());
+  const stack = await store.createAssetStack("default", ids);
+  const topGap = () => {
+    const values = [...keys(stack.id).values()].sort((a, b) => a - b);
+    return values[values.length - 1] - values[values.length - 2];
+  };
+  // Bisect the gap below B (the second member) again and again, then move a
+  // member to just before the last one: both crowd keys together.
+  let order = (await store.listAssetStackAssets("default", stack.id)).assets.map((asset) => asset.id);
+  const b = order[1];
+  for (let round = 0; round < 6; round += 1) {
+    order = (await store.listAssetStackAssets("default", stack.id)).assets.map((asset) => asset.id);
+    await store.moveAssetStackMembers("default", stack.id, [order[order.length - 1]], b, "before");
+  }
+  for (let round = 0; round < 6; round += 1) {
+    order = (await store.listAssetStackAssets("default", stack.id)).assets.map((asset) => asset.id);
+    await store.moveAssetStackMembers("default", stack.id, [order[2]], order[order.length - 1], "before");
+  }
+  assert.ok(topGap() > STACK_TAIL_RESERVE, `after moves the top gap is ${topGap()}`);
+  // Remove every member after B: B becomes the top, right above a crowd.
+  order = (await store.listAssetStackAssets("default", stack.id)).assets.map((asset) => asset.id);
+  const before = keys(stack.id);
+  const since = revision();
+  await store.removeAssetsFromStack("default", stack.id, order.slice(order.indexOf(b) + 1));
+  assert.ok(topGap() > STACK_TAIL_RESERVE, `after the removal the top gap is ${topGap()}`);
+  assertKeyChangesJournaled(before, keys(stack.id), await journalSince(since), "tail clear");
+  // An older build appends at MAX + k and, on reorder, shifts the visible
+  // members by +1000000 while a trashed one keeps its key. The trashed
+  // appended member most likely to collide sits 1000000 above the second key.
+  const values = [...keys(stack.id).values()].sort((x, y) => x - y);
+  const top = values[values.length - 1];
+  const k = Math.max(1, values[values.length - 2] + 1_000_000 - top);
+  const hidden = await newAsset();
+  raw.prepare("INSERT INTO asset_stack_members (project_id, stack_id, asset_id, position, added_at) VALUES ('default', ?, ?, ?, '2026-01-01T00:00:00.000Z')")
+    .run(stack.id, hidden, top + k);
+  raw.prepare("UPDATE assets SET deleted_at = '2026-01-02T00:00:00.000Z' WHERE project_id = 'default' AND id = ?").run(hidden);
+  assert.doesNotThrow(() => raw.prepare(`
+    UPDATE asset_stack_members SET position = position + 1000000
+    WHERE project_id = 'default' AND stack_id = ?
+      AND asset_id IN (SELECT id FROM assets WHERE project_id = 'default' AND archived = 0 AND deleted_at IS NULL)
+  `).run(stack.id), "the older build's reorder shift collides with nothing");
+});
 
 test("placeBetween keeps keys aligned, ordered and inside the gap", () => {
   assert.deepEqual(placeBetween(-1, Infinity, 3), [STACK_POSITION_BASE, STACK_POSITION_BASE + STACK_POSITION_GAP, STACK_POSITION_BASE + 2 * STACK_POSITION_GAP]);

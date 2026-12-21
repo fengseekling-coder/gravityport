@@ -60,9 +60,20 @@ function pageSource(config) {
     // counts below must not lose entries to it.
     performance.setResourceTimingBufferSize(5000);
     ${PAGE_WAIT_SOURCE}
+    // The app's own requests can be held at their answer (gates), to stage
+    // races deterministically; the flow's reads go around the gates.
+    const realFetch = window.fetch.bind(window);
+    const gates = new Map();
+    const gate = (part) => { let open; const promise = new Promise((resolve) => { open = resolve; }); gates.set(part, promise); return () => { gates.delete(part); open(); }; };
+    window.fetch = async (input, init) => {
+      const response = await realFetch(input, init);
+      const url = String(input?.url || input);
+      for (const [part, held] of gates) if (url.includes(part)) { await held; break; }
+      return response;
+    };
     async function api(path, method, body) {
       const token = sessionStorage.getItem('mosa-client-token') || '';
-      const response = await fetch(path, {
+      const response = await realFetch(path, {
         method: method || 'GET',
         headers: { 'x-mosa-client-token': token, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -93,6 +104,9 @@ function pageSource(config) {
     const centerOf = (el) => { const box = el.getBoundingClientRect(); return { x: box.left + box.width / 2, y: box.top + box.height / 2 }; };
     const requests = (part) => performance.getEntriesByType('resource').filter((entry) => entry.name.includes(part)).length;
     const syncs = () => Number(window.__mosaLibrarySync?.stats()?.syncs || 0);
+    const selection = () => window.__mosaLibrarySync?.selection?.() || { selectedIds: [], selected: '' };
+    const viewerName = () => document.querySelector('.viewer-title[data-loaded-assets] strong')?.textContent || '';
+    const key = (name) => window.dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true }));
     const DRAG_ID = 47;
     const pointer = (target, type, x, y, extra = {}) => target.dispatchEvent(new PointerEvent(type, {
       bubbles: true, cancelable: true, pointerId: DRAG_ID, pointerType: 'mouse', button: 0,
@@ -222,6 +236,56 @@ function pageSource(config) {
       await clickUntil(() => JSON.stringify(selectedIds().slice().sort()) === JSON.stringify(wantedRange.slice().sort()),
         'Shift-click selects from the moved anchor (now first) to the fourth card | selected=' + JSON.stringify(selectedIds()), cardFor(rangeEnd), { shiftKey: true });
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+
+      // ── Review-2 H3: the selected card moves past the loaded window ──
+      // Another window moves the one selected card beyond page one. The
+      // selection must not keep it as a hidden target: the inspector and a
+      // Delete would act on different cards.
+      await waitForGalleryStable();
+      const solo = renderedIds()[5];
+      await clickUntil(() => selectedIds().length === 1 && selectedIds()[0] === solo, 'solo card selected', cardFor(solo));
+      let syncsMark = syncs();
+      await api('/api/asset-stacks/' + config.stackId + '/move', 'POST', { projectId: 'default', assetIds: [solo], anchorId: expected[expected.length - 1], placement: 'after' });
+      expected = moveBlockRelative(expected, [solo], expected[expected.length - 1], 'after');
+      await waitFor(() => syncs() > syncsMark && !cardFor(solo), 'the moved card leaves page one');
+      const afterSolo = selection();
+      if (afterSolo.selected === solo || afterSolo.selectedIds.includes(solo)) {
+        throw new Error('a card past the loaded window stayed selected: ' + JSON.stringify(afterSolo));
+      }
+
+      // ── Review-2 M3: the move answer lands while the viewer shows the card ──
+      // Another window moves B past page one while this window's sync is held,
+      // so this window still shows B on page one; dragging A after B puts A
+      // past page one as well. The viewer opens on A before the move answer.
+      await waitForGalleryStable();
+      const view5 = renderedIds();
+      const cardB = view5[2];
+      const cardA = view5[0];
+      const holdSync = gate('/api/library-changes');
+      const holdRows = gate('/api/gallery-rows');
+      await api('/api/asset-stacks/' + config.stackId + '/move', 'POST', { projectId: 'default', assetIds: [cardB], anchorId: expected[expected.length - 1], placement: 'after' });
+      expected = moveBlockRelative(expected, [cardB], expected[expected.length - 1], 'after');
+      const holdMove = gate('/move');
+      const movesMark = requests('/move');
+      await dragOnto(cardA, cardB, 'after');
+      expected = moveBlockRelative(expected, [cardA], cardB, 'after');
+      await waitFor(() => requests('/move') > movesMark, 'the move request is sent');
+      await waitFor(() => selection().selected === cardA, 'A is the focused card');
+      key('Enter');
+      await waitFor(() => viewerName() !== '', 'the viewer opens on A');
+      const shownName = viewerName();
+      holdMove();
+      await sleep(400);
+      if (viewerName() !== shownName) throw new Error('the move answer pulled the viewer off its picture: ' + shownName + ' -> ' + viewerName());
+      if (!cardFor(cardA) && !renderedIds().length) throw new Error('the list emptied under the viewer');
+      holdSync();
+      holdRows();
+      key('Escape');
+      await waitFor(() => viewerName() === '', 'the viewer closes');
+      await waitFor(async () => JSON.stringify(await serverOrder()) === JSON.stringify(expected), 'server order = A after B, past page one');
+      await waitFor(() => !cardFor(cardA) && !cardFor(cardB), 'A and B leave page one once the viewer closes');
+      await waitForGalleryStable();
+      if (!renderedMatches(expected)) throw new Error('rendered order != server order after the held move');
 
       // ── Load the next page: the whole rendered list equals the server ──
       const scroller = grid();

@@ -173,6 +173,28 @@ describe("reconcileGalleryList", () => {
     assert.deepEqual(result.replacedStackCards, { cover1: "cover2" });
   });
 
+  it("A2 review-2 H4: a new cover past the loaded window is a selection follow, not a viewer follow", () => {
+    const oldCover = card("cover1", { createdAt: "T3", stack: { id: "st1", count: 2, name: "S" } });
+    const plain = card("p", { createdAt: "T2" });
+    const newCover = card("cover2", { createdAt: "T0", stack: { id: "st1", count: 2, name: "S" } });
+    const result = reconcile.reconcileGalleryList([oldCover, plain], response([newCover], { afterCursorRowIds: ["cover2"] }), {
+      requestedIds: ["cover1", "cover2"], affectedStackIds: ["st1"], sort: "newest", stackView: false,
+    });
+    assert.deepEqual(result.cards.map(item => item.id), ["p"]);
+    assert.deepEqual(result.replacedStackCards, {});
+    assert.deepEqual(result.selectionFollow, { cover1: "cover2" });
+  });
+
+  it("A2 review-2 H4: inside a stack view no card follows another", () => {
+    const a = card("a", { createdAt: "T3", stack: { id: "st1", count: 3, name: "S" } });
+    const b = card("b", { createdAt: "T2", stack: { id: "st1", count: 3, name: "S" } });
+    const result = reconcile.reconcileGalleryList([a], response([b]), {
+      requestedIds: ["a", "b"], affectedStackIds: [], sort: "newest", stackView: true,
+    });
+    assert.deepEqual(result.replacedStackCards, {});
+    assert.deepEqual(result.selectionFollow, {});
+  });
+
   it("drops cards of stacks that appear in the response but were not requested", () => {
     const staleCover = card("cover1", { createdAt: "T3", stack: { id: "st1", count: 2, name: "S" } });
     const newCover = card("cover2", { createdAt: "T3", stack: { id: "st1", count: 2, name: "S" } });

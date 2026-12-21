@@ -321,6 +321,9 @@ export type ReconcileResult = {
   /** Same stack, different cover: old card id → new card id, so the open
    * viewer and the selection can follow the stack to its new card. */
   replacedStackCards: Record<string, string>
+  /** Old card id → the card that now stands for the same stack, in or past
+   * the loaded window; what a selection of the old card follows. */
+  selectionFollow: Record<string, string>
 }
 
 /** Merges a gallery-rows response into the loaded window. Cards outside
@@ -356,16 +359,24 @@ export function reconcileGalleryList(
 
   // Same stack, new cover: the old cover card is removed and the fresh row
   // takes its place — record the mapping for the viewer/selection follow.
+  // Inside a stack view every card is a plain member: no cover to swap.
   const replacedStackCards: Record<string, string> = {}
-  for (const card of cards) {
+  // The same mapping for the selection, which also follows a stack whose new
+  // cover lies past the loaded window (the selection keeps it there; the
+  // viewer only follows within the list).
+  const selectionFollow: Record<string, string> = {}
+  const pastRows = (response.rows || []).filter(row => afterCursor.has(row.id))
+  for (const card of stackView ? [] : cards) {
     if (!card.stack?.id || !removeIds.has(card.id)) continue
     if (rowIds.has(card.id)) continue
-    for (const row of freshRows) {
-      if (row.stack?.id === card.stack.id && row.id !== card.id) {
-        replacedStackCards[card.id] = row.id
-        break
-      }
+    const inWindow = freshRows.find(row => row.stack?.id === card.stack?.id && row.id !== card.id)
+    if (inWindow) {
+      replacedStackCards[card.id] = inWindow.id
+      selectionFollow[card.id] = inWindow.id
+      continue
     }
+    const past = pastRows.find(row => row.stack?.id === card.stack?.id && row.id !== card.id)
+    if (past) selectionFollow[card.id] = past.id
   }
 
   // Stable two-way merge: `kept` is already in server order, so each fresh
@@ -397,7 +408,7 @@ export function reconcileGalleryList(
 
   const resultIds = new Set(result.map(card => card.id))
   const removedIds = cards.filter(card => !resultIds.has(card.id)).map(card => card.id)
-  return { cards: result, removedIds, replacedStackCards }
+  return { cards: result, removedIds, replacedStackCards, selectionFollow }
 }
 
 /** A2: the local echo of the user's own move inside a stack. The server

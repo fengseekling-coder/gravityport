@@ -60,6 +60,9 @@ export type LibrarySyncCommit = {
   cards: MosaAsset[]
   removedIds: string[]
   replacedStackCards: Record<string, string>
+  /** Old card id → the card standing for the same stack now (in or past the
+   * loaded window): what the selection follows. */
+  selectionFollow: Record<string, string>
   /** The view total as of this merge; undefined when no rows were fetched. */
   pageTotal: number | null | undefined
   /** The viewed stack's live summary; undefined when no rows were fetched. */
@@ -73,6 +76,9 @@ export type LibrarySyncCommit = {
    * (moved beyond the page cursor): not in `cards`, but a selection of them
    * stays — paging brings them back. */
   pastWindowIds: string[]
+  /** The rows of `pastWindowIds`: a kept selection of them still needs the
+   * card's stack and file path while it is not loaded. */
+  pastWindowRows: MosaAsset[]
   /** Requested ids the server no longer places in this view at all: a
    * selection of them drops even if they were never loaded. */
   leftViewIds: string[]
@@ -114,8 +120,10 @@ export interface LibrarySyncDeps {
 }
 
 export interface LibrarySyncController {
-  /** Fetches the baseline when the view has none yet (first page of a fresh
-   * view must be requested against a known revision). */
+  /** Reads the revision a fresh window load starts from (its first page must
+   * be requested against a known revision). The value stays provisional
+   * until notePageRevision commits the loaded window; a load that fails
+   * leaves no baseline behind. */
   ensureBaseline(project: string): Promise<number | null>
   /** A page arrived. `requestedAtBaseline` stands in for a null revision
    * (the server could not serve a stable snapshot). */
@@ -129,9 +137,11 @@ export interface LibrarySyncController {
     changes?: LibraryChange[]
   }): void
   schedule(): void
-  /** The viewer closed: a pinned card must reconcile against the view it was
-   * kept alive in (it leaves the list if it no longer matches). */
-  releaseViewer(): void
+  /** The viewer closed or moved on: a pinned card it no longer shows must
+   * reconcile against the view it was kept alive in (it leaves the list, or
+   * moves to its place, if it no longer matches there). `keepId` is the
+   * picture the open viewer shows now, which stays pinned. */
+  releaseViewer(keepId?: string): void
   /** The view changed: drop the baseline, the pin and any buffered push. */
   reset(): void
   getBaseline(): number | null
@@ -151,6 +161,10 @@ const MAX_FETCH_IDS = 2000
 const DATA_VERSION_FALLBACK_THROTTLE_MS = 10_000
 const DEFAULT_SETTLE_INTERVAL_MS = 250
 const SETTLE_POLL_CAP = 120
+// A failed release re-check retries on its own (no later push may come):
+// 1 s, 2 s, 4 s … capped at 30 s.
+const RELEASE_RETRY_BASE_MS = 1000
+const RELEASE_RETRY_MAX_MS = 30_000
 
 /** Let React commit pending renders before reading the view snapshot: the
  * provider reads render-bound refs, and a sync triggered by a page commit
@@ -188,14 +202,18 @@ const snapshotIsStale = (view: LibrarySyncView, fresh: LibrarySyncView, mutation
 }
 
 
-/** What a rows answer says about the requested ids beyond the merged list:
- * which still belong to the view past the loaded window, and which left it. */
-function windowVerdicts(requestedIds: readonly string[], rows: MosaGalleryRows | null): { pastWindowIds: string[]; leftViewIds: string[] } {
-  if (!rows) return { pastWindowIds: [], leftViewIds: [] }
-  const pastCursor = new Set(rows.afterCursorRowIds)
-  const pastWindowIds = [...new Set(Object.values(rows.rowByAssetId).filter(id => pastCursor.has(id)))]
-  const leftViewIds = requestedIds.filter(id => rows.rowByAssetId[id] == null)
-  return { pastWindowIds, leftViewIds }
+/** What a rows answer says about the requested ids beyond the merged list.
+ * Rows past the page cursor still belong to the view (paging brings them
+ * back). A requested id with no row of its own left the view as a card: the
+ * server maps every requested id (to itself, or to its stack node), so the
+ * mapping alone proves nothing — only a returned row does. */
+function windowVerdicts(requestedIds: readonly string[], rows: MosaGalleryRows | null): { pastWindowRows: MosaAsset[]; pastWindowIds: string[]; leftViewIds: string[] } {
+  if (!rows) return { pastWindowRows: [], pastWindowIds: [], leftViewIds: [] }
+  const pastCursor = new Set(rows.afterCursorRowIds ?? [])
+  const pastWindowRows = (rows.rows ?? []).filter(row => pastCursor.has(row.id))
+  const rowIds = new Set((rows.rows ?? []).map(row => row.id))
+  const leftViewIds = requestedIds.filter(id => !rowIds.has(id))
+  return { pastWindowRows, pastWindowIds: pastWindowRows.map(row => row.id), leftViewIds }
 }
 
 export function parseRevisionCounter(token: unknown): number | null {
@@ -215,6 +233,10 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
   const settleIntervalMs = deps.settleIntervalMs ?? DEFAULT_SETTLE_INTERVAL_MS
 
   let baseline: number | null = null
+  // The revision read before a window load, held until that load commits: a
+  // load that fails must not leave the old window registered as synced at a
+  // revision it never reached (the journal in between would be skipped).
+  let provisional: number | null = null
   let running = false
   let pendingRerun = false
   let pendingAfterPause = false
@@ -231,6 +253,21 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
   // Ids waiting for their post-viewer-close re-reconciliation (the journal
   // delta for them is already merged; only their own rows need a re-check).
   let pendingRelease: string[] = []
+  let releaseFailures = 0
+  let releaseRetryTimer: unknown = null
+  const clearReleaseRetry = () => {
+    if (releaseRetryTimer != null) clearTimeoutImpl(releaseRetryTimer)
+    releaseRetryTimer = null
+  }
+  const scheduleReleaseRetry = () => {
+    if (releaseRetryTimer != null) return
+    const delay = Math.min(RELEASE_RETRY_MAX_MS, RELEASE_RETRY_BASE_MS * 2 ** Math.min(releaseFailures, 5))
+    releaseFailures += 1
+    releaseRetryTimer = setTimeoutImpl(() => {
+      releaseRetryTimer = null
+      schedule()
+    }, delay)
+  }
   const stats: LibrarySyncStats = { syncs: 0 }
   let lastError = ""
   const noteBaseline = (value: number | null) => {
@@ -246,8 +283,10 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
     pushBuffer = null
     rowsFailures = 0
     pinned.clear()
-    // The full reload re-establishes the baseline from the fresh page.
+    // The full reload re-establishes the baseline from the fresh page; until
+    // it commits, nothing counts as synced.
     noteBaseline(null)
+    provisional = null
     deps.hooks().onFallback(reason, changes)
   }
 
@@ -327,6 +366,8 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
               break
             }
             if (freshMutationNow.pending === 0) {
+              releaseFailures = 0
+              clearReleaseRetry()
               const merged = reconcileGalleryList(view.cards, releaseRows, {
                 requestedIds: releaseIds,
                 affectedStackIds: [],
@@ -345,6 +386,7 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
                 cards: merged.cards,
                 removedIds: merged.removedIds,
                 replacedStackCards: merged.replacedStackCards,
+                selectionFollow: merged.selectionFollow,
                 pageTotal: releaseRows.total,
                 stack: releaseRows.stack,
                 classify: EMPTY_CLASSIFY,
@@ -360,6 +402,10 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
           } catch {
             count("rows-request-errors")
             pendingRelease = [...pendingRelease, ...releaseIds]
+            // Nothing else may come to trigger the re-check: retry on a
+            // timer instead of spinning on the failing request.
+            scheduleReleaseRetry()
+            break
           }
           // 320 返工 1 (A)：release 结束后不要 break，同一轮继续走下面的变更路径。
           // 更新 view 与 mutation，保证随后的变更合并与作废判断基于 release 后的最新快照。
@@ -496,7 +542,7 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
             stackView: Boolean(view.query.stackId),
             pinnedIds: [...prePins],
           })
-          : { cards: [...view.cards], removedIds: [] as string[], replacedStackCards: {} as Record<string, string> }
+          : { cards: [...view.cards], removedIds: [] as string[], replacedStackCards: {} as Record<string, string>, selectionFollow: {} as Record<string, string> }
         const nextIds = reconcile.cards.map(card => card.id)
         // A pin expires once the card matches the view again inside the
         // loaded window (it has a fresh row there); a rowless pinned card —
@@ -547,6 +593,7 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
           cards: reconcile.cards,
           removedIds: reconcile.removedIds,
           replacedStackCards: reconcile.replacedStackCards,
+          selectionFollow: reconcile.selectionFollow,
           pageTotal: rows ? rows.total : undefined,
           stack: rows ? rows.stack : undefined,
           classify,
@@ -605,17 +652,20 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
         const token = await deps.fetchRevision(project)
         const counter = parseRevisionCounter(token)
         noteToken(token)
-        if (counter != null && baseline == null) noteBaseline(counter)
+        if (counter != null && baseline == null) provisional = counter
       } catch {
         // The first page's own revision provides the baseline instead.
       }
-      return baseline
+      return baseline ?? provisional
     },
     notePageRevision(revision, requestedAtBaseline) {
       noteToken(revision)
       const counter = parseRevisionCounter(revision)
-      const candidate = counter == null ? requestedAtBaseline : counter
+      let candidate = counter == null ? requestedAtBaseline : counter
+      if (candidate == null || !Number.isFinite(candidate)) candidate = provisional
       if (candidate == null || !Number.isFinite(candidate)) return
+      if (provisional != null) candidate = Math.min(candidate, provisional)
+      provisional = null
       // Take the MINIMUM on purpose: replaying an already-merged change is
       // idempotent, skipping one is not.
       noteBaseline(baseline == null ? candidate : Math.min(baseline, candidate))
@@ -642,19 +692,25 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
       }
     },
     schedule,
-    releaseViewer() {
-      if (!pinned.size) return
-      pendingRelease = [...new Set([...pendingRelease, ...pinned])]
-      pinned.clear()
+    releaseViewer(keepId) {
+      const released = [...pinned].filter(id => id !== keepId)
+      if (!released.length) return
+      pendingRelease = [...new Set([...pendingRelease, ...released])]
+      for (const id of released) pinned.delete(id)
       schedule()
     },
     reset() {
       noteBaseline(null)
+      provisional = null
       pushBuffer = null
       rowsFailures = 0
       pendingRerun = false
       pendingAfterPause = false
       pinned.clear()
+      // A release owed to the previous view's list means nothing here.
+      pendingRelease = []
+      releaseFailures = 0
+      clearReleaseRetry()
       if (settleTimer != null) {
         clearTimeoutImpl(settleTimer)
         settleTimer = null
@@ -668,7 +724,8 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
       return pinned.has(id)
     },
     quiescent() {
-      return baseline != null && pinned.size === 0 && !running && settleTimer == null
+      return baseline != null && pinned.size === 0 && pendingRelease.length === 0 && releaseRetryTimer == null
+        && !running && settleTimer == null
         && !pendingRerun && !pendingAfterPause && pushBuffer == null
     },
     stats() {
@@ -682,6 +739,7 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
       return snapshot
     },
     dispose() {
+      clearReleaseRetry()
       if (settleTimer != null) {
         clearTimeoutImpl(settleTimer)
         settleTimer = null

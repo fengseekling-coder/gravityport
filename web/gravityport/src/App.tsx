@@ -27,7 +27,7 @@ import { trashRemainingDays } from "./trash-ui"
 import { desktopAPI, isClipboardTurn, takeClipboardTurn, type UpdateReadyState } from "./desktop"
 import { AnnouncementLayer } from "./AnnouncementLayer"
 import { useAnnouncements } from "./use-announcements"
-import { focusSelection, logicalSelection, pruneSelection, replaceSelection, syncSelectionKeep, toggleModifierSelection } from "./selection"
+import { focusSelection, logicalSelection, pruneSelection, replaceSelection, syncSelectionDropped, syncSelectionKeep, syncSelectionPrune, toggleModifierSelection } from "./selection"
 import { captureMenuTarget, deleteSubject, expandDeleteTargets, galleryViewKey, galleryViewState, menuTargetStillValid, type DeleteSubject, type MenuTarget } from "./operation-target"
 import { boxFromPoints, boxesIntersect, marqueeAutoScrollDelta, marqueeAutoScrollStep, marqueeSelection, masonryCardBoxes, MARQUEE_AUTO_SCROLL_TICK_MS, MARQUEE_DRAG_THRESHOLD_PX, type Box } from "./marquee"
 import { resolvePromptSaveTarget, type PromptDraft } from "./prompt-edit"
@@ -363,6 +363,9 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   const [cardsViewKey, setCardsViewKey] = useState("")
   const [nextCursor, setNextCursor] = useState<string | null>(null)
   const [pageTotal, setPageTotal] = useState<number | null>(null)
+  // Visible members of the stack being viewed, whatever filter is on (the
+  // stack summary each page and sync answer carries).
+  const stackMemberCountRef = useRef<number | null>(null)
   const [refreshKey, setRefreshKey] = useState(0)
   const [project, setProject] = useState("default")
   const [projects, setProjects] = useState<string[]>([])
@@ -1102,6 +1105,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
           exitStackReplace()
           return
         }
+        stackMemberCountRef.current = stackId && page.stack ? page.stack.count : null
         // Cross-page selections outrun the loaded window, so only ids the
         // PREVIOUS window contained can be re-judged against the fresh one:
         // a member that left the view is dropped, off-page members are kept
@@ -1160,6 +1164,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
           applySelection(pruned.selectedIds, fallback, implicit)
         }
         lastGoodProjectRef.current = project
+        reloadRetryRef.current.attempts = 0
         if (!firstPageOkRef.current) {
           firstPageOkRef.current = true
           readyGateRef.current?.markFirstPageOk()
@@ -1194,6 +1199,10 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
           exitStackReplace()
           return
         }
+        // A same-view reload (a live-sync fallback, a refresh) failed: the
+        // old window stays on screen with no sync baseline behind it, so
+        // nothing would bring it up to date. Retry on a backoff.
+        if (committedViewKeyRef.current === viewKey) scheduleReloadRetry(viewKey)
         setLoadError({ kind: "load", error })
       } finally {
         if (!controller.signal.aborted) {
@@ -1223,14 +1232,27 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     if (!preview) return
     pendingScrollRestoreRef.current = { viewKey: committedViewKeyRef.current, reveal: true }
   }, [preview])
-  // Closing the viewer releases its pin: the kept card reconciles against the
-  // view once and disappears if it no longer matches (review 2-6 B.5).
+  // Closing the viewer, or moving it to another picture, releases the pin:
+  // the kept card reconciles against the view once and disappears (or moves
+  // to its place) if it no longer matches there (review 2-6 B.5).
   useEffect(() => {
-    if (preview) return
-    librarySyncRef.current?.releaseViewer()
+    librarySyncRef.current?.releaseViewer(preview ? selected : undefined)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [preview])
+  }, [preview, selected])
   const refreshNavigation = () => setRefreshKey(value => value + 1)
+  // Backoff for a failed same-view reload: 1 s, 2 s, 4 s … capped at 30 s.
+  const reloadRetryRef = useRef<{ attempts: number; timer: ReturnType<typeof setTimeout> | null }>({ attempts: 0, timer: null })
+  const scheduleReloadRetry = (viewKey: string) => {
+    const retry = reloadRetryRef.current
+    if (retry.timer) return
+    const delay = Math.min(30_000, 1000 * 2 ** Math.min(retry.attempts, 5))
+    retry.attempts += 1
+    retry.timer = setTimeout(() => {
+      retry.timer = null
+      if (viewKeyRef.current === viewKey && librarySyncRef.current?.getBaseline() == null) refreshNavigation()
+    }, delay)
+  }
+  useEffect(() => () => { if (reloadRetryRef.current.timer) clearTimeout(reloadRetryRef.current.timer) }, [])
   // A full reload after a change the update times may not show (a live-sync
   // fallback: a server repair, a backfill, a change it could not follow; a
   // refresh the user asked for; another library): see textEpochRef.
@@ -3142,7 +3164,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   // window and the app's own mutations are exactly what the sync saw.
   const applySyncCommit = (commit: LibrarySyncCommit) => {
     const previousIds = assetsRef.current.map(item => item.id)
-    const followed = (id: string) => commit.replacedStackCards[id] ?? id
+    const followed = (id: string) => commit.selectionFollow[id] ?? id
     // A complete row read meanwhile, not yet in assetsRef, keeps its texts.
     setAssets(old => keepLoadedTexts(old, commit.cards))
     if (commit.pageTotal != null) setPageTotal(commit.pageTotal)
@@ -3151,10 +3173,10 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     // like any other: a later page must not filter it out.
     for (const id of [...commit.cards.map(item => item.id), ...commit.pastWindowIds]) removedLocallyRef.current.delete(id)
     // Selection prunes like a full reload (loaded-and-gone drops, off-page
-    // stays), with stack-cover swaps followed to the new card. The rows
-    // answer decides cards it names: one still in the view past the loaded
-    // window stays selected, one that left the view drops even if it was
-    // never loaded (a cross-page selection).
+    // stays), with stack-cover swaps followed to the card that now stands for
+    // the stack. The rows answer decides cards it names: one still in the
+    // view past the loaded window stays selected, one that left the view
+    // drops even if it was never loaded (a cross-page selection).
     const validIds = new Set(commit.cards.map(item => item.id))
     const keepSelected = syncSelectionKeep({
       mergedIds: commit.cards.map(item => item.id),
@@ -3162,19 +3184,30 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       pastWindowIds: commit.pastWindowIds,
       leftViewIds: commit.leftViewIds,
     })
+    // A kept selection past the loaded window still acts as what it is: a
+    // stack card deletes as a stack, a drag out carries its file.
+    rememberOffWindowCards(commit.pastWindowRows)
     const kept = selectionRef.current
     const selectAllBusy = selectAllInFlightRef.current || pendingSelectAllRef.current !== null
-    if (!selectAllBusy) {
+    if (selectAllBusy) {
+      // The select-all answer in flight may have been read before this merge:
+      // whatever the merge settles as gone from the view must not come back
+      // with it.
+      const dropped = syncSelectionDropped({ leftViewIds: commit.leftViewIds, previousIds, follow: followed, keep: keepSelected })
+      for (const id of dropped) selectAllDroppedRef.current.add(id)
+    } else {
       const mappedSelected = kept.selected ? followed(kept.selected) : ""
-      const pruned = pruneSelection(
-        kept.selectedIds.map(followed),
-        mappedSelected,
-        keepSelected,
-      )
+      const pruned = syncSelectionPrune({
+        selectedIds: kept.selectedIds,
+        selected: kept.selected,
+        follow: followed,
+        keep: keepSelected,
+        loaded: id => validIds.has(id),
+      })
       if (pruned.changed || (!pruned.selectedIds.length && !pruned.selected)) {
         const focus = pruned.selected
           || focusAfterRemoval(previousIds, commit.cards.map(item => item.id), mappedSelected)
-          || pruned.selectedIds[0]
+          || pruned.selectedIds.find(id => validIds.has(id))
           || commit.cards[0]?.id
           || ""
         // A kept focus that was already the app's pick stays implicit.
@@ -3211,6 +3244,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     // View exits (review 中10): the stack we are inside dissolved or emptied;
     // the group we are inside was deleted or renamed — follow or leave, each
     // replacing the current history entry.
+    if (stackId && commit.stack) stackMemberCountRef.current = commit.stack.count
     if (stackId) {
       const stackDead = stackViewDead(commit.stack)
         || commit.classify.dissolvedStacks.includes(stackId)
@@ -3273,6 +3307,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   ;(window as unknown as { __mosaLibrarySync?: unknown }).__mosaLibrarySync = {
     stats: () => librarySyncRef.current?.stats() ?? {},
     baseline: () => librarySyncRef.current?.getBaseline() ?? null,
+    selection: () => ({ selectedIds: [...selectionRef.current.selectedIds], selected: selectionRef.current.selected }),
   }
   // One Space gesture: the card it went down on. Focus leaving that card, the
   // key coming up somewhere else, the window losing focus or the view changing
@@ -3337,7 +3372,26 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   // or stack switch (or any selection takeover) invalidates the stale intent.
   const selectAllInFlightRef = useRef(false)
   const pendingSelectAllRef = useRef<{ viewKey: string; revision: number } | null>(null)
-  const selectAllAcrossPages = async () => {
+  // Ids a live-sync merge settled as gone from the view while a select-all
+  // was reading: its answer may predate the merge and must not re-add them.
+  const selectAllDroppedRef = useRef<Set<string>>(new Set())
+  // Stack and file path of cards kept selected past the loaded window, in the
+  // same per-view snapshot a cross-page select-all fills.
+  const rememberOffWindowCards = (rows: readonly MosaAsset[]) => {
+    if (!rows.length) return
+    const viewKey = viewKeyRef.current
+    const current = selectAllPagesRef.current
+    const snapshot = current && current.viewKey === viewKey
+      ? current
+      : { viewKey, stackOf: new Map<string, string>(), pathOf: new Map<string, string>() }
+    for (const row of rows) {
+      if (row.stack?.id && !stackId) snapshot.stackOf.set(row.id, row.stack.id)
+      else snapshot.stackOf.delete(row.id)
+      if (row.image_path) snapshot.pathOf.set(row.id, row.image_path)
+    }
+    selectAllPagesRef.current = snapshot
+  }
+  const selectAllAcrossPages = async (attempt = 0) => {
     if (selectAllInFlightRef.current) return
     if (loading) {
       pendingSelectAllRef.current = { viewKey: viewKeyRef.current, revision: selectionRevisionRef.current }
@@ -3349,9 +3403,12 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     if (!nextCursor) { selectAllLoaded(); return }
     const requestViewKey = viewKeyRef.current
     const startRevision = selectionRevisionRef.current
+    const startGeneration = loadGenerationRef.current
     const controller = new AbortController()
     selectAllAbortRef.current = controller
     selectAllInFlightRef.current = true
+    selectAllDroppedRef.current = new Set()
+    let retry = false
     setToast({ text: tr("正在全选…") })
     try {
       const collected: string[] = []
@@ -3390,19 +3447,26 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       }
       if (controller.signal.aborted || viewKeyRef.current !== requestViewKey
         || selectionRevisionRef.current !== startRevision) return
-      if (collected.length) {
+      // The window was reloaded from scratch meanwhile (the live sync fell
+      // back): no merge recorded what left the view, so read again.
+      if (loadGenerationRef.current !== startGeneration) { retry = attempt < 2; return }
+      const dropped = selectAllDroppedRef.current
+      const kept = dropped.size ? collected.filter(id => !dropped.has(id)) : collected
+      if (kept.length) {
         selectAllPagesRef.current = { viewKey: requestViewKey, stackOf, pathOf }
-        applySelection(collected, replaceSelection(collected, selectionRef.current.selected))
+        applySelection(kept, replaceSelection(kept, selectionRef.current.selected))
         setToast({ text: morePages
           ? fillNamed("已选择前 {count} 项。已达选择上限。", { count: collected.length })
-          : fillNamed("已选择 {count} 项", { count: collected.length }) })
+          : fillNamed("已选择 {count} 项", { count: kept.length }) })
       }
     } catch (error) {
       if (!controller.signal.aborted) notify(errorMessage(error, language))
     } finally {
       if (selectAllAbortRef.current === controller) selectAllAbortRef.current = null
       selectAllInFlightRef.current = false
+      selectAllDroppedRef.current = new Set()
     }
+    if (retry) void selectAllAcrossPages(attempt + 1)
   }
   // A ⌘A queued behind an in-flight load fires once the view settles — but
   // only if the settled view is still the one it was pressed in and no
@@ -3791,6 +3855,11 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     if (!stackId || gallerySort !== "manual") return false
     if (debouncedQuery || query.trim() || assetType !== "all") return false
     if (scope !== "all" || source || learningLibraryId) return false
+    // A group filter may show only part of the stack (members can sit in
+    // different groups): reordering a subset would rewrite the whole order
+    // around members the user cannot see. Allowed only when the group view
+    // holds every member.
+    if (group && (pageTotalRef.current == null || pageTotalRef.current !== stackMemberCountRef.current)) return false
     return cardsLiveNow()
   }
   const flushCardDragMove = (drag: CardDragGesture) => {
@@ -4119,21 +4188,31 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     }
     cardDragMutationRef.current = true
     const view = viewKeyRef.current
+    const generation = loadGenerationRef.current
     const cursorAtRequest = nextCursorRef.current
     try {
       const moved = await moveStackMembers(project, stackId, gesture.dragIds, drop.cardId, drop.placement, cursorAtRequest)
       // Local echo of the server's answer, through the same order keys the
-      // live sync merges: only while this view is on screen, and only while
-      // the sync has not merged this revision (or a later one) itself — then
-      // the list already reflects it, and these keys could be older.
+      // live sync merges. The answer describes the loaded window as it was
+      // at the request (its page cursor): it applies only while that window
+      // is still on screen unchanged — same view, same load, no page added
+      // since — and only while the sync has not merged this revision (or a
+      // later one) itself. Otherwise the live sync settles it.
       const baseline = librarySyncRef.current?.getBaseline() ?? null
-      if (view === viewKeyRef.current && cardsLiveNow() && (baseline == null || baseline < moved.revision)) {
-        const echoed = applyStackPositions(assetsRef.current, moved.positions, moved.afterCursorIds)
+      if (view === viewKeyRef.current && generation === loadGenerationRef.current
+        && nextCursorRef.current === cursorAtRequest && cardsLiveNow()
+        && (baseline == null || baseline < moved.revision)) {
+        // The picture the open viewer shows stays in the list (the sync pins
+        // it there) even when its new place lies past the loaded window.
+        const viewer = syncViewProviderRef.current?.()
+        const viewedId = viewer?.viewerOpen ? viewer.viewedId : ""
+        const pastIds = viewedId ? moved.afterCursorIds.filter(id => id !== viewedId) : moved.afterCursorIds
+        const echoed = applyStackPositions(assetsRef.current, moved.positions, pastIds)
         if (echoed) {
           assetsRef.current = echoed
           setAssets(echoed)
         }
-        if (moved.nextCursor && nextCursorRef.current === cursorAtRequest) {
+        if (moved.nextCursor) {
           nextCursorRef.current = moved.nextCursor
           setNextCursor(moved.nextCursor)
         }
@@ -4193,7 +4272,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       msSinceKeySelectAll: keySelectAllAtRef.current ? Date.now() - keySelectAllAtRef.current : null,
     })
     if (target === "text") document.execCommand("selectAll")
-    else if (target === "gallery") void selectAllAcrossPages()
+    else if (target === "gallery") void selectAllAcrossPages(0)
   }
   useEffect(() => {
     // Task 384: the small dialogs join the overlay set for copy/cut and
