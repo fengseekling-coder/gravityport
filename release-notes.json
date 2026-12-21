@@ -14,7 +14,8 @@
         "提升小尺寸 SVG 在卡片和预览中的清晰度，查看器直接显示矢量原图。",
         "无法播放的视频在卡片上显示「无法预览」，不再显示为黑块。",
         "显示 Pinterest 多图 Pin 的图片总数，画板各列高度更均衡，查看器打开和切换图片更快。",
-        "分组导出的文件名保留中文、表情等合法字符，名称过长时自动截短。"
+        "分组导出的文件名保留中文、表情等合法字符，名称过长时自动截短。",
+        "消除大型素材库在后台生成缩略图和补全预览图期间，图片加载和其他操作间歇停顿的情况。"
       ],
       "fixed": [
         "收藏和待整理的数量与筛选不再把只打了评分的素材计入收藏或已整理。",
@@ -49,7 +50,8 @@
         "Sharpened small SVGs on cards and in previews; the viewer now shows the vector original.",
         "Videos that cannot be played now show “Preview unavailable” on their cards instead of a black tile.",
         "Pinterest multi-image Pins now show their image count, board columns are better balanced, and the viewer opens and switches images faster.",
-        "Group exports keep Chinese, emoji and other valid characters in file names, shortening names that are too long."
+        "Group exports keep Chinese, emoji and other valid characters in file names, shortening names that are too long.",
+        "Eliminated intermittent stalls in large libraries while thumbnails are generated or missing previews are filled in the background."
       ],
       "fixed": [
         "Favorites and Inbox counts and filters no longer treat assets that only have a rating as favorited or organized.",
