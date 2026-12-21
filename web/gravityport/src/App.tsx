@@ -74,7 +74,7 @@ import {
   moveAssetsToStack, openLibraryFolder,
   fetchSchemaUpgradeNotice, acknowledgeSchemaUpgradeNotice,
   fetchLibraryRevision, fetchLibraryChanges, fetchGalleryRows, readMutationState,
-  mosaMutationHeaders, mergeDetailAnswer, keepLoadedTexts, loadedTextKey, takeCompleteAnswer, withCompleteText, revisionIsNewer, galleryImageSrcSet, type MosaAsset, type MosaNavigation, type MosaLibraryLocation,
+  mosaMutationHeaders, mergeDetailAnswer, mergeHistoryAsset, keepLoadedTexts, loadedTextKey, takeCompleteAnswer, withCompleteText, revisionIsNewer, galleryImageSrcSet, type MosaAsset, type MosaNavigation, type MosaLibraryLocation,
   type AssetQuery, type AssetPage, type MosaVersionRow, type MosaGenerationHistory, type MosaRecipeHistory,
   fetchAssetRecipes,
   fetchImportSimilarCheck, resolveImportDuplicates, type ImportSimilarState,
@@ -787,6 +787,9 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   // One-shot inspection target ("show in library") that survives the
   // selection reset of the view change it causes.
   const pendingInspectRef = useRef("")
+  // The open viewer's picture moves with the next view switch (see
+  // exitStackReplace): that view reads a fresh page instead of its kept list.
+  const viewerHandoffRef = useRef(false)
   const cutIdsRef = useRef<string[]>([])
   // One-up token per blank-menu open: the async clipboard answer may only
   // patch the menu that asked for it, never one opened later in its place.
@@ -940,6 +943,8 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     // committed view key, not this one: until the new data commits, the grid
     // still shows the outgoing view.
     const isViewSwitch = viewKeyRef.current !== viewKey
+    // Set below when the open viewer's picture is handed to this view.
+    let skipReturnCache = false
     if (isViewSwitch) {
       const leavingKey = committedViewKeyRef.current
       // Return cache — before reset(), while the baseline still belongs to
@@ -1004,6 +1009,8 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         || scrollMemoryRef.current.get(viewKey)?.selected
         || ""
       pendingInspectRef.current = ""
+      skipReturnCache = viewerHandoffRef.current
+      viewerHandoffRef.current = false
       // A select-all started in the old view is stale now: drop it so the
       // post-load prune below can seat the new view's implicit single card.
       selectAllAbortRef.current?.abort()
@@ -1028,7 +1035,10 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         // a same-view reload, which keeps the cards live). Re-fetching the
         // whole remembered window instead held an active library's every
         // return behind the dimmed loading state.
-        const returning = isViewSwitch ? viewReturnCacheRef.current.get(viewKey) : undefined
+        // A view the viewer's picture is handed to reads its page: the kept
+        // list predates the change that brought the picture here (a member
+        // taken out of a dissolved stack is not in it yet).
+        const returning = isViewSwitch && !skipReturnCache ? viewReturnCacheRef.current.get(viewKey) : undefined
         const reuse = returning && returning.revision !== null && baselineAtStart !== null
           && returning.revision <= baselineAtStart
           ? returning : null
@@ -1723,7 +1733,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       if (epoch !== textEpochRef.current) return read()
       // A loaded row keeps its sort keys (stack_position, node_sort): a detail
       // answer carries none, and a manual-order stack re-sorts on every echo.
-      setAssets(old => old.some(item => item.id === full.id) ? old.map(item => item.id === full.id ? mergeDetailAnswer(item, full) : item) : [...old, full])
+      setAssets(old => mergeHistoryAsset(old, full))
       // The revision guard above pins the selection to the click-time one, so
       // focusSelection resolves against exactly the state the user acted on:
       // a version focused from a multi-selection collapses the batch onto it
@@ -2251,11 +2261,19 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       // the viewer needs the merged list to step across the boundary. Rows this
       // client has since removed never come back with a page that was already
       // on its way.
-      // A row kept past its place moves to where the page has it, with the
-      // page's sort keys even when the loaded copy is the newer one.
-      const merged = mergeNextPage(assetsRef.current, page.assets, removedLocallyRef.current, (loaded, fromPage) => revisionIsNewer(loaded.updated_at, fromPage.updated_at)
-        ? { ...loaded, stack_position: fromPage.stack_position, node_sort: fromPage.node_sort ?? loaded.node_sort }
-        : fromPage)
+      // A page read at or after the sync baseline knows where every row it
+      // holds belongs now: a loaded row it repeats was kept past its place
+      // and moves there (with the page's sort keys, even when the loaded copy
+      // is newer). An older page may repeat a row a newer merge moved into
+      // the window; that row stays where it is.
+      const pageRevision = parseRevisionCounter(page.revision)
+      const baselineNow = librarySyncRef.current?.getBaseline() ?? null
+      const pageIsCurrent = pageRevision != null && baselineNow != null && pageRevision >= baselineNow
+      const merged = mergeNextPage(assetsRef.current, page.assets, removedLocallyRef.current, pageIsCurrent
+        ? (loaded, fromPage) => revisionIsNewer(loaded.updated_at, fromPage.updated_at)
+          ? { ...loaded, stack_position: fromPage.stack_position, node_sort: fromPage.node_sort ?? loaded.node_sort }
+          : fromPage
+        : undefined)
       assetsRef.current = merged
       nextCursorRef.current = page.nextCursor
       // A complete row read meanwhile, not yet in assetsRef, keeps its texts.
@@ -2919,7 +2937,10 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     if (!stackId) return
     // The viewer's picture is handed to the outer page as the one to show, so
     // the view change does not reset the selection off it.
-    if (keepViewer && selectionRef.current.selected) pendingInspectRef.current = selectionRef.current.selected
+    if (keepViewer && selectionRef.current.selected) {
+      pendingInspectRef.current = selectionRef.current.selected
+      viewerHandoffRef.current = true
+    }
     goTo({ stackId: "", stackName: "" }, { replace: true, keepViewer })
   }
   // The viewed group no longer exists (deleted elsewhere, or renamed away by

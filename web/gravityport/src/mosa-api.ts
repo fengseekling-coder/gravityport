@@ -632,6 +632,15 @@ export function mergeDetailAnswer(row: MosaAsset, full: MosaAsset): MosaAsset {
   }
 }
 
+/** The gallery list after a version-tree jump read `full`: a loaded row takes
+ * the detail without losing its sort keys (mergeDetailAnswer), a version not
+ * loaded yet joins at the end. */
+export function mergeHistoryAsset(list: readonly MosaAsset[], full: MosaAsset): MosaAsset[] {
+  return list.some(item => item.id === full.id)
+    ? list.map(item => item.id === full.id ? mergeDetailAnswer(item, full) : item)
+    : [...list, full]
+}
+
 /** Whether update time `candidate` is later than `base`. Unreadable times are
  * never later. */
 export function revisionIsNewer(candidate: string, base: string): boolean {

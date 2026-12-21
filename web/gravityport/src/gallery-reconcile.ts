@@ -572,22 +572,25 @@ export function pageTotalIsCurrent(input: {
  * list is not added twice, and a row this client has removed since the page
  * was requested (`removed`) is not added back: a slow page that was read before
  * the removal must not bring it back to life. */
-/** Appends a page. A row the page holds that is already loaded was kept past
- * its place (the viewer's or a selected card, after its sort key moved it
- * beyond the loaded window); the page knows where it belongs, so it moves
- * there instead of staying where the window ended. `pick` chooses the row
- * object to keep (the loaded one when it is newer). */
+/** Appends a page. A row the page holds that is already loaded is either one
+ * kept past its place (the viewer's card after its move put it beyond the
+ * loaded window) or one a newer live merge moved into the window while the
+ * page travelled. Only the caller can tell which, by the page's revision: it
+ * passes `relocate` only for a page at least as new as everything merged, and
+ * such a row then moves to where the page has it (`relocate` picks the row
+ * object). Without it the loaded row stays where it is. */
 export function mergeNextPage<T extends { id: string }>(
   current: readonly T[],
   pageRows: readonly T[],
   removed: ReadonlySet<string>,
-  pick: (loaded: T, fromPage: T) => T = (_loaded, fromPage) => fromPage,
+  relocate?: (loaded: T, fromPage: T) => T,
 ): T[] {
   const loaded = new Map(current.map(item => [item.id, item]))
   const incoming = pageRows.filter(item => !removed.has(item.id))
+  if (!relocate) return [...current, ...incoming.filter(item => !loaded.has(item.id))]
   const moved = new Set(incoming.filter(item => loaded.has(item.id)).map(item => item.id))
   return [
     ...current.filter(item => !moved.has(item.id)),
-    ...incoming.map(item => moved.has(item.id) ? pick(loaded.get(item.id)!, item) : item),
+    ...incoming.map(item => moved.has(item.id) ? relocate(loaded.get(item.id)!, item) : item),
   ]
 }

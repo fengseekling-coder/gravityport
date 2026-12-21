@@ -425,14 +425,26 @@ describe("viewerSuccessorAfterRemoval", () => {
     // viewer's next card is c121, not the page's first row.
     const loaded = [card("c099"), card("c100"), card("A", { createdAt: "old" })];
     const page = [card("c101"), card("B"), card("A", { createdAt: "new" }), card("c121")];
-    const merged = reconcile.mergeNextPage(loaded, page, new Set());
+    const fromPage = (_row, pageRow) => pageRow;
+    const merged = reconcile.mergeNextPage(loaded, page, new Set(), fromPage);
     assert.deepEqual(merged.map(row => row.id), ["c099", "c100", "c101", "B", "A", "c121"]);
     assert.equal(merged[merged.indexOf(merged.find(row => row.id === "A")) + 1].id, "c121");
-    assert.equal(merged.find(row => row.id === "A").created_at, "new", "the page's row by default");
+    assert.equal(merged.find(row => row.id === "A").created_at, "new");
     const kept = reconcile.mergeNextPage(loaded, page, new Set(), (row) => row);
-    assert.equal(kept.find(row => row.id === "A").created_at, "old", "pick keeps the loaded object");
+    assert.equal(kept.find(row => row.id === "A").created_at, "old", "relocate picks the row object");
     // A row removed here since the page was asked for stays out, wherever it was.
-    assert.deepEqual(reconcile.mergeNextPage(loaded, page, new Set(["A"])).map(row => row.id), ["c099", "c100", "A", "c101", "B", "c121"]);
+    assert.deepEqual(reconcile.mergeNextPage(loaded, page, new Set(["A"]), fromPage).map(row => row.id), ["c099", "c100", "A", "c101", "B", "c121"]);
+  });
+
+  it("A2 review-5 M2: a page older than the merged window leaves a row a newer merge moved in where it is", () => {
+    // The page [101..] was read before another window moved 101 to second
+    // place; the live merge already put it there. Without relocate (the
+    // page is older than the baseline) 101 stays second and 100 is followed
+    // by 102, not by 101 again.
+    const loaded = [card("c001"), card("c101"), card("c002"), card("c100")];
+    const page = [card("c101"), card("c102"), card("c103")];
+    const merged = reconcile.mergeNextPage(loaded, page, new Set());
+    assert.deepEqual(merged.map(row => row.id), ["c001", "c101", "c002", "c100", "c102", "c103"]);
   });
 });
 
@@ -452,12 +464,15 @@ describe("applyStackPositions (A2 local echo)", () => {
     const cards = ["A", "B", "C", "D", "E", "F"].map((id, index) => member(id, 1024 * (index + 1)));
     // The detail answer for B carries no stack_position.
     const { stack_position: _dropped, ...detail } = cards[1];
-    const jumped = cards.map(item => item.id === "B" ? api.mergeDetailAnswer(item, { ...detail, prompt: "full" }) : item);
+    const jumped = api.mergeHistoryAsset(cards, { ...detail, prompt: "full" });
     assert.equal(jumped[1].stack_position, 2048);
     assert.equal(jumped[1].prompt, "full");
     // F dropped before D: the echo re-keys F only.
     const next = reconcile.applyStackPositions(jumped, [{ id: "F", position: 3584 }]);
     assert.deepEqual(next.map(item => item.id), ["A", "B", "C", "F", "D", "E"]);
+    // A version not loaded yet joins at the end.
+    const joined = api.mergeHistoryAsset(cards, card("G"));
+    assert.deepEqual(joined.map(item => item.id), ["A", "B", "C", "D", "E", "F", "G"]);
   });
   it("returns null when no loaded card changes its key", () => {
     const cards = [member("a", 1024), member("b", 2048)];
