@@ -65,11 +65,12 @@ function pageSource(config) {
     // races deterministically; the flow's reads go around the gates.
     const realFetch = window.fetch.bind(window);
     const gates = new Map();
+    const arrivals = new Map();
     const gate = (part) => { let open; const promise = new Promise((resolve) => { open = resolve; }); gates.set(part, promise); return () => { gates.delete(part); open(); }; };
     window.fetch = async (input, init) => {
       const response = await realFetch(input, init);
       const url = String(input?.url || input);
-      for (const [part, held] of gates) if (typeof part === 'function' ? part(url) : url.includes(part)) { await held; break; }
+      for (const [part, held] of gates) if (typeof part === 'function' ? part(url) : url.includes(part)) { arrivals.set(part, (arrivals.get(part) || 0) + 1); await held; break; }
       return response;
     };
     async function api(path, method, body) {
@@ -334,13 +335,18 @@ function pageSource(config) {
       const syncMark = syncs();
       holdSync();
       holdRows();
-      await waitFor(() => syncs() > syncMark, 'the held sync merges (B leaves page one, A stays in the viewer)');
-      await waitFor(() => viewerName() === shownName && viewerIndex() === viewerCount(), 'A is still the viewer\\'s last loaded card');
-      if (viewerCount() !== countBefore - 1) throw new Error('B should have left the loaded list: ' + countBefore + ' -> ' + viewerCount());
+      await waitFor(() => syncs() > syncMark, 'the held sync merges');
+      await waitFor(() => selection().selected === cardA && viewerName() === shownName
+        && viewerCount() === countBefore - 1 && viewerIndex() === viewerCount(),
+        'B leaves the loaded list and A stays its last card (viewer at ' + viewerIndex() + ' of ' + viewerCount() + ')');
       await waitFor(async () => JSON.stringify(await serverOrder()) === JSON.stringify(expected), 'server order = A after B, past page one');
       const successor = expected[expected.indexOf(cardA) + 1];
-      holdNextPage();
+      // The page → asks for must be read now, after the moves and the sync:
+      // nothing may have asked for it earlier.
+      if (arrivals.get(nextPageRead)) throw new Error('the next page was requested before the viewer crossed: ' + arrivals.get(nextPageRead));
       key('ArrowRight');
+      await waitFor(() => (arrivals.get(nextPageRead) || 0) === 1, 'the crossing asks for the next page');
+      holdNextPage();
       await waitFor(() => selection().selected !== cardA, 'the viewer steps across the page boundary');
       if (selection().selected !== successor) {
         throw new Error('→ from A went to ' + selection().selected + ' (index ' + expected.indexOf(selection().selected) + '), not the member after A ' + successor + ' (index ' + expected.indexOf(successor) + ')');
