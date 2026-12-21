@@ -115,8 +115,9 @@ export type AiState = {
 
 type ElectronAPI = {
   pasteImage?: () => Promise<unknown>
+  beginClipboardWrite?: () => boolean
   writeClipboardText?: (text: string) => Promise<unknown>
-  writeClipboardImage?: (path: string) => Promise<unknown>
+  writeClipboardImage?: (path: string) => Promise<{ ok: boolean; reason?: string }>
   /** 11-28: a Pinterest Pin image (i.pinimg.com) onto the clipboard, in memory only. */
   writeClipboardRemoteImage?: (url: string) => Promise<{ ok?: boolean; reason?: string } | undefined>
   writeClipboardFiles?: (paths: string[]) => Promise<{ ok?: boolean; count?: number; skipped?: number; reason?: string }>
@@ -132,6 +133,7 @@ type ElectronAPI = {
   cancelUpdateDownload?: () => Promise<unknown>
   getUpdateReady?: () => Promise<UpdateReadyState | null>
   onUpdateReady?: (callback: (payload: UpdateReadyState) => void) => unknown
+  onExportResult?: (callback: (result: "asset" | "group" | "failed") => void) => () => void
   onUpdateDownloadProgress?: (callback: (progress: { percent?: number; [key: string]: unknown }) => void) => unknown
   // 远程公告：老主进程和浏览器预览里没有这三个方法，调用处一律可选链。
   getPendingAnnouncements?: () => Promise<Announcement[]>
@@ -193,8 +195,12 @@ export function desktopAPI(): ElectronAPI | null {
  */
 let clipboardTurn = 0
 
-export function takeClipboardTurn(): number {
+export function takeClipboardTurn(mode?: "prepare"): number {
   clipboardTurn += 1
+  // A direct IPC write already takes a main-process turn on receipt. For
+  // native events and work prepared here first, fence pending main-process
+  // writes now, before the default action or the first asynchronous read.
+  if (mode === "prepare" && desktopAPI()?.beginClipboardWrite?.() === false) return -1
   return clipboardTurn
 }
 
@@ -209,8 +215,8 @@ export function isClipboardTurn(turn: number): boolean {
  * browser API stays the fallback for source/browser mode. Takes a clipboard
  * turn (takeClipboardTurn).
  */
-export async function writeTextToClipboard(text: string): Promise<void> {
-  takeClipboardTurn()
+export async function writeTextToClipboard(text: string, turn = takeClipboardTurn()): Promise<void> {
+  if (!isClipboardTurn(turn)) return
   const api = desktopAPI()
   if (api?.writeClipboardText) {
     const result = await api.writeClipboardText(text) as { ok?: boolean } | undefined

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { flushSync } from "react-dom"
 import Icon from "./Icon"
 import { translate, type Language } from "./i18n"
-import { browserCanDisplayOriginal } from "./original-display"
+import { shouldSwapViewerOriginal } from "./original-display"
 import { warmViewerPreviews, type ViewerWarmItem } from "./viewer-preload"
 import { captureCardFrame, drawCardFrame } from "./viewer-card-frame"
 
@@ -358,13 +358,13 @@ function ImageViewerInner({ viewerKey, holding, onDisplayed, onHoldable, onGone,
   }, [showCard]) // eslint-disable-line react-hooks/exhaustive-deps
   // Swap to the original only while the preview is on screen, when the original
   // is bigger than the preview and this view needs more device pixels than the
-  // preview holds — or (task 412) when the original animates, regardless of
+  // preview holds — or when the original animates or is scalable, regardless of
   // size: the still 1600 preview shows first, the original replaces it once
   // decoded and plays. Fit mode and manual zoom share the same rule. Task 413:
   // originals the browser cannot decode (TIFF/HEIC) never swap at all.
   const originalEdge = Math.max(usedWidth, usedHeight)
-  const needsOriginal = !isVideo && !!originalSrc && browserCanDisplayOriginal(originalSrc) && originalSrc !== src && displaySrc === src && previewEdge > 0
-    && (animated === true || (originalEdge > previewEdge && originalEdge * scale * window.devicePixelRatio > previewEdge * 1.05))
+  const needsOriginal = !isVideo && !!originalSrc && originalSrc !== src && displaySrc === src
+    && shouldSwapViewerOriginal(originalSrc, animated, originalEdge, previewEdge, scale * window.devicePixelRatio)
   // Manual zoom recenters on the stage again — once the picture is bigger than
   // (or freed from) the fit band, panning math owns the placement and the bar
   // is allowed to sit on top of it.

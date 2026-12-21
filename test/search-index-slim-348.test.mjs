@@ -12,7 +12,9 @@
 //
 // The golden fixture in test/fixtures/348-search-golden/results.json was
 // captured on the pre-change code (batch/2026-11-01 e0e08c8); the corpus
-// builder lives in test/search-golden-corpus-348.mjs.
+// builder lives in test/search-golden-corpus-348.mjs. The favorites query was
+// recaptured on 2026-12-20 when rating-only assets stopped counting as
+// favorites; all other queries are the original capture.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";

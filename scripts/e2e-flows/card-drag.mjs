@@ -580,7 +580,7 @@ function cardDragSource(config) {
 
     // ── 9) With a search term the stack must not reorder ──
     await step('search term blocks reordering', async () => {
-      await enterStack();
+      const beforeSearch = await enterStack();
       const input = await waitFor(() => document.querySelector('.search input'), 'search input');
       const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
       setter.call(input, config.searchTerm);
@@ -598,8 +598,8 @@ function cardDragSource(config) {
         },
       });
       const order = await stackOrder(config.orderStackId);
-      if (JSON.stringify(order) !== JSON.stringify(stackOrderCache)) {
-        throw new Error('search-term drag reordered the stack: ' + JSON.stringify(order) + ' != ' + JSON.stringify(stackOrderCache));
+      if (JSON.stringify(order) !== JSON.stringify(beforeSearch)) {
+        throw new Error('search-term drag reordered the stack: ' + JSON.stringify(order) + ' != ' + JSON.stringify(beforeSearch));
       }
       setter.call(input, '');
       input.dispatchEvent(new Event('input', { bubbles: true }));

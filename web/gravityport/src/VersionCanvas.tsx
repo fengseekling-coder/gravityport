@@ -997,7 +997,7 @@ export default function VersionCanvas({
     if (!annotating) return
     // The turn is taken when the copy starts: a copy made while the sheet
     // renders wins (desktop.ts takeClipboardTurn).
-    const turn = takeClipboardTurn()
+    const turn = takeClipboardTurn("prepare")
     setCopyBusy(true)
     setAnnotationResult("")
     try {
@@ -1007,8 +1007,10 @@ export default function VersionCanvas({
         await navigator.clipboard.write([
           new ClipboardItem({ "image/png": blob }),
         ])
+        if (!isClipboardTurn(turn)) return
         setAnnotationResult(tr("说明图已复制，可粘贴回原对话。"))
       } catch {
+        if (!isClipboardTurn(turn)) return
         downloadBlob(blob, `${annotating.name}-修改说明.png`)
         setAnnotationResult(tr("剪贴板不可用，已下载说明图。"))
       }

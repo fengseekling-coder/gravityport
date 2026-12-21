@@ -5,12 +5,13 @@
  * front (faststart) or the tail. No npm dependencies and no external
  * processes: machines running GravityPort do not have ffmpeg.
  *
- * Every entry returns null instead of throwing: WebM (EBML), truncated files,
+ * Metadata readers return null instead of throwing: WebM (EBML), truncated files,
  * audio-only containers and anything else unreadable simply have no metadata,
  * and callers fall back to capture-supplied values.
  */
 
 import { open } from "node:fs/promises";
+import { inflateSync } from "node:zlib";
 import type { FileHandle } from "node:fs/promises";
 import { closeSync, fstatSync, openSync, readSync } from "node:fs";
 
@@ -21,43 +22,29 @@ export interface VideoMetadata {
   durationSeconds: number | null;
 }
 
-type BoxReader = (offset: number, length: number) => Buffer | null;
+// The parser requests only headers and short leaf fields. One walk serves
+// memory, synchronous maintenance and asynchronous imports. A large mdat or
+// sample table costs a seek, even when the entire moov exceeds 64 MiB.
+type Region = { offset: number; length: number };
+type Walk<T> = Generator<Region, T, Buffer | null>;
+type Track = "video" | "audio" | "unknown" | "limit";
+type Inspection = {
+  track: Track;
+  metadata: VideoMetadata | null;
+};
 
-interface BoxHeader {
-  type: string;
-  headerSize: number;
-  contentStart: number;
-  contentEnd: number;
-}
-
-const CONTAINER_BOXES = new Set(["moov", "trak", "mdia", "minf", "stbl", "edts"]);
-const MAX_BOX_DEPTH = 8;
 const FIXED_POINT_ONE = 65536;
-// moov is one index entry per media chunk; a few MB covers hours-long files.
-// Beyond this the file is treated as unreadable rather than buffered whole.
-const MAX_MOOV_BYTES = 64 * 1024 * 1024;
+const PAGE_SIZE = 4096;
+const MAX_READS = 1024;
+const MAX_BOXES = 65_536;
+const MAX_COMPRESSED_INDEX_BYTES = 64 * 1024 * 1024;
+const LIMIT: Inspection = { track: "limit", metadata: null };
 
-interface ParseContext {
-  durationSeconds: number | null;
-  videoWidth: number;
-  videoHeight: number;
-}
-
-/**
- * Reads metadata from a file. Locates the moov box by walking top-level box
- * headers (a few awaited reads), then parses the moov bytes in memory.
- */
 export async function readVideoMetadataFromFile(filePath: string): Promise<VideoMetadata | null> {
   let handle: FileHandle | null = null;
   try {
     handle = await open(filePath, "r");
-    const size = (await handle.stat()).size;
-    const moov = await locateMoovBox(handle, size);
-    if (!moov || moov.size < 8 || moov.size > MAX_MOOV_BYTES) return null;
-    const buffer = Buffer.alloc(moov.size);
-    const { bytesRead } = await handle.read(buffer, 0, moov.size, moov.offset);
-    if (bytesRead !== moov.size) return null;
-    return readVideoMetadataFromBuffer(buffer);
+    return (await inspectMovie(handle)).metadata;
   } catch {
     return null;
   } finally {
@@ -65,13 +52,35 @@ export async function readVideoMetadataFromFile(filePath: string): Promise<Video
   }
 }
 
+// Budget positioned reads separately from boxes. Thousands of consecutive
+// eight-byte padding atoms occupy just a few pages.
+export async function inspectMovie(handle: FileHandle, firstPage: Buffer = Buffer.alloc(0)): Promise<Inspection> {
+  const size = (await handle.stat()).size;
+  const walk = parseMovie(size);
+  let page = firstPage;
+  let start = 0;
+  let reads = 0;
+  let step = walk.next();
+  while (!step.done) {
+    const { offset, length } = step.value;
+    if (offset < start || offset + length > start + page.length) {
+      if (++reads > MAX_READS) return LIMIT;
+      start = offset;
+      page = Buffer.alloc(Math.min(size - start, Math.max(length, PAGE_SIZE)));
+      const { bytesRead } = await handle.read(page, 0, page.length, start);
+      if (bytesRead < length) return { track: "unknown", metadata: null };
+      page = page.subarray(0, bytesRead);
+    }
+    step = walk.next(page.subarray(offset - start, offset - start + length));
+  }
+  return step.value;
+}
+
 /** In-memory variant with the same parsing rules. Accepts a whole file or just its moov. */
 export function readVideoMetadataFromBuffer(bytes: Buffer | Uint8Array): VideoMetadata | null {
   try {
     const buffer = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes);
-    const read: BoxReader = (offset, length) =>
-      offset >= 0 && length > 0 && offset + length <= buffer.length ? buffer.subarray(offset, offset + length) : null;
-    return parseVideoMetadata(read, buffer.length);
+    return inspectSync(buffer.length, (offset, length) => buffer.subarray(offset, offset + length), true).metadata;
   } catch {
     return null;
   }
@@ -82,13 +91,10 @@ export function readVideoMetadataFromFileSync(filePath: string): VideoMetadata |
   let fd: number | null = null;
   try {
     fd = openSync(filePath, "r");
-    const size = fstatSync(fd).size;
-    const read: BoxReader = (offset, length) => {
-      if (offset < 0 || length <= 0 || offset + length > size) return null;
+    return inspectSync(fstatSync(fd).size, (offset, length) => {
       const buffer = Buffer.alloc(length);
       return readSync(fd!, buffer, 0, length, offset) === length ? buffer : null;
-    };
-    return parseVideoMetadata(read, size);
+    }).metadata;
   } catch {
     return null;
   } finally {
@@ -102,128 +108,119 @@ export function readVideoMetadataFromFileSync(filePath: string): VideoMetadata |
   }
 }
 
-/**
- * Walks the box tree depth-first. Container boxes are recursed into, leaf
- * boxes are skipped by size; mvhd/tkhd/hdlr bodies are the only leaf contents
- * ever read.
- */
-function parseVideoMetadata(read: BoxReader, size: number): VideoMetadata | null {
-  const context: ParseContext = { durationSeconds: null, videoWidth: 0, videoHeight: 0 };
-  walkBoxes(read, 0, size, 0, context);
-  if (context.videoWidth <= 0 || context.videoHeight <= 0) return null;
-  return { width: context.videoWidth, height: context.videoHeight, durationSeconds: context.durationSeconds };
+function inspectSync(
+  size: number, read: (offset: number, length: number) => Buffer | null, allowBody = false, allowCompression = true,
+): Inspection {
+  const walk = parseMovie(size, allowBody, allowCompression);
+  let step = walk.next();
+  while (!step.done) step = walk.next(read(step.value.offset, step.value.length));
+  return step.value;
 }
 
-function readBoxHeader(read: BoxReader, offset: number, end: number): BoxHeader | null {
-  const header = read(offset, 8);
-  if (!header || header.length < 8) return null;
-  let boxSize = header.readUInt32BE(0);
-  const type = header.toString("latin1", 4, 8);
-  let headerSize = 8;
-  if (boxSize === 1) {
-    const large = read(offset + 8, 8);
-    if (!large || large.length < 8) return null;
-    boxSize = large.readUInt32BE(0) * 2 ** 32 + large.readUInt32BE(4);
-    headerSize = 16;
-  } else if (boxSize === 0) {
-    boxSize = end - offset;
-  }
-  if (boxSize < headerSize) return null;
+interface ParseContext {
+  remaining: number;
+  allowCompression: boolean;
+  duration: number | null;
+  dimensions: { width: number; height: number } | null;
+}
+
+function* parseMovie(size: number, allowBody = false, allowCompression = true): Walk<Inspection> {
+  const context: ParseContext = {
+    remaining: MAX_BOXES, allowCompression, duration: null, dimensions: null,
+  };
+  const track = yield* walkBoxes(0, size, allowBody ? "buffer" : "root", context);
   return {
-    type,
-    headerSize,
-    contentStart: offset + headerSize,
-    contentEnd: Math.min(offset + boxSize, end),
+    track,
+    metadata: context.dimensions ? { ...context.dimensions, durationSeconds: context.duration } : null,
   };
 }
 
-function walkBoxes(read: BoxReader, start: number, end: number, depth: number, context: ParseContext): void {
-  let offset = start;
+function* walkBoxes(
+  offset: number, end: number, parent: "root" | "buffer" | "moov" | "trak" | "mdia", context: ParseContext,
+): Walk<Track> {
+  // Audio is conclusive only if every track was readable and the index
+  // ended cleanly. An unknown sibling cannot invalidate a confirmed video.
+  const inMovie = parent === "moov" || parent === "buffer";
+  let result: Track | null = null;
+  let dimensions = null;
   while (offset + 8 <= end) {
-    const box = readBoxHeader(read, offset, end);
-    if (!box) return;
-    if (box.type === "trak") {
-      parseVideoTrack(read, box.contentStart, box.contentEnd, context);
-    } else if (CONTAINER_BOXES.has(box.type) && depth < MAX_BOX_DEPTH) {
-      walkBoxes(read, box.contentStart, box.contentEnd, depth + 1, context);
-    } else if (box.type === "mvhd") {
-      const body = read(box.contentStart, Math.min(box.contentEnd - box.contentStart, 32));
-      if (body) context.durationSeconds = parseMovieHeader(body) ?? context.durationSeconds;
-    }
-    offset += box.contentEnd - box.contentStart + box.headerSize;
-  }
-}
-
-/** One trak: keep its dimensions only when its mdia.hdlr handler is `vide`. */
-function parseVideoTrack(read: BoxReader, start: number, end: number, context: ParseContext): void {
-  let offset = start;
-  let width = 0;
-  let height = 0;
-  let isVideo = false;
-  while (offset + 8 <= end) {
-    const box = readBoxHeader(read, offset, end);
-    if (!box) return;
-    if (box.type === "tkhd") {
-      const body = read(box.contentStart, Math.min(box.contentEnd - box.contentStart, 96));
-      const dimensions = body ? parseTrackHeader(body) : null;
-      if (dimensions) {
-        width = dimensions.width;
-        height = dimensions.height;
-      }
-    } else if (box.type === "mdia" && readHandlerType(read, box.contentStart, box.contentEnd) === "vide") {
-      isVideo = true;
-    }
-    offset += box.contentEnd - box.contentStart + box.headerSize;
-  }
-  if (isVideo && width > 0 && height > 0 && context.videoWidth <= 0) {
-    context.videoWidth = width;
-    context.videoHeight = height;
-  }
-}
-
-function readHandlerType(read: BoxReader, start: number, end: number): string {
-  let offset = start;
-  while (offset + 8 <= end) {
-    const box = readBoxHeader(read, offset, end);
-    if (!box) return "";
-    if (box.type === "hdlr") {
-      const body = read(box.contentStart, Math.min(box.contentEnd - box.contentStart, 12));
-      return body && body.length >= 12 ? body.toString("latin1", 8, 12) : "";
-    }
-    offset += box.contentEnd - box.contentStart + box.headerSize;
-  }
-  return "";
-}
-
-async function locateMoovBox(handle: FileHandle, size: number): Promise<{ offset: number; size: number } | null> {
-  const readAt = async (offset: number, length: number): Promise<Buffer | null> => {
-    if (offset < 0 || length <= 0 || offset + length > size) return null;
-    const buffer = Buffer.alloc(length);
-    const { bytesRead } = await handle.read(buffer, 0, length, offset);
-    return bytesRead === length ? buffer : null;
-  };
-  let offset = 0;
-  while (offset + 8 <= size) {
-    const header = await readAt(offset, 8);
-    if (!header) return null;
-    let boxSize = header.readUInt32BE(0);
+    if (--context.remaining < 0) return "limit";
+    const header = yield { offset, length: 8 };
+    if (!header) return "unknown";
     const type = header.toString("latin1", 4, 8);
-    let headerSize = 8;
-    if (boxSize === 1) {
-      const large = await readAt(offset + 8, 8);
-      if (!large) return null;
-      boxSize = Number(large.readBigUInt64BE(0));
-      headerSize = 16;
-    } else if (boxSize === 0) {
-      boxSize = size - offset;
+    let size = header.readUInt32BE(0);
+    let start = offset + 8;
+    if (size === 1) {
+      if (start + 8 > end) return "unknown";
+      const large = yield { offset: start, length: 8 };
+      if (!large) return "unknown";
+      size = Number(large.readBigUInt64BE());
+      start += 8;
+    } else if (size === 0) {
+      size = end - offset;
     }
-    if (boxSize < headerSize) return null;
-    if (type === "moov") {
-      return { offset: offset + headerSize, size: Math.min(boxSize - headerSize, size - offset - headerSize) };
+    if (!Number.isSafeInteger(size) || size < start - offset || size > end - offset) return "unknown";
+    offset += size;
+    const length = offset - start;
+
+    let child: Track;
+    if ((parent === "root" || parent === "buffer") && type === "moov") {
+      child = yield* walkBoxes(start, offset, "moov", context);
+    } else if (inMovie && type === "cmov") {
+      // Only one expansion per file, including sibling and nested indexes.
+      if (!context.allowCompression || !length) return "unknown";
+      context.allowCompression = false;
+      if (length > MAX_COMPRESSED_INDEX_BYTES) return "limit";
+      const compressed = yield { offset: start, length };
+      const index = compressed && readCompressedMovie(compressed);
+      if (index?.metadata) {
+        context.dimensions = index.metadata;
+        context.duration = index.metadata.durationSeconds;
+      }
+      child = index?.track ?? "unknown";
+    } else if (inMovie && type === "trak") {
+      child = yield* walkBoxes(start, offset, "trak", context);
+    } else if (parent === "trak" && type === "mdia") {
+      child = yield* walkBoxes(start, offset, "mdia", context);
+      if (child === "video") context.dimensions = dimensions;
+    } else if (parent === "mdia" && type === "hdlr") {
+      if (length < 12) return "unknown";
+      const body = yield { offset: start, length: 12 };
+      if (!body) return "unknown";
+      const handler = body.toString("latin1", 8, 12);
+      if (handler === "vide") return "video";
+      child = handler === "soun" ? "audio" : "unknown";
+    } else {
+      if (inMovie && type === "mvhd" && length) {
+        const body = yield { offset: start, length: Math.min(32, length) };
+        if (body) context.duration = parseMovieHeader(body);
+      } else if (parent === "trak" && type === "tkhd" && length) {
+        const body = yield { offset: start, length: Math.min(96, length) };
+        if (body) dimensions = parseTrackHeader(body);
+      }
+      continue;
     }
-    offset += boxSize;
+    if (child === "video" || child === "limit") return child;
+    if (result !== "unknown") result = child;
   }
-  return null;
+  return offset === end && result ? result : "unknown";
+}
+
+// QuickTime cmov contains dcom("zlib") followed by cmvd(length, bytes).
+// Bound both the input and the actual output, and disallow nested compression.
+function readCompressedMovie(bytes: Buffer): Inspection | null {
+  if (bytes.length <= 24 || bytes.readUInt32BE(0) !== 12 || bytes.toString("latin1", 4, 12) !== "dcomzlib"
+    || bytes.readUInt32BE(12) !== bytes.length - 12 || bytes.toString("latin1", 16, 20) !== "cmvd") return null;
+  const size = bytes.readUInt32BE(20);
+  if (size > MAX_COMPRESSED_INDEX_BYTES) return LIMIT;
+  if (size < 8) return null;
+  try {
+    const buffer = inflateSync(bytes.subarray(24), { maxOutputLength: size });
+    if (buffer.length !== size) return null;
+    return inspectSync(size, (offset, length) => buffer.subarray(offset, offset + length), true, false);
+  } catch {
+    return null;
+  }
 }
 
 /** mvhd body: version 0 (u32 fields) and version 1 (u64 fields). */

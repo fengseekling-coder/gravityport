@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { appFragment } from "./helpers/app-fragment.mjs";
 
 const repositoryRoot = resolve(import.meta.dirname, "..");
 const srcRoot = join(repositoryRoot, "web", "gravityport", "src");
@@ -373,4 +374,17 @@ describe("planStackMerge", () => {
       sources: [{ name: "甲", memberIds: ["coverA", "a2", "a3"] }],
     });
   });
+});
+
+it("Shift selects from the same asset after a newer card appears at the front", () => {
+  const selectionRef = { current: { selected: "", selectedIds: [] } };
+  const anchorIdRef = { current: "" };
+  const select = (ids, id, shiftKey) => appFragment("const selectCard =", "// Select-all takes", {
+    assets: ids.map(id => ({ id })), anchorIdRef, selectionRef,
+    applySelection: (selectedIds, selected) => { selectionRef.current = { selectedIds, selected }; },
+    replaceSelection: ids => ids[0], setDetail: () => {},
+  }, "selectCard")(id, { shiftKey });
+  select(["A", "B", "C"], "B", false);
+  select(["D", "A", "B", "C"], "C", true);
+  assert.deepEqual(selectionRef.current.selectedIds, ["B", "C"]);
 });

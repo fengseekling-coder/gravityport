@@ -47,6 +47,8 @@ export type PinterestPin = {
   board_id: string;
   created_at: string;
   media_type: string;
+  /** Total images in a multiple_images Pin. Only its lead image is delivered. */
+  image_count?: number;
   /** What the Pin shows first: a video for video and multiple_videos Pins, and for multiple_mixed Pins that open on a video. */
   lead_media_type: "image" | "video";
   /** Still of the lead item (a video's cover for a video lead). */
@@ -509,6 +511,8 @@ function normalizePin(item: unknown): PinterestPin {
     board_id: String(obj.board_id || ""),
     created_at: String(obj.created_at || ""),
     media_type: String(obj.media_type || ""),
+    ...(obj.media_type === "multiple_images" && typeof obj.image_count === "number" && Number.isSafeInteger(obj.image_count)
+      ? { image_count: obj.image_count } : {}),
     lead_media_type: obj.lead_media_type === "video" ? "video" : "image",
     image: image
       ? {

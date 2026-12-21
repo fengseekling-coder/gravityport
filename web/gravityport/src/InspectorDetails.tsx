@@ -23,12 +23,10 @@ export type InspectorDetailsProps = {
   project: string
   writeText: (text: string) => Promise<void>
   /** Copies one text of this asset read from its complete row
-   * (MosaAsset.complete), never from a card's prefix; `write` defaults to
-   * writeText. */
+   * (MosaAsset.complete), never from a card's prefix. */
   copyCompleteText: (
     pick: (full: MosaAsset) => string,
     notices: { done: string; empty: string; failed: string },
-    write?: (text: string) => Promise<void>,
   ) => Promise<void>
   headerLine: string
   trashReasonInfo: ReturnType<typeof trashReasonNotice>
@@ -279,7 +277,7 @@ export function InspectorDetails(props: InspectorDetailsProps) {
                 onClick={async () => {
                   // 任务 359（TOAST-06i）：失败不能再报「已复制」。
                   try {
-                    try { await writeText(c) } catch { await navigator.clipboard?.writeText(c) }
+                    await writeText(c)
                     notify(fillNamed("已复制颜色 {color}", { color: c }))
                   } catch { notify("无法复制颜色") }
                 }}
@@ -408,8 +406,7 @@ export function InspectorDetails(props: InspectorDetailsProps) {
                 aria-label={tr("复制内容介绍")}
                 // 任务 359（TOAST-06g）：复制失败要有反馈，不再静默。
                 onClick={() => void copyCompleteText(full => full.introduction,
-                  { done: "已复制内容介绍", empty: "无法复制内容介绍", failed: "无法复制内容介绍" },
-                  async text => { try { await writeText(text) } catch { await navigator.clipboard?.writeText(text) } })}
+                  { done: "已复制内容介绍", empty: "无法复制内容介绍", failed: "无法复制内容介绍" })}
               >
                 <Icon name="copy" size={16} />
               </button>

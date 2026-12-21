@@ -12,6 +12,7 @@ import { join, resolve } from "node:path";
 import test, { before } from "node:test";
 import { createSqliteAssetStore } from "../lib/sqlite-asset-store.mjs";
 import { CARD_TEXT_LIMIT, cutCardText } from "../lib/sqlite-store/asset-records.mjs";
+import { appFragment } from "./helpers/app-fragment.mjs";
 import { deferTestPathRemoval } from "./test-cleanup.mjs";
 
 const ONE_PIXEL_PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M/wHwAF/gL+1CBR3wAAAABJRU5ErkJggg==", "base64");
@@ -298,6 +299,89 @@ test("a card says whether the request prompt differs, judged on the whole texts"
   fullRows.forEach((full) => assertCardOf(cardRows.find((card) => card.id === full.id), full, full.id));
   const reconcile = await store.listGalleryRowsForAssets({ projectId: PROJECT, collapseStacks: true, cardRows: true }, ids);
   assert.deepEqual(Object.fromEntries(reconcile.rows.map((card) => [card.id, card.request_prompt_differs === true])), verdicts, "reconciliation rows carry the same verdict");
+});
+
+// Invoke the same command the viewer and the gallery menu dispatch. Let the
+// real store resolve flat hits, then observe the destination and pending card.
+async function reveal(store, hit, { query = "", active = "所有素材", assetType = "all" } = {}) {
+  const pendingInspectRef = { current: "" };
+  let destination;
+  const show = appFragment("const showInLibrary =", "const addToActiveGroup =", {
+    project: PROJECT, active, assetType, debouncedQuery: query, sortOrder: "newest",
+    stackId: "", stackName: "", learningLibraryId: "", pendingInspectRef,
+    currentMenuMoment: () => ({}), menuTargetStillValid: () => true, menuRequestRef: { current: 0 },
+    fetchGalleryRows: async (params, ids) => {
+      assert.equal(params.scope, "all");
+      assert.equal(params.query, "");
+      assert.equal(params.mediaKind, "all");
+      return store.listGalleryRowsForAssets({ projectId: params.project, collapseStacks: true, cardRows: true }, ids);
+    },
+    goTo: next => { destination = next; },
+  }, "showInLibrary");
+  await show(adapter.normalizeAsset(hit, PROJECT, { cardList: true }));
+  return { ...destination, pending: pendingInspectRef.current };
+}
+
+test("show in library resolves a flat search hit and keeps a loose hit in the root gallery", async t => {
+  const { store, stackId } = await seededStore(t);
+  const search = await store.listAssetPage({ projectId: PROJECT, query: "lantern", stackCoverAnnotations: false, cardRows: true });
+  for (const [id, expected] of [["stack-b", stackId], ["stack-a", stackId], ["plain-3", ""]]) {
+    const hit = search.assets.find(row => row.id === id);
+    assert.ok(hit && !hit.stack);
+    const destination = await reveal(store, hit, { query: "lantern" });
+    assert.equal(destination.stackId, expected);
+    assert.equal(destination.pending, id);
+    assert.equal(destination.query, "");
+  }
+});
+
+test("show in library opens the stack of a filtered viewer representative even without a search", async t => {
+  const { store, stackId } = await seededStore(t);
+  await store.assignAssetsToGroup(PROJECT, ["stack-b"], "subset");
+  const { assets } = await store.listAssetPage({ projectId: PROJECT, group: "subset", collapseStacks: true, cardRows: true });
+  assert.equal(assets[0].id, "stack-b");
+  assert.equal(assets[0].stack.id, stackId);
+  const destination = await reveal(store, assets[0], { active: "group:subset", assetType: "image" });
+  assert.equal(destination.stackId, stackId);
+  assert.equal(destination.pending, "stack-b");
+  assert.equal(destination.active, "所有素材");
+  assert.equal(destination.assetType, "all");
+});
+
+test("show in library keeps the menu asset but follows its membership at click time", async t => {
+  const { store, stackId } = await seededStore(t);
+  await store.addAssetsToStack(PROJECT, stackId, ["plain-3"]);
+  await store.assignAssetsToGroup(PROJECT, ["stack-b"], "subset");
+  const group = { projectId: PROJECT, group: "subset", collapseStacks: true, cardRows: true };
+  const [frozen] = (await store.listAssetPage(group)).assets;
+  assert.equal(frozen.id, "stack-b");
+  assert.equal(frozen.stack.id, stackId);
+
+  await store.removeAssetsFromStack(PROJECT, stackId, [frozen.id]);
+  const [live] = (await store.listAssetPage(group)).assets;
+  assert.equal(live.id, frozen.id);
+  assert.ok(!live.stack);
+  const options = { active: "group:subset" };
+  const loose = await reveal(store, frozen, options);
+  assert.equal(loose.stackId, "");
+  assert.equal(loose.pending, "stack-b");
+
+  const next = await store.createAssetStack(PROJECT, ["short-2", frozen.id]);
+  for (const hit of [frozen, live]) {
+    const moved = await reveal(store, hit, options);
+    assert.equal(moved.stackId, next.id);
+    assert.equal(moved.pending, "stack-b");
+  }
+});
+
+test("show in library avoids pruning the newly loose asset against a stale collapsed gallery", () => {
+  const returning = { revision: 4, assets: [{ id: "stack-a", stack: { id: "S" } }] };
+  const reuse = (revealId, baselineAtStart) => appFragment("const reuse = returning", "let page: AssetPage =", {
+    revealId, returning, baselineAtStart,
+  }, "reuse");
+  assert.equal(reuse("stack-b", 5), null, "a newer library may have moved B out of S");
+  assert.equal(reuse("", 5), returning, "ordinary navigation still replays changes");
+  assert.equal(reuse("stack-a", 4), returning, "a current snapshot is reusable");
 });
 
 test("reconciliation rows are card rows when the gallery asks for cards", async (t) => {

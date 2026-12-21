@@ -28,6 +28,7 @@ export function remoteClipboardImageUrl(value) {
  */
 export async function fetchRemoteImageBytes(url, {
   fetch,
+  signal,
   maxBytes = REMOTE_IMAGE_MAX_BYTES,
   timeoutMs = REMOTE_IMAGE_TIMEOUT_MS,
 } = {}) {
@@ -36,10 +37,11 @@ export async function fetchRemoteImageBytes(url, {
   if (!target.ok) throw fail("invalid");
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const requestSignal = signal ? AbortSignal.any([controller.signal, signal]) : controller.signal;
   try {
     let response;
     try {
-      response = await fetch(target.href, { signal: controller.signal, credentials: "omit", cache: "no-store" });
+      response = await fetch(target.href, { signal: requestSignal, credentials: "omit", cache: "no-store" });
     } catch {
       throw fail(controller.signal.aborted ? "timeout" : "network");
     }

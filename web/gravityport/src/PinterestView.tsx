@@ -28,13 +28,15 @@ import {
   type PinterestPin,
   type PinterestStatus,
 } from "./pinterest-api.js";
-import { layoutPinColumns, pinCardDimensions, visiblePinterestBoards } from "./pinterest-layout.js";
+import { layoutPinColumns, pinCardDimensions, pinImageCount, visiblePinterestBoards } from "./pinterest-layout.js";
+import { neighbourAssetId } from "./gallery-keys.js";
 import { pinterestFormat, pinterestText } from "./pinterest-strings.js";
 import { usePinterestConnection } from "./use-pinterest-connection.js";
 import { PinterestBusinessNote, PinterestConvertLink } from "./pinterest-links.js";
 import type { Language } from "./i18n.js";
 import Icon from "./Icon";
 import ImageViewer from "./ImageViewer";
+import { clearWarmedViewerPreviews } from "./viewer-preload.js";
 import "./pinterest.css";
 
 type BoardsPager = ReturnType<typeof createPinterestPager<PinterestBoard>>;
@@ -256,6 +258,24 @@ export function pinViewerMedia(pin: PinterestPin): PinViewerMedia {
   };
 }
 
+/** Board paging stops at either end. Warm only reachable image Pins, never videos. */
+export function pinViewerPrefetchSrcs(pins: readonly PinterestPin[], index: number): string[] {
+  const urls = new Set<string>();
+  for (const step of [1, -1, 2, -2]) {
+    const pin = pins[index + step];
+    if (!pin || isPinterestVideoPin(pin)) continue;
+    if (Math.abs(step) === 1 && pin.image?.url) urls.add(pin.image.url);
+    const thumb = pinCardImage(pin);
+    if (thumb) urls.add(thumb);
+  }
+  return [...urls];
+}
+
+export function pinImageCountText(pin: PinterestPin, language: Language): string {
+  const count = pinImageCount(pin);
+  return count ? pinterestFormat("共 {count} 张", { count }, language) : "";
+}
+
 function PinterestPinCard({
   pin,
   language,
@@ -275,15 +295,20 @@ function PinterestPinCard({
   const src = pinCardImage(pin);
   const dims = pinCardDimensions(pin);
   const ratio = dims ? `${dims.width} / ${dims.height}` : "1 / 1";
+  const countText = pinImageCountText(pin, language);
   // The title lives in the hover tooltip (tooltip.ts picks up `title`), never on the card.
-  return (
+  const card = (
     <button
       type="button"
       className={`asset-card pinterest-pin-card${selected ? " asset-selected" : ""}`}
+      data-asset-id={pin.id}
       style={{ aspectRatio: ratio }}
       title={pin.title || undefined}
-      aria-label={pin.title || undefined}
+      aria-label={[pin.title, countText].filter(Boolean).join(" · ") || undefined}
       aria-pressed={selected}
+      onFocus={(event) => {
+        if (!selected && event.currentTarget.matches(":focus-visible")) onSelectPin?.(pin);
+      }}
       onClick={(event) => {
         if (event.detail > 1) return;
         (onSelectPin ?? onOpenPin)(pin);
@@ -305,6 +330,12 @@ function PinterestPinCard({
       ) : null}
     </button>
   );
+  return countText ? (
+    <div>
+      {card}
+      <span className="pinterest-image-count" aria-hidden="true">{countText}</span>
+    </div>
+  ) : card;
 }
 
 export function PinterestPinGrid({
@@ -492,6 +523,7 @@ export type PinterestViewHandle = {
   /** Viewer → board, board → board list. */
   back: () => void;
   openViewer: () => void;
+  selectNeighbour: (key: Parameters<typeof neighbourAssetId>[2]) => void;
   /** The Pin context menu's 在查看器中打开: open this Pin of the current board. */
   openPin: (pinId: string) => void;
 };
@@ -643,8 +675,29 @@ export const PinterestView = forwardRef<PinterestViewHandle, PinterestViewProps>
   }, [board, viewing]);
 
   const pins = pinsState.items;
+  const [columnWidth, setColumnWidth] = useState<number>();
+  const gridVisible = Boolean(board && !viewing && pins.length);
+  useLayoutEffect(() => {
+    if (!gridVisible) return;
+    const column = scrollRef.current?.querySelector(".pinterest-pin-column");
+    if (!column) return;
+    const measure = () => {
+      const width = column.getBoundingClientRect().width;
+      if (width > 0) setColumnWidth(width);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(column);
+    return () => observer.disconnect();
+  }, [gridVisible]);
+  const pinColumns = useMemo(() => layoutPinColumns(pins, columns, columnWidth), [pins, columns, columnWidth]);
   const selectedIndex = selectedPinId ? pins.findIndex((pin) => pin.id === selectedPinId) : -1;
   const selectedPin = selectedIndex >= 0 ? pins[selectedIndex] : null;
+  // Keep neighbours across page turns, but release them on close or unmount.
+  const viewerOpen = Boolean(board && viewing && selectedPin);
+  useEffect(() => {
+    if (viewerOpen) return clearWarmedViewerPreviews;
+  }, [viewerOpen]);
 
   // Like the main gallery, a board always has a focused Pin: the first one once
   // the list loads, so the right column is there from the start and clicking
@@ -698,6 +751,22 @@ export const PinterestView = forwardRef<PinterestViewHandle, PinterestViewProps>
       },
       openViewer: () => {
         if (selectedPin) openViewerFor(selectedPin);
+      },
+      selectNeighbour: (key) => {
+        const grid = scrollRef.current;
+        if (!grid || !selectedPin || viewing) return;
+        // All Pins of the loaded pages are mounted. Read the actual masonry
+        // boxes so differently sized cards follow the gallery's arrow rules.
+        const cards = Array.from(grid.querySelectorAll<HTMLElement>(".pinterest-pin-card")).map((node) => {
+          const { left, top, bottom, width, height } = node.getBoundingClientRect();
+          return { node, id: node.dataset.assetId || "", left, top, bottom, centerX: left + width / 2, centerY: top + height / 2 };
+        });
+        const id = neighbourAssetId(cards, selectedPin.id, key);
+        const next = cards.find((card) => card.id === id);
+        if (!next) return;
+        setSelectedPinId(next.id);
+        next.node.focus({ preventScroll: true });
+        next.node.scrollIntoView({ block: "nearest" });
       },
       openPin: (pinId: string) => {
         const pin = pins.find((entry) => entry.id === pinId);
@@ -799,7 +868,7 @@ export const PinterestView = forwardRef<PinterestViewHandle, PinterestViewProps>
       <>
         <PinterestPinGrid
           language={language}
-          columns={layoutPinColumns(pinsState.items, columns)}
+          columns={pinColumns}
           loading={pinsState.loading && pinsState.items.length === 0}
           error={pinsState.error ? t(pinterestErrorMessage(pinsState.error)) : ""}
           errorCode={errorCode(pinsState.error)}
@@ -861,6 +930,7 @@ export const PinterestView = forwardRef<PinterestViewHandle, PinterestViewProps>
         isVideo={isVideo}
         posterSrc={isVideo ? media.cover || undefined : undefined}
         thumbSrc={isVideo ? undefined : media.cover || undefined}
+        prefetchSrcs={pinViewerPrefetchSrcs(pins, selectedIndex)}
         failure={{ text: t(isVideo ? "无法播放此视频。" : "无法显示此图片。") }}
         notice={media.mode === "video-cover" ? { text: t("此视频只能在 Pinterest 中播放。") } : undefined}
         language={language}

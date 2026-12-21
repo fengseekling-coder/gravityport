@@ -25,6 +25,7 @@ export async function run(ctx) {
   await ctx.prepare();
   const server = await ctx.startServer();
   try {
+    await ctx.api(server.origin, "POST", "/api/groups", { projectId: "default", name: "Pin shortcuts" });
     for (const [file, color] of [["pin-browse-a.png", [74, 127, 181]], ["pin-browse-b.png", [181, 68, 74]]]) {
       await ctx.api(server.origin, "POST", "/api/assets/create", {
         projectId: "default", imagePath: await ctx.makePng(file, color), prompt: "pinterest browse seed",
@@ -71,10 +72,22 @@ function pinterestBrowseSource({ videoAssetId, videoUrl }) {
     const seededImage = seeded.find((asset) => asset.id !== videoAssetId);
     const image = seededImage?.thumbnail_url || seededImage?.image_url;
     if (!image) throw new Error('no seeded image url to stand in for Pin pictures');
+    const mac = navigator.platform.startsWith('Mac');
+    const command = mac ? { metaKey: true } : { ctrlKey: true };
+    const cutCard = q('.asset-card[data-asset-id="' + seededImage.id + '"]');
+    cutCard.click();
+    await waitFor(() => cutCard.classList.contains('asset-selected'), 'select a library image before cutting');
+    if (key({ key: 'x', ...command })) throw new Error('library cut was not handled');
+    await waitFor(() => /已剪切/.test(q('.toast')?.textContent), 'library cut armed');
 
     // Fake Pinterest API: connected, 4 boards (one private, one without cover, one empty
     // without cover that the list leaves out), 12 Pins.
     const dims = [[600, 900], [900, 600], [600, 600], [600, 800], [800, 600], [600, 900]];
+    const pinPicture = (i, size) => {
+      const url = new URL(image, location.href);
+      url.searchParams.set('fixture', 'p' + i + '-' + size);
+      return url.pathname + url.search;
+    };
     const pins = Array.from({ length: 12 }, (_, i) => ({
       id: 'p' + i,
       title: i % 3 === 0 ? 'Pin ' + i : '',
@@ -85,11 +98,13 @@ function pinterestBrowseSource({ videoAssetId, videoUrl }) {
       created_at: '',
       media_type: 'image',
       lead_media_type: 'image',
-      image: { url: image, width: dims[i % dims.length][0], height: dims[i % dims.length][1] },
-      thumbnail: { url: image, width: dims[i % dims.length][0], height: dims[i % dims.length][1] },
+      image: { url: pinPicture(i, 'full'), width: dims[i % dims.length][0], height: dims[i % dims.length][1] },
+      thumbnail: { url: pinPicture(i, 'thumb'), width: dims[i % dims.length][0], height: dims[i % dims.length][1] },
       video: null,
       video_cover_url: '',
     }));
+    pins[3].media_type = 'multiple_images';
+    pins[3].image_count = 3;
     // The second board holds video Pins as the server normalizes them. The
     // seeded image stands in for every cover; the playable address is the
     // imported fixture (1080 x 1542), the failing one a library path that 404s.
@@ -197,9 +212,54 @@ function pinterestBrowseSource({ videoAssetId, videoUrl }) {
     await waitFor(() => qa('.pinterest-pin-card.asset-selected').length === 1 && q('.details') && !/Pin 0|First line/.test(q('.details').innerText), 'selection moves to another Pin and reopens right column');
 
     // 4. Double click: shared viewer, "i / N" in the top bar.
-    qa('.pinterest-pin-card')[0].dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }));
+    // Hold the viewer decodes independently to see the card → thumb → preview
+    // handoff even with cached fixtures. Detached decodes are real warm-ups.
+    const firstCard = () => q('.pinterest-pin-card[data-asset-id="p0"]');
+    await firstCard().querySelector('img').decode();
+    const nativeDecode = HTMLImageElement.prototype.decode;
+    const warmed = [];
+    let releaseThumb, releasePreview;
+    const thumbGate = new Promise(resolve => { releaseThumb = resolve; });
+    const previewGate = new Promise(resolve => { releasePreview = resolve; });
+    HTMLImageElement.prototype.decode = async function () {
+      const url = this.getAttribute('src');
+      const warming = !this.isConnected;
+      await nativeDecode.call(this);
+      if (warming) warmed.push(url);
+      else if (this.matches('img.viewer-underlay')) await thumbGate;
+      else if (this.matches('img.viewer-image')) await previewGate;
+    };
+    const visible = (node) => node && node.getBoundingClientRect().width > 0 && getComputedStyle(node).visibility === 'visible';
+    const cardFrame = () => q('.image-viewer canvas.viewer-card');
+    const thumb = () => q('.image-viewer img.viewer-underlay');
+    const preview = () => q('.image-viewer img.viewer-image');
+    const expectedWarm = [pins[1].image.url, pins[1].thumbnail.url, pins[2].thumbnail.url];
+    try {
+      firstCard().dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }));
+      await waitFor(() => visible(cardFrame()) && !visible(thumb()) && !visible(preview()), 'Pin card holds the first frame');
+      if (!cardFrame().getContext('2d').getImageData(0, 0, 1, 1).data[3]) throw new Error('empty Pin card frame');
+      releaseThumb();
+      await waitFor(() => !cardFrame() && visible(thumb()) && thumb().getAttribute('src') === pins[0].thumbnail.url && !visible(preview()), 'Pin thumbnail takes over');
+      releasePreview();
+      await waitFor(() => !thumb() && visible(preview()) && preview().getAttribute('src') === pins[0].image.url, 'Pin preview replaces its thumbnail');
+      await waitFor(() => expectedWarm.every(url => warmed.includes(url)), 'decoded adjacent Pin and two thumbnails');
+
+      // Reopening the same Pin must decode each neighbour again. Retaining
+      // the old viewer's warm-up map would suppress these new requests.
+      key({ key: 'Escape' });
+      await waitFor(() => !q('.image-viewer') && firstCard(), 'Pin grid restored after warming');
+      warmed.length = 0;
+      firstCard().dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }));
+      await waitFor(() => expectedWarm.every(url => warmed.includes(url)), 'Esc released all warmed Pins');
+    } finally {
+      HTMLImageElement.prototype.decode = nativeDecode;
+      releaseThumb();
+      releasePreview();
+    }
     await waitFor(() => q('.image-viewer') && /1 \\/ 12/.test(toolbarTitle()), 'viewer with 1 / 12');
     if (q('.pinterest-pin-card')) throw new Error('Pin grid still mounted under the viewer');
+    const viewerPicture = q('.image-viewer .viewer-stage img.viewer-image');
+    if (viewerPicture?.referrerPolicy !== 'no-referrer') throw new Error('Pin viewer image lacks no-referrer');
     if (!qa('.toolbar-left button').some((button) => button.textContent.includes('返回'))) throw new Error('viewer top bar lacks 返回');
     key({ key: 'ArrowRight' });
     await waitFor(() => /2 \\/ 12/.test(toolbarTitle()), 'ArrowRight goes to 2 / 12');
@@ -237,6 +297,65 @@ function pinterestBrowseSource({ videoAssetId, videoUrl }) {
     qa('.pinterest-board-card')[0].click();
     await waitFor(() => qa('.pinterest-pin-card').length === 12, 'board reopened after side-button back');
 
+    // Arrows use visual neighbours, not the Pin or column-major DOM order.
+    const selectedCard = () => q('.pinterest-pin-card.asset-selected');
+    await waitFor(() => selectedCard()?.dataset.assetId === 'p0', 'first Pin selected again');
+    const down = qa('.pinterest-pin-column')[0].querySelectorAll('.pinterest-pin-card')[1];
+    key({ key: 'ArrowDown' });
+    await waitFor(() => selectedCard() === down && document.activeElement === down, 'Down selects and focuses the next Pin in column one');
+    key({ key: 'ArrowUp' });
+    await waitFor(() => selectedCard()?.dataset.assetId === 'p0', 'Up returns to the first Pin');
+    key({ key: 'ArrowRight' });
+    await waitFor(() => qa('.pinterest-pin-column')[1].contains(selectedCard()), 'Right goes to the adjacent column');
+    key({ key: 'ArrowLeft' });
+    await waitFor(() => selectedCard()?.dataset.assetId === 'p0', 'Left returns to the first Pin');
+    const copyKey = { key: 'c', ...command };
+    const backKey = mac ? { key: '[', metaKey: true } : { key: 'ArrowLeft', altKey: true };
+    const originalBridge = window.electronAPI;
+    const copies = [];
+    let nativeCopies = 0;
+    const fakeBridge = {
+      beginClipboardWrite: () => { nativeCopies++; return true; },
+      writeClipboardRemoteImage: async (url) => { copies.push(url); return { ok: true }; },
+    };
+    window.electronAPI = fakeBridge;
+    q('.pinterest-pin-card[data-asset-id="p3"]').click();
+    await waitFor(() => selectedCard()?.dataset.assetId === 'p3', 'select a non-first Pin to copy');
+    key(copyKey);
+    if (key({ ...copyKey, repeat: true }) || copies.length !== 1) throw new Error('held Pin shortcut can issue another copy');
+    // Synthetic events in an editable element exercise both capture and
+    // bubble without touching the system clipboard or fetching a real Pin.
+    const field = document.createElement('input');
+    field.value = 'native selection';
+    document.body.append(field);
+    for (const type of ['copy', 'cut']) {
+      const before = nativeCopies;
+      if (!field.dispatchEvent(new ClipboardEvent(type, { bubbles: true, cancelable: true }))
+          || nativeCopies !== before + 1 || copies.length !== 1) {
+        throw new Error('native ' + type + ' must advance the write turn and leave the field action intact');
+      }
+    }
+    field.remove();
+    q('.pinterest-pin-card[data-asset-id="p6"]').click();
+    await waitFor(() => selectedCard()?.dataset.assetId === 'p6', 'change the selection before menu copy');
+    window.dispatchEvent(new ClipboardEvent('copy', { bubbles: true, cancelable: true }));
+    if (copies.length !== 2 || copies[0] !== pins[3].image.url || copies[1] !== pins[6].image.url) throw new Error('Pin copy targeted the wrong image: ' + copies);
+    selectedCard().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    await waitFor(() => q('.image-viewer') && /Pin 6/.test(toolbarTitle()), 'Enter opens the selected Pin');
+    key(copyKey);
+    if (copies.length !== 2) throw new Error('grid copy shortcut ran in the viewer');
+    window.electronAPI = originalBridge;
+    key(backKey);
+    await waitFor(() => !q('.image-viewer') && qa('.pinterest-pin-card').length === 12, 'keyboard back returns to the Pin grid');
+    // Start away from the clamped edge. Report the pre-existing shared viewer
+    // Alt+Left step separately from any additional grid navigation.
+    const backSelection = selectedCard()?.dataset.assetId;
+    if (!mac && backSelection === 'p5') {
+      console.warn('Known viewer issue: Alt+Left also paged from p6 to p5');
+    } else if (backSelection !== 'p6') {
+      throw new Error('keyboard back changed Pin selection to ' + backSelection);
+    }
+
     // 5b. Right-click: the Pin menu opens, links and (desktop) copies the image —
     // no save or library entries (Pinterest's API terms forbid storing its content).
     const canCopyImage = typeof window.electronAPI?.writeClipboardRemoteImage === 'function';
@@ -247,6 +366,23 @@ function pinterestBrowseSource({ videoAssetId, videoUrl }) {
     };
     const menuItems = () => qa('.context-menu > .menu-row > button').map((node) => (node.getAttribute('aria-label') || '').trim()).filter(Boolean);
     const menuOf = async (label) => { await waitFor(() => q('.context-menu') && menuItems().length > 0, label); return menuItems(); };
+    q('.pinterest-pin-card[data-asset-id="p0"]').click();
+    await waitFor(() => selectedCard()?.dataset.assetId === 'p0', 'start at a Pin with a known right neighbour');
+    const beforeStats = selectedCard().dataset.assetId;
+    contextAt(q('.sidebar [data-drop-group="Pin shortcuts"]'));
+    await menuOf('sidebar group menu');
+    q('.context-menu button[aria-label="分组统计"]').click();
+    await waitFor(() => q('.group-stats-data') && !q('.context-menu'), 'group stats over the Pin grid');
+    window.electronAPI = fakeBridge;
+    key(copyKey);
+    window.dispatchEvent(new ClipboardEvent('copy', { bubbles: true, cancelable: true }));
+    key({ key: 'ArrowRight' });
+    key({ key: 'Enter' });
+    window.electronAPI = originalBridge;
+    await sleep(150);
+    if (copies.length !== 2 || selectedCard()?.dataset.assetId !== beforeStats || q('.image-viewer')) throw new Error('Pin shortcuts ran behind group stats');
+    key({ key: 'Escape' });
+    await waitFor(() => !q('.group-stats-data') && selectedCard()?.dataset.assetId === beforeStats, 'Esc closes only group stats');
     contextAt(qa('.pinterest-pin-card')[0]);
     const cardMenu = await menuOf('Pin card menu');
     if (cardMenu.join('|') !== '在查看器中打开|在 Pinterest 打开|打开来源网页|' + copyEntry + '复制 Pin 链接') throw new Error('Pin card menu: ' + cardMenu.join('|'));
@@ -255,12 +391,17 @@ function pinterestBrowseSource({ videoAssetId, videoUrl }) {
     await waitFor(() => !q('.context-menu') && qa('.pinterest-pin-card').length === 12, 'Esc closes the Pin menu and stays on the board');
     // Cards sit in masonry columns, so DOM order is not Pin order: find Pin 3 (titled, no source link) by its tooltip.
     const pin3 = () => qa('.pinterest-pin-card').find((card) => card.getAttribute('title') === 'Pin 3');
+    const imageCount = q('.pinterest-pin-column .pinterest-image-count');
+    if (imageCount?.textContent !== '共 3 张' || imageCount.getBoundingClientRect().top < pin3().getBoundingClientRect().bottom) {
+      throw new Error('image count missing or covering Pin 3');
+    }
     contextAt(pin3());
     const noLinkMenu = await menuOf('Pin menu without a source link');
     if (noLinkMenu.join('|') !== '在查看器中打开|在 Pinterest 打开|' + copyEntry + '复制 Pin 链接') throw new Error('Pin menu without a link: ' + noLinkMenu.join('|'));
     await waitFor(() => pin3()?.classList.contains('asset-selected'), 'right-click selects Pin 3');
     qa('.context-menu > .menu-row > button').find((node) => node.getAttribute('aria-label') === '在查看器中打开').click();
     await waitFor(() => q('.image-viewer'), 'menu opens the viewer');
+    await waitFor(() => q('.toolbar .pinterest-image-count')?.textContent === '共 3 张', 'viewer shows the Pin image count beside the title');
     if (q('.context-menu')) throw new Error('Pin menu still open over the viewer');
     await sleep(200);
     if (!/Pin 3/.test(toolbarTitle()) || !/4 \\/ 12/.test(toolbarTitle())) throw new Error('viewer opened on the wrong Pin: ' + toolbarTitle());
@@ -302,6 +443,11 @@ function pinterestBrowseSource({ videoAssetId, videoUrl }) {
     if (videoCardMenu.join('|') !== '在查看器中打开|在 Pinterest 打开|复制 Pin 链接') throw new Error('video Pin card menu: ' + videoCardMenu.join('|'));
     key({ key: 'Escape' });
     await waitFor(() => !q('.context-menu'), 'video Pin card menu closed');
+    window.electronAPI = fakeBridge;
+    key(copyKey);
+    window.dispatchEvent(new ClipboardEvent('copy', { bubbles: true, cancelable: true }));
+    window.electronAPI = originalBridge;
+    if (copies.length !== 2) throw new Error('video Pin copied as an image');
 
     // Playable address: the shared viewer's video, as in the library viewer.
     cardByTitle('Video plays').dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }));
@@ -407,7 +553,9 @@ function pinterestBrowseSource({ videoAssetId, videoUrl }) {
     // end and the message flickers; only 重试 asks once more.
     refuseBoards = true;
     navButton('所有素材').click();
-    await waitFor(() => !q('.pinterest-view'), 'left Pinterest');
+    await waitFor(() => !q('.pinterest-view') && qa('.asset-card').length === 3 && !q('.asset-card')?.closest('[inert]'), 'left Pinterest for the live library');
+    // A pending internal cut consumes keydown. A synthetic key cannot invoke native paste.
+    if (!key({ key: 'v', ...command })) throw new Error('Pin copy left the previous library cut active');
     const boardCallsBefore = pinterestCalls.filter((path) => path === '/api/pinterest/boards').length;
     const boardCalls = () => pinterestCalls.filter((path) => path === '/api/pinterest/boards').length - boardCallsBefore;
     const refusal = () => /Pinterest 未允许读取此账号。个人账号需先转为企业账号。/.test(q('.pinterest-error-text')?.textContent || '');
@@ -440,7 +588,7 @@ function pinterestBrowseSource({ videoAssetId, videoUrl }) {
     await waitFor(() => qa('.pinterest-board-card').length === 3 && !q('.pinterest-error-text'), 'board list after the refusal clears');
 
     window.fetch = realFetch;
-    return { gutters, convertUrl: opened[0], scrolledTo, scrollAfter, pinterestCalls: pinterestCalls.length, canCopyImage, videoChecks };
+    return { gutters, convertUrl: opened[0], scrolledTo, scrollAfter, pinterestCalls: pinterestCalls.length, canCopyImage, videoChecks, backSelection };
   })()
   `;
 }

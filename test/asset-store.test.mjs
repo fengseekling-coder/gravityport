@@ -143,7 +143,13 @@ test("JSON favorite toggle is serialized and does not create a recipe revision",
   await mkdir(projectRoot, { recursive: true });
   await writeFile(sourcePath, await pngBytes());
   const store = createAssetStore({ projectRoot, managerDir });
-  const created = await store.createAsset({ assetId: "favorite-json", imagePath: sourcePath, favorite: false });
+  const created = await store.createAsset({ assetId: "favorite-json", imagePath: sourcePath, favorite: false, rating: 4 });
+  assert.equal((await store.listGroups("default")).unorganized, 1);
+  assert.equal((await store.listGroups("default")).favorites, 0);
+  await store.toggleFavorite("default", created.id);
+  assert.equal((await store.listGroups("default")).unorganized, 0);
+  assert.deepEqual(await store.listAssets({ projectId: "default", unorganized: true }), []);
+  await store.toggleFavorite("default", created.id);
   const initialHistory = await store.getRecipeSnapshotHistory("default", created.id);
 
   const [first, second] = await Promise.all([
@@ -807,7 +813,7 @@ test("JSON store listAssets combines multiple filters with AND semantics", async
   // These share source=codex-generated, group=g1, category=c1, style=s1 so we can test combos
   await store.createAsset({ assetId: "fav-true-recent", imagePath: sourcePath, sourceType: "codex-generated", group: "g1", category: "c1", style: "s1", favorite: true, created_at: now });
   await store.createAsset({ assetId: "fav-true-old", imagePath: sourcePath, sourceType: "codex-generated", group: "g1", category: "c1", style: "s1", favorite: true, created_at: longAgo });
-  await store.createAsset({ assetId: "rating-fav-recent", imagePath: sourcePath, sourceType: "codex-generated", group: "g1", category: "c1", style: "s1", rating: 3, created_at: now });
+  await store.createAsset({ assetId: "rated-recent", imagePath: sourcePath, sourceType: "codex-generated", group: "g1", category: "c1", style: "s1", rating: 3, created_at: now });
   await store.createAsset({ assetId: "not-fav-but-recent", imagePath: sourcePath, sourceType: "codex-generated", group: "g1", category: "c1", style: "s1", favorite: false, created_at: now });
 
   // 1. Single filter: source
@@ -822,28 +828,28 @@ test("JSON store listAssets combines multiple filters with AND semantics", async
 
   // 3. source + group (AND): only assets where source=codex-generated AND group=g1
   const sourceGroup = await store.listAssets({ projectId: "default", source: "codex-generated", group: "g1" });
-  assert.equal(sourceGroup.length, 7); // all-match, wrong-category, wrong-style, fav-true-recent, fav-true-old, rating-fav-recent, not-fav-but-recent
+  assert.equal(sourceGroup.length, 7); // all-match, wrong-category, wrong-style, fav-true-recent, fav-true-old, rated-recent, not-fav-but-recent
   assert.ok(sourceGroup.every((a) => a.source?.type === "codex-generated" && a.group === "g1"));
 
   // 4. source + group + category + style
   const allFour = await store.listAssets({ projectId: "default", source: "codex-generated", group: "g1", category: "c1", style: "s1" });
-  // all-match, fav-true-recent, fav-true-old, rating-fav-recent, not-fav-but-recent
+  // all-match, fav-true-recent, fav-true-old, rated-recent, not-fav-but-recent
   assert.equal(allFour.length, 5);
   assert.ok(allFour.every((a) => a.source?.type === "codex-generated" && a.group === "g1" && a.category === "c1" && a.style === "s1"));
 
   // 5. favorite alone
   const byFav = await store.listAssets({ projectId: "default", favorite: true });
-  assert.equal(byFav.length, 3); // fav-true-recent, fav-true-old, rating-fav-recent
-  assert.ok(byFav.every((a) => a.rating > 0 || a.favorite === true));
+  assert.equal(byFav.length, 2); // fav-true-recent, fav-true-old
+  assert.ok(byFav.every((a) => a.favorite === true));
 
   // 6. favorite + source + group
   const favSourceGroup = await store.listAssets({ projectId: "default", favorite: true, source: "codex-generated", group: "g1" });
-  assert.equal(favSourceGroup.length, 3);
-  assert.ok(favSourceGroup.every((a) => (a.rating > 0 || a.favorite === true) && a.source?.type === "codex-generated" && a.group === "g1"));
+  assert.equal(favSourceGroup.length, 2);
+  assert.ok(favSourceGroup.every((a) => a.favorite === true && a.source?.type === "codex-generated" && a.group === "g1"));
 
   // 7. recent alone
   const byRecent = await store.listAssets({ projectId: "default", recent: true });
-  assert.equal(byRecent.length, 3); // fav-true-recent, rating-fav-recent, not-fav-but-recent
+  assert.equal(byRecent.length, 3); // fav-true-recent, rated-recent, not-fav-but-recent
   assert.ok(byRecent.every((a) => a.created_at >= new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString()));
 
   // 8. recent + source + group

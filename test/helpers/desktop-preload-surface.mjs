@@ -14,6 +14,7 @@ export const EXPECTED_PRELOAD_API_KEYS = Object.freeze([
   "aiSaveKey", // 任务 458：存 AI 服务密钥，主进程 safeStorage 加密后落盘
   "aiTestConnection", // 任务 458：向所选服务要一份模型清单（不收费），原文不回传
   "aiUpdateSettings", // 任务 458：改三块槽位与自定义服务（主进程逐项校验）
+  "beginClipboardWrite", // Native copy/cut must fence older OS writers before returning.
   "cancelUpdateDownload",
   "changeLibraryLocation",
   "checkForUpdates",
@@ -29,6 +30,7 @@ export const EXPECTED_PRELOAD_API_KEYS = Object.freeze([
   "getUpdateReady", // 任务 231：只读，主进程已下好并校验的更新包状态
   "libraryFileFlags", // drop-back guard: which dropped files already live in the library (booleans only)
   "onAnnouncementsChanged", // 12-11：主进程广播待显示公告变化，与 getPendingAnnouncements 成对，返回取消订阅函数
+  "onExportResult", // A5: main reports completion or failure of an export.
   "onMenuSearch",
   "onMenuSelectAll", // 任务 384：全选不走 role，经 menu-select-all 转给网页
   "onUpdateDownloadProgress",

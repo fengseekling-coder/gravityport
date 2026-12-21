@@ -195,6 +195,30 @@ describe("neighborPreviewSources", () => {
 });
 
 describe("warmViewerPreviews cancellation", () => {
+  it("cancels pending previews even before currentSrc resolves and releases completed ones on exit", () => {
+    const decoded = [];
+    const saved = globalThis.Image;
+    globalThis.Image = class {
+      currentSrc = "";
+      complete = false;
+      removeAttribute() {}
+      async decode() { decoded.push(this); }
+    };
+    try {
+      const urls = ["/next.jpg", "/thumb.jpg"];
+      preload.warmViewerPreviews(urls);
+      decoded[1].complete = true;
+      preload.clearWarmedViewerPreviews();
+      assert.equal(decoded[0].src, "");
+      assert.equal(decoded[1].src, "/thumb.jpg");
+      preload.warmViewerPreviews(urls);
+      assert.deepEqual(decoded.slice(2).map((image) => image.src), urls);
+    } finally {
+      preload.clearWarmedViewerPreviews();
+      globalThis.Image = saved;
+    }
+  });
+
   it("drops the responsive candidates before clearing the address of a request still loading", () => {
     const calls = [];
     const made = [];
