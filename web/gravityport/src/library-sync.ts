@@ -333,8 +333,13 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
     // commit asks during the load, the load's end asks again) read the journal
     // a second time when the first read found nothing new.
     pendingAfterPause = false
+    // Every await below may return into a newer life (reset, dispose): the
+    // run then stops before it reads or writes any shared state, so a rerun
+    // the new view asked for while this one held `running` survives (the
+    // finally below schedules it).
     try {
       await yieldToRender()
+      if (runLife !== life) return
       for (;;) {
         pendingRerun = false
         let view = deps.readView()
@@ -446,11 +451,13 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
           try {
             envelope = await deps.fetchChanges(view.project, baseline)
           } catch {
+            if (runLife !== life) break
             // The connection itself is unhappy; a full reload would fail the
             // same way. Wait for the next trigger (push, reconnect, mutation).
             count("change-request-errors")
             break
           }
+          if (runLife !== life) break
         }
         if (!envelope.complete) {
           fallback("incomplete", envelope.changes)
@@ -486,6 +493,7 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
           try {
             rows = await deps.fetchRows(view.query, fetchIds, view.nextCursor, affectedStacks)
           } catch {
+            if (runLife !== life) break
             count("rows-request-errors")
             rowsFailures += 1
             if (rowsFailures >= 2) {
@@ -495,6 +503,7 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
             }
             break
           }
+          if (runLife !== life) break
           rowsFailures = 0
         }
 
@@ -502,6 +511,7 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
         // so the freshness check compares against the LATEST view, not an
         // equally-stale snapshot.
         await yieldToRender()
+        if (runLife !== life) break
         // The gallery moved under the in-flight request (view switch, window
         // reload, pagination, the user's own mutation): discard everything —
         // baseline stays, whichever mover ran will schedule its own sync.
@@ -661,8 +671,11 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
   return {
     async ensureBaseline(project) {
       if (baseline != null) return baseline
+      const askedLife = life
       try {
         const token = await deps.fetchRevision(project)
+        // Read for a view that is gone (reset meanwhile): not this view's.
+        if (askedLife !== life) return baseline ?? provisional
         const counter = parseRevisionCounter(token)
         noteToken(token)
         if (counter != null && baseline == null) provisional = counter

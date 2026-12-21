@@ -772,6 +772,120 @@ describe("library-sync controller", () => {
     assert.equal(h.sync.quiescent(), true, "no release carried into the new view");
   });
 
+  it("A2 review-4 M4: a run that wakes after reset() leaves the new view's rerun alone", async () => {
+    const h = createHarness();
+    h.currentView.viewerOpen = false;
+    for (let i = 1; i <= 3; i += 1) h.library.addAsset(`a${i}`);
+    await h.sync.ensureBaseline("default");
+    await h.loadPage(["a3", "a2", "a1"]);
+    h.library.addAsset("a4");
+    // The old view's run starts and yields before reading anything.
+    h.sync.schedule();
+    h.sync.reset();
+    // The new view commits its window at the current revision; one more
+    // asset lands after it, so the new view needs a sync of its own.
+    const cardOf = (id) => ({ ...h.library.assets.get(id), node_sort: { createdAt: h.library.assets.get(id).createdAt, sortName: h.library.assets.get(id).name, searchScore: null } });
+    Object.assign(h.currentView, { viewKey: "view-2", generation: 2, cards: ["a4", "a3", "a2", "a1"].map(cardOf), loadedCardIds: ["a4", "a3", "a2", "a1"], nextCursor: null });
+    const token = h.library.token();
+    h.library.addAsset("a5");
+    h.sync.notePageRevision(token, null);
+    await h.settle();
+    assert.ok(ids(h.currentView.cards).includes("a5"), `new view got ${ids(h.currentView.cards)}`);
+    assert.equal(h.sync.getBaseline(), h.library.revision);
+  });
+
+  it("A2 review-4 M4: an old run's incomplete journal or failed rows after reset() changes nothing", async () => {
+    const h = createHarness();
+    h.currentView.viewerOpen = false;
+    for (let i = 1; i <= 3; i += 1) h.library.addAsset(`a${i}`);
+    await h.sync.ensureBaseline("default");
+    await h.loadPage(["a3", "a2", "a1"]);
+    const realChanges = h.library.fetchChanges;
+    const changesGate = deferred();
+    h.library.fetchChanges = async (project, since) => {
+      await changesGate.promise;
+      return { sinceRevision: since, currentRevision: since + 5, oldestRevision: since + 3, complete: false, changes: [] };
+    };
+    h.library.addAsset("a4");
+    h.sync.schedule();
+    await h.settle();
+    h.sync.reset();
+    changesGate.resolve();
+    await h.settle();
+    assert.deepEqual(h.fallbacks, [], "the old view's incomplete journal triggers no reload");
+    h.library.fetchChanges = realChanges;
+    // Failed rows: the old run's failure must not count toward the new view's.
+    await h.loadPage(["a4", "a3", "a2", "a1"]);
+    const realRows = h.library.fetchRows;
+    const rowsGate = deferred();
+    h.library.fetchRows = async () => { await rowsGate.promise; throw new Error("offline") };
+    h.library.addAsset("a5");
+    h.sync.schedule();
+    await h.settle();
+    h.sync.reset();
+    rowsGate.resolve();
+    await h.settle();
+    await h.loadPage(["a5", "a4", "a3", "a2", "a1"]);
+    let failOnce = true;
+    h.library.fetchRows = async (...args) => {
+      if (failOnce) { failOnce = false; throw new Error("offline") }
+      return realRows(...args);
+    };
+    h.library.addAsset("a6");
+    h.sync.schedule();
+    await h.settle();
+    assert.deepEqual(h.fallbacks, [], "one failure in the new view retries, it does not reload");
+    assert.ok(ids(h.currentView.cards).includes("a6"));
+  });
+
+  it("A2 review-4 M4: after dispose() no answer commits, falls back or arms a timer", async () => {
+    for (const outcome of ["rows", "fail", "incomplete"]) {
+      const h = createHarness();
+      h.currentView.viewerOpen = false;
+      for (let i = 1; i <= 3; i += 1) h.library.addAsset(`a${i}`);
+      await h.sync.ensureBaseline("default");
+      await h.loadPage(["a3", "a2", "a1"]);
+      const commits = h.commits.length;
+      const gate = deferred();
+      if (outcome === "incomplete") {
+        h.library.fetchChanges = async (project, since) => {
+          await gate.promise;
+          return { sinceRevision: since, currentRevision: since + 5, oldestRevision: since + 3, complete: false, changes: [] };
+        };
+      } else {
+        const realRows = h.library.fetchRows;
+        h.library.fetchRows = async (...args) => {
+          await gate.promise;
+          if (outcome === "fail") throw new Error("offline");
+          return realRows(...args);
+        };
+      }
+      h.library.addAsset("a4");
+      h.sync.schedule();
+      await h.settle();
+      h.sync.dispose();
+      gate.resolve();
+      await h.settle();
+      assert.equal(h.commits.length, commits, `${outcome}: no commit`);
+      assert.deepEqual(h.fallbacks, [], `${outcome}: no reload`);
+      assert.equal(h.timers.length, 0, `${outcome}: no timer`);
+    }
+  });
+
+  it("A2 review-4 M4: a revision read for a view that reset() left behind seeds nothing", async () => {
+    const h = createHarness();
+    h.library.addAsset("a1");
+    const pending = h.sync.ensureBaseline("default");
+    h.sync.reset();
+    await pending;
+    // The new view's window is read later; the old read (revision 1) must
+    // not pull its baseline down (min with a stale provisional).
+    h.library.addAsset("a2");
+    h.library.addAsset("a3");
+    h.sync.notePageRevision(h.library.token(), null);
+    assert.equal(h.sync.getBaseline(), 3);
+  });
+
   it("A2 review-3 H7: a page appended to a window without a baseline confirms nothing", async () => {
     const h = createHarness();
     h.library.addAsset("a1");
