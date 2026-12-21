@@ -13,7 +13,9 @@ import Database from "better-sqlite3";
 import { createSqliteAssetStore, sqliteDatabasePath } from "../lib/sqlite-asset-store.mjs";
 import {
   applyStackOrder,
+  chooseWidening,
   placeBetween,
+  STACK_POSITION_MAX,
   STACK_TAIL_RESERVE,
   STACK_POSITION_BASE,
   STACK_POSITION_GAP,
@@ -192,6 +194,128 @@ test("A2 review-3 M6: widening picks the side with the fewest members, not alway
   const rows = db.prepare("SELECT asset_id, position FROM asset_stack_members ORDER BY position").all();
   assert.deepEqual(rows.map((row) => row.asset_id), order);
   assert.ok(rows.every((row) => row.position % STACK_POSITION_QUANTUM === 0));
+  db.close();
+});
+
+/** Keys BASE + 128·k for the review-4 M1 shape: two dense runs of `m` single
+ * grid slots, with X far left and Y, Z far right. Dragging [X, 1, 3, Y, Z]
+ * after 0 leaves two dirty runs; widening the first one past 3 drags in Y
+ * and Z and loses room, which the old one-pointer search assumed never
+ * happens. */
+function review4M1Keys(m) {
+  const steps = [-200000, -(m + 3), -(m + 1)];
+  for (let k = -(m - 1); k <= 0; k += 1) steps.push(k);
+  steps.push(1, 3);
+  for (let k = 4; k <= m + 5; k += 1) steps.push(k);
+  steps.push(m + 8, 200000, 400000, 600000);
+  const name = (k) => (k === -200000 ? "X" : k === 400000 ? "Y" : k === 600000 ? "Z" : `k${k}`);
+  return steps.map((k) => [name(k), STACK_POSITION_BASE + STACK_POSITION_QUANTUM * k]);
+}
+
+function dropAfter(order, block, anchorId) {
+  const moving = new Set(block);
+  const rest = order.filter((id) => !moving.has(id));
+  rest.splice(rest.indexOf(anchorId) + 1, 0, ...block);
+  return rest;
+}
+
+test("A2 review-4 M1: five members dropped across two dense runs re-key one run's worth, not both", () => {
+  const db = new Database(":memory:");
+  db.exec("CREATE TABLE asset_stack_members (project_id TEXT, stack_id TEXT, asset_id TEXT, position INTEGER, UNIQUE (project_id, stack_id, position))");
+  const insert = db.prepare("INSERT INTO asset_stack_members VALUES ('p', 's', ?, ?)");
+  const members = review4M1Keys(1000);
+  for (const [id, key] of members) insert.run(id, key);
+  const order = dropAfter(members.map(([id]) => id), ["X", "k1", "k3", "Y", "Z"], "k0");
+  const changed = applyStackOrder(db, "p", "s", order);
+  // One dense run has to open up (~1000 members); the old search opened both.
+  assert.ok(changed.length <= 1010, `5 dragged members re-keyed ${changed.length}`);
+  const rows = db.prepare("SELECT asset_id, position FROM asset_stack_members ORDER BY position").all();
+  assert.deepEqual(rows.map((row) => row.asset_id), order);
+  assert.ok(rows.every((row) => row.position % STACK_POSITION_QUANTUM === 0));
+  db.close();
+});
+
+test("A2 review-4 M1: the widening choice matches an exhaustive search on random stacks", () => {
+  let seed = 7;
+  const random = () => {
+    seed = (seed * 1103515245 + 12345) % 2147483648;
+    return seed / 2147483648;
+  };
+  for (let round = 0; round < 3000; round += 1) {
+    const length = 2 + Math.floor(random() * 14);
+    const keys = [];
+    let key = Math.floor(random() * 4) * STACK_POSITION_QUANTUM;
+    for (let index = 0; index < length; index += 1) {
+      key += STACK_POSITION_QUANTUM * (1 + (random() < 0.7 ? 0 : Math.floor(random() * 4)));
+      keys.push(key);
+    }
+    const dirty = keys.map(() => random() < 0.35);
+    const runs = [];
+    for (let index = 0; index < length; index += 1) {
+      if (!dirty[index] || (index > 0 && dirty[index - 1])) continue;
+      let end = index;
+      while (end < length && dirty[end]) end += 1;
+      runs.push([index, end]);
+    }
+    const bound = (index) => (index < 0 ? -1 : index >= length ? Infinity : keys[index]);
+    for (const [start, end] of runs) {
+      if (placeBetween(bound(start - 1), bound(end), end - start)) continue;
+      let expected = Infinity;
+      for (let left = start - 1; left >= -1; left -= 1) {
+        if (left >= 0 && dirty[left]) continue;
+        for (let right = end; right <= length; right += 1) {
+          if (right < length && dirty[right]) continue;
+          if (placeBetween(bound(left), bound(right), right - left - 1)) {
+            expected = Math.min(expected, right - left - 1 - (end - start));
+          }
+        }
+      }
+      const chosen = chooseWidening(keys, dirty, start, end);
+      assert.equal(chosen.total, expected, `round ${round}: keys ${keys} dirty ${dirty} run ${start}-${end}`);
+      assert.ok(placeBetween(bound(chosen.left), bound(chosen.right), chosen.right - chosen.left - 1));
+    }
+  }
+});
+
+test("A2 review-4 M1: a real move of the five members journals exactly the re-keyed members", async (t) => {
+  const { store, raw, newAsset, keys, order, revision, journalSince } = await fixture(t);
+  const shape = review4M1Keys(40);
+  const ids = [];
+  for (let index = 0; index < shape.length; index += 1) ids.push(await newAsset());
+  const stack = await store.createAssetStack("default", ids);
+  const byName = new Map(shape.map(([name], index) => [name, ids[index]]));
+  const setKey = raw.prepare("UPDATE asset_stack_members SET position = ? WHERE project_id = 'default' AND stack_id = ? AND asset_id = ?");
+  raw.transaction(() => {
+    ids.forEach((id, index) => setKey.run(3 * STACK_POSITION_BASE + index, stack.id, id));
+    shape.forEach(([, key], index) => setKey.run(key, stack.id, ids[index]));
+  })();
+  const before = keys(stack.id);
+  const since = revision();
+  const block = ["X", "k1", "k3", "Y", "Z"].map((name) => byName.get(name));
+  const result = await store.moveAssetStackMembers("default", stack.id, block, byName.get("k0"), "after");
+  assert.deepEqual(await order(stack.id), dropAfter(ids, block, byName.get("k0")));
+  const after = keys(stack.id);
+  const changed = [...after].filter(([id, key]) => before.get(id) !== key).map(([id]) => id);
+  assert.ok(changed.length <= 40 + 10, `5 dragged members re-keyed ${changed.length} of ${ids.length}`);
+  const changes = await journalSince(since);
+  assert.equal(changes.length, 1);
+  assert.equal(changes[0].revision, result.revision);
+  assertKeyChangesJournaled(before, after, changes, "move");
+  assert.deepEqual(result.positions.map((entry) => entry.id).sort(), [...changed].sort());
+});
+
+test("A2 review-4 L1: appending past keys near the maximum widens instead of looping", () => {
+  const db = new Database(":memory:");
+  db.exec("CREATE TABLE asset_stack_members (project_id TEXT, stack_id TEXT, asset_id TEXT, position INTEGER, UNIQUE (project_id, stack_id, position))");
+  const insert = db.prepare("INSERT INTO asset_stack_members VALUES ('p', 's', ?, ?)");
+  insert.run("a", STACK_POSITION_BASE);
+  insert.run("b", STACK_POSITION_MAX - 2 * STACK_POSITION_GAP);
+  insert.run("c", STACK_POSITION_MAX);
+  insert.run("d", 5);
+  applyStackOrder(db, "p", "s", ["a", "b", "c", "d"], { freshIds: ["d"] });
+  const rows = db.prepare("SELECT asset_id, position FROM asset_stack_members ORDER BY position").all();
+  assert.deepEqual(rows.map((row) => row.asset_id), ["a", "b", "c", "d"]);
+  assert.ok(rows.every((row) => row.position <= STACK_POSITION_MAX && row.position % STACK_POSITION_QUANTUM === 0));
   db.close();
 });
 
