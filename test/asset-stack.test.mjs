@@ -52,7 +52,12 @@ test("asset stacks collapse to one gallery node and use the first member as cove
 
   const inside = await store.listAssetStackAssets("default", stack.id);
   assert.deepEqual(inside.assets.map((asset) => asset.id), ["b", "a", "c"]);
-  assert.deepEqual(inside.assets.map((asset) => asset.stack_position), [0, 1, 2]);
+  // A2: order keys are sparse, strictly increasing and on the 128 grid.
+  const keys = inside.assets.map((asset) => asset.stack_position);
+  keys.forEach((key, index) => {
+    assert.equal(key % 128, 0);
+    if (index) assert.ok(key > keys[index - 1]);
+  });
 });
 
 test("Unorganized excludes both manually grouped assets and assets already organized into a stack", async (t) => {

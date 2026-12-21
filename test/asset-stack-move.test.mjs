@@ -69,11 +69,12 @@ function exclusionRows(libraryDir) {
 
 // --- store level ---
 
-test("moving two assets between stacks appends them in input order and compacts the source", async (t) => {
+test("moving two assets between stacks appends them in input order and leaves the source keys alone", async (t) => {
   const { store } = await createFixtureStore(t);
   const stackA = await store.createAssetStack("default", ["a", "b", "c", "d"], { coverAssetId: "a" });
   const stackB = await store.createAssetStack("default", ["e", "f"], { coverAssetId: "e" });
 
+  const sourceKeysBefore = await memberPositions(store, "default", stackA.id);
   const result = await store.moveAssetsToStack("default", ["c", "d"], stackB.id);
 
   assert.equal(result.target.id, stackB.id);
@@ -83,9 +84,15 @@ test("moving two assets between stacks appends them in input order and compacts 
   assert.deepEqual(result.sources, [{ stackId: stackA.id, name: "", memberIdsBefore: ["a", "b", "c", "d"], movedAssetIds: ["c", "d"], dissolved: false, remainingAssetId: null }]);
 
   assert.deepEqual(await memberIds(store, "default", stackB.id), ["e", "f", "c", "d"], "moved assets append at the target tail in input order");
-  assert.deepEqual(await memberPositions(store, "default", stackB.id), [0, 1, 2, 3]);
+  const targetKeys = await memberPositions(store, "default", stackB.id);
+  targetKeys.forEach((key, index) => {
+    assert.equal(key % 128, 0);
+    if (index) assert.ok(key > targetKeys[index - 1], "target keys strictly increase");
+  });
   assert.deepEqual(await memberIds(store, "default", stackA.id), ["a", "b"], "the source loses the moved members");
-  assert.deepEqual(await memberPositions(store, "default", stackA.id), [0, 1], "source positions are compacted");
+  // A2: the members left behind keep their keys (no renumbering: an old page
+  // cursor into the source stays valid).
+  assert.deepEqual(await memberPositions(store, "default", stackA.id), sourceKeysBefore.slice(0, 2), "source keys are not renumbered");
   const sourceSummary = await store.getAssetStack("default", stackA.id);
   assert.equal(sourceSummary.count, 2);
   assert.equal(sourceSummary.cover_asset_id, "a");
