@@ -6,7 +6,8 @@
 // in a row without waiting for the sync, the Shift range anchor following its
 // card (not its old index) after a move, the full rendered order equal to the
 // database after the next page loads, and the reading position holding while
-// another window reorders the stack.
+// another window reorders the stack, and the viewer stepping from a member
+// the move answer kept past the loaded window to its real successor.
 import { PAGE_WAIT_SOURCE } from "./_shared.mjs";
 
 export const name = "stack-reorder-sync";
@@ -64,12 +65,11 @@ function pageSource(config) {
     // races deterministically; the flow's reads go around the gates.
     const realFetch = window.fetch.bind(window);
     const gates = new Map();
-    const delivered = new Set();
     const gate = (part) => { let open; const promise = new Promise((resolve) => { open = resolve; }); gates.set(part, promise); return () => { gates.delete(part); open(); }; };
     window.fetch = async (input, init) => {
       const response = await realFetch(input, init);
       const url = String(input?.url || input);
-      for (const [part, held] of gates) if (url.includes(part)) { await held; delivered.add(part); break; }
+      for (const [part, held] of gates) if (typeof part === 'function' ? part(url) : url.includes(part)) { await held; break; }
       return response;
     };
     async function api(path, method, body) {
@@ -254,52 +254,17 @@ function pageSource(config) {
         throw new Error('a card past the loaded window stayed selected: ' + JSON.stringify(afterSolo));
       }
 
-      // ── Review-2 M3: the move answer lands while the viewer shows the card ──
-      // Another window moves B past page one while this window's sync is held,
-      // so this window still shows B on page one; dragging A after B puts A
-      // past page one as well. The viewer opens on A before the move answer.
-      await waitForGalleryStable();
-      const view5 = renderedIds();
-      const cardB = view5[2];
-      const cardA = view5[0];
-      const holdSync = gate('/api/library-changes');
-      const holdRows = gate('/api/gallery-rows');
-      await api('/api/asset-stacks/' + config.stackId + '/move', 'POST', { projectId: 'default', assetIds: [cardB], anchorId: expected[expected.length - 1], placement: 'after' });
-      expected = moveBlockRelative(expected, [cardB], expected[expected.length - 1], 'after');
-      const holdMove = gate('/move');
-      const movesMark = requests('/move');
-      await dragOnto(cardA, cardB, 'after');
-      expected = moveBlockRelative(expected, [cardA], cardB, 'after');
-      await waitFor(() => requests('/move') > movesMark, 'the move request is sent');
-      await waitFor(() => selection().selected === cardA, 'A is the focused card');
-      key('Enter');
-      await waitFor(() => viewerName() !== '', 'the viewer opens on A');
-      const shownName = viewerName();
-      // The grid is unmounted while the viewer is open: its list size shows
-      // on the viewer title instead.
-      const viewerCount = () => Number(document.querySelector('.viewer-title[data-loaded-assets]')?.getAttribute('data-loaded-assets') || 0);
-      const countBefore = viewerCount();
-      holdMove();
-      // The answer is handed to the app; give its echo a few frames to land.
-      await waitFor(() => delivered.has('/move'), 'the held move answer is delivered');
-      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-      await sleep(200);
-      if (viewerName() !== shownName) throw new Error('the move answer pulled the viewer off its picture: ' + shownName + ' -> ' + viewerName());
-      if (viewerCount() !== countBefore) throw new Error('the move answer changed the viewer list under it: ' + countBefore + ' -> ' + viewerCount());
-      holdSync();
-      holdRows();
-      key('Escape');
-      await waitFor(() => viewerName() === '', 'the viewer closes');
-      await waitFor(async () => JSON.stringify(await serverOrder()) === JSON.stringify(expected), 'server order = A after B, past page one');
-      await waitFor(() => !cardFor(cardA) && !cardFor(cardB), 'A and B leave page one once the viewer closes');
-      await waitForGalleryStable();
-      if (!renderedMatches(expected)) throw new Error('rendered order != server order after the held move');
-
       // ── A cross-page selection cannot reorder, and says so ──
       // ⌘A selects all members (30 of them not loaded); ⌘-click frees one
       // loaded card as a target. Dragging onto it shows no insertion line,
       // sends no move, and tells the user why.
+      // The app's next-page read is held from here until the viewer segment
+      // steps across the page boundary: nothing may load the rest meanwhile.
+      const nextPageRead = (url) => url.includes('/api/asset-stacks/' + config.stackId + '/assets?') && url.includes('cursor=')
+        && !url.includes('fields=selection') && !url.includes('e2eProbe=1');
+      const holdNextPage = gate(nextPageRead);
       await waitForGalleryStable();
+      if (!(loadedCount() < config.stackSize)) throw new Error('the cross-page check needs unloaded members, loaded ' + loadedCount());
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', metaKey: true, bubbles: true }));
       await waitFor(() => selection().selectedIds.length === config.stackSize, 'select-all takes every member across pages');
       const view6 = renderedIds();
@@ -328,6 +293,63 @@ function pageSource(config) {
       if (requests('/move') !== movesBeforeBlocked) throw new Error('a cross-page selection sent a move');
       key('Escape');
       await waitForGalleryStable();
+
+      // ── Review-2 M3 / review-4 M3: the move answer lands while the viewer shows the card ──
+      // Another window moves B past page one (after the 120th member) while
+      // this window's sync is held, so this window still shows B on page one;
+      // dragging A after B puts A past page one as well. The viewer opens on
+      // A before the move answer, keeps it, and → then steps to the member
+      // after A in the server order (the 121st), not to the next page's
+      // first card.
+      await waitForGalleryStable();
+      const view5 = renderedIds();
+      const cardB = view5[2];
+      const cardA = view5[0];
+      const holdSync = gate('/api/library-changes');
+      const holdRows = gate('/api/gallery-rows');
+      const farAnchor = expected[119];
+      await api('/api/asset-stacks/' + config.stackId + '/move', 'POST', { projectId: 'default', assetIds: [cardB], anchorId: farAnchor, placement: 'after' });
+      expected = moveBlockRelative(expected, [cardB], farAnchor, 'after');
+      const holdMove = gate('/move');
+      const movesMark = requests('/move');
+      await dragOnto(cardA, cardB, 'after');
+      expected = moveBlockRelative(expected, [cardA], cardB, 'after');
+      await waitFor(() => requests('/move') > movesMark, 'the move request is sent');
+      await waitFor(() => selection().selected === cardA, 'A is the focused card');
+      key('Enter');
+      await waitFor(() => viewerName() !== '', 'the viewer opens on A');
+      const shownName = viewerName();
+      // The grid is unmounted while the viewer is open: its list size shows
+      // on the viewer title instead.
+      const viewerCount = () => Number(document.querySelector('.viewer-title[data-loaded-assets]')?.getAttribute('data-loaded-assets') || 0);
+      const countBefore = viewerCount();
+      const viewerIndex = () => Number((document.querySelector('.viewer-title[data-loaded-assets] span')?.textContent || '').split('/')[0].trim() || 0);
+      if (viewerIndex() !== 1) throw new Error('A should be the first card before the answer, viewer at ' + viewerIndex());
+      holdMove();
+      // The echo lands when A takes its new key: it re-sorts to the end of
+      // the loaded list, still on screen, and the list keeps its size.
+      await waitFor(() => viewerIndex() === countBefore, 'the move echo re-sorts A to the end of the loaded list (viewer at ' + viewerIndex() + ' of ' + countBefore + ')');
+      if (viewerName() !== shownName) throw new Error('the move answer pulled the viewer off its picture: ' + shownName + ' -> ' + viewerName());
+      if (viewerCount() !== countBefore) throw new Error('the move answer changed the viewer list under it: ' + countBefore + ' -> ' + viewerCount());
+      const syncMark = syncs();
+      holdSync();
+      holdRows();
+      await waitFor(() => syncs() > syncMark, 'the held sync merges (B leaves page one, A stays in the viewer)');
+      await waitFor(() => viewerName() === shownName && viewerIndex() === viewerCount(), 'A is still the viewer\\'s last loaded card');
+      if (viewerCount() !== countBefore - 1) throw new Error('B should have left the loaded list: ' + countBefore + ' -> ' + viewerCount());
+      await waitFor(async () => JSON.stringify(await serverOrder()) === JSON.stringify(expected), 'server order = A after B, past page one');
+      const successor = expected[expected.indexOf(cardA) + 1];
+      holdNextPage();
+      key('ArrowRight');
+      await waitFor(() => selection().selected !== cardA, 'the viewer steps across the page boundary');
+      if (selection().selected !== successor) {
+        throw new Error('→ from A went to ' + selection().selected + ' (index ' + expected.indexOf(selection().selected) + '), not the member after A ' + successor + ' (index ' + expected.indexOf(successor) + ')');
+      }
+      key('Escape');
+      await waitFor(() => viewerName() === '', 'the viewer closes');
+      await waitFor(() => loadedCount() === config.stackSize, 'the crossing loaded the rest of the stack');
+      await waitForGalleryStable();
+      if (!renderedMatches(expected)) throw new Error('rendered order != server order after the held move');
 
       // ── Load the next page: the whole rendered list equals the server ──
       const scroller = grid();
