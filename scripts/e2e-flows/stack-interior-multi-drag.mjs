@@ -4,8 +4,8 @@
 // pressed on one of them drags out of the window as three files — it used to
 // hand over only the pressed card — and the drag ghost shows the selected
 // count. A two-member selection dropped before another member reorders as one
-// block (the PATCH replaces the whole stack order, computed from the view's
-// display order). A single-card drag still hands over exactly one path with
+// block (one relative move naming only the two members; the view shows the
+// stack's manual order). A single-card drag still hands over exactly one path with
 // no count badge, and a stack-card drag inside the stack never merges.
 export const name = "stack-interior-multi-drag";
 export const description = "auto stack of 5: marquee 3 members and drag out hands 3 paths, ghost shows 3 -> 2 members dragged before another member move as one block, server order matches the view-order block move, ghost shows 2 -> single member drag out still hands 1 path, no count badge";
@@ -56,7 +56,7 @@ export async function run(ctx) {
     }
 
     // Block reorder: the two selected members move as one block before the
-    // target; the PATCH basis is the view's display order at drag time.
+    // target, in their order on screen (the stack's manual order).
     const expectedOrder = moveBlockRelative(result.domBefore, result.blockIds, result.targetId, result.placement);
     const orderNow = ((await ctx.api(server.origin, "GET", `/api/asset-stacks/${stackId}/assets?project=default&limit=250`)).assets || [])
       .map((asset) => asset.id);
@@ -315,7 +315,7 @@ function stackInteriorSource(config) {
     pointer(window, 'pointerup', dropX, dropY);
     await sleep(80);
     click(pressCard);
-    // The drop PATCHes the whole order computed from the view's display order.
+    // The drop sends one relative move; the server order becomes the block move.
     const expectedNext = (() => {
       const moving = new Set(blockIds);
       const block = domBefore.filter((id) => moving.has(id));
