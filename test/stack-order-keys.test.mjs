@@ -152,6 +152,20 @@ test("A2 review-2 M5: the top member keeps the older builds' append band clear, 
   `).run(stack.id), "the older build's reorder shift collides with nothing");
 });
 
+test("A2 review-3 M7: an empty removal writes no key and no revision", async (t) => {
+  const { store, raw, newAsset, keys, revision } = await fixture(t);
+  const ids = [];
+  for (let index = 0; index < 3; index += 1) ids.push(await newAsset());
+  const stack = await store.createAssetStack("default", ids);
+  // Legacy dense keys: the tail clear would re-key the top member.
+  ids.forEach((id, index) => raw.prepare("UPDATE asset_stack_members SET position = ? WHERE project_id = 'default' AND asset_id = ?").run(index, id));
+  const before = keys(stack.id);
+  const since = revision();
+  await store.removeAssetsFromStack("default", stack.id, []);
+  assert.deepEqual(keys(stack.id), before);
+  assert.equal(revision(), since);
+});
+
 test("placeBetween keeps keys aligned, ordered and inside the gap", () => {
   assert.deepEqual(placeBetween(-1, Infinity, 3), [STACK_POSITION_BASE, STACK_POSITION_BASE + STACK_POSITION_GAP, STACK_POSITION_BASE + 2 * STACK_POSITION_GAP]);
   const between = placeBetween(1000 * STACK_POSITION_QUANTUM, 1010 * STACK_POSITION_QUANTUM, 3);

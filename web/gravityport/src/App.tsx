@@ -3465,8 +3465,10 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       if (selectAllAbortRef.current === controller) selectAllAbortRef.current = null
       selectAllInFlightRef.current = false
       selectAllDroppedRef.current = new Set()
+      // In finally: the early return above that asks for the retry skips
+      // anything after the try statement.
+      if (retry) void selectAllAcrossPages(attempt + 1)
     }
-    if (retry) void selectAllAcrossPages(attempt + 1)
   }
   // A ⌘A queued behind an in-flight load fires once the view settles — but
   // only if the settled view is still the one it was pressed in and no
