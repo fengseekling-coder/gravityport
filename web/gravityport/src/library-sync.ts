@@ -69,6 +69,13 @@ export type LibrarySyncCommit = {
   viewer: LibrarySyncViewerAction
   /** The inspected card was among the touched ids: re-fetch its detail. */
   inspectorRefreshNeeded: boolean
+  /** Cards the server still places in this view, past the loaded window
+   * (moved beyond the page cursor): not in `cards`, but a selection of them
+   * stays — paging brings them back. */
+  pastWindowIds: string[]
+  /** Requested ids the server no longer places in this view at all: a
+   * selection of them drops even if they were never loaded. */
+  leftViewIds: string[]
 }
 
 export type LibrarySyncFallbackReason =
@@ -168,6 +175,10 @@ const snapshotIsStale = (view: LibrarySyncView, fresh: LibrarySyncView, mutation
   // The picture the viewer is on decides where a merge may move it: when the
   // user paged on while the rows were being read, the answer was computed for
   // a place the viewer has already left.
+  // Opening or closing the viewer changes what a merge must keep in place (the
+  // viewed picture is pinned only while the viewer is open), even on the same
+  // picture.
+  if (fresh.viewerOpen !== view.viewerOpen) return true
   if ((view.viewerOpen || fresh.viewerOpen) && fresh.viewedId !== view.viewedId) return true
   if (fresh.cards.length !== view.cards.length) return true
   for (let index = 0; index < view.cards.length; index += 1) {
@@ -176,6 +187,16 @@ const snapshotIsStale = (view: LibrarySyncView, fresh: LibrarySyncView, mutation
   return false
 }
 
+
+/** What a rows answer says about the requested ids beyond the merged list:
+ * which still belong to the view past the loaded window, and which left it. */
+function windowVerdicts(requestedIds: readonly string[], rows: MosaGalleryRows | null): { pastWindowIds: string[]; leftViewIds: string[] } {
+  if (!rows) return { pastWindowIds: [], leftViewIds: [] }
+  const pastCursor = new Set(rows.afterCursorRowIds)
+  const pastWindowIds = [...new Set(Object.values(rows.rowByAssetId).filter(id => pastCursor.has(id)))]
+  const leftViewIds = requestedIds.filter(id => rows.rowByAssetId[id] == null)
+  return { pastWindowIds, leftViewIds }
+}
 
 export function parseRevisionCounter(token: unknown): number | null {
   const value = Number.parseInt(String(token ?? "").split(":")[0] ?? "", 10)
@@ -280,6 +301,12 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
         // Viewer-close release: re-run the kept card(s) through a rows fetch
         // even though their journal delta is already merged — the view's
         // verdict on them is the rows response, not the journal.
+        // A card owed a re-check that the open viewer is showing again stays
+        // pinned instead: releasing it now would pull the picture away.
+        if (pendingRelease.length && view.viewerOpen && view.viewedId && pendingRelease.includes(view.viewedId)) {
+          pinned.add(view.viewedId)
+          pendingRelease = pendingRelease.filter(id => id !== view.viewedId)
+        }
         if (pendingRelease.length && baseline != null) {
           const releaseIds = pendingRelease
           pendingRelease = []
@@ -324,6 +351,7 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
                 revision: baseline,
                 viewer: releaseViewer.action === "stay" && releaseViewer.pin ? { action: "stay" } : releaseViewer,
                 inspectorRefreshNeeded: false,
+                ...windowVerdicts(releaseIds, releaseRows),
               })
             } else {
               // 修改请求还没返回：这轮不查，放回等下一轮。
@@ -470,12 +498,16 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
           })
           : { cards: [...view.cards], removedIds: [] as string[], replacedStackCards: {} as Record<string, string> }
         const nextIds = reconcile.cards.map(card => card.id)
-        // A pin expires once the card matches the view again (it has a fresh
-        // row); a rowless pinned card stays until the viewer closes.
-        const freshRowIds = new Set((rows?.rows ?? []).map(row => row.id))
+        // A pin expires once the card matches the view again inside the
+        // loaded window (it has a fresh row there); a rowless pinned card —
+        // or one whose fresh row now lies past the page cursor — stays until
+        // the viewer closes, and the release then puts it where it belongs.
+        const pastCursor = new Set(rows?.afterCursorRowIds ?? [])
+        const freshRowIds = new Set((rows?.rows ?? []).map(row => row.id).filter(id => !pastCursor.has(id)))
         for (const id of [...pinned]) {
           if (freshRowIds.has(id)) pinned.delete(id)
         }
+        const pinsOwed = new Set(pinned)
         const mappedViewedId = reconcile.replacedStackCards[view.viewedId] ?? view.viewedId
         const viewer = viewerAfterReconcile({
           previousIds,
@@ -501,6 +533,15 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
         for (const id of [...pinned]) {
           if (id !== mappedViewedId) pinned.delete(id)
         }
+        // A card that leaves the pin set here (the viewer stepped to another
+        // picture, or closed before releaseViewer ran) without a verdict in
+        // this merge still owes one: it goes to the release re-check, in this
+        // same run.
+        const owed = [...pinsOwed].filter(id => !pinned.has(id) && !goneSet.has(id) && nextIds.includes(id))
+        if (owed.length) {
+          pendingRelease = [...new Set([...pendingRelease, ...owed])]
+          pendingRerun = true
+        }
 
         deps.hooks().onCommit({
           cards: reconcile.cards,
@@ -513,6 +554,7 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
           viewer,
           inspectorRefreshNeeded: fetchIds.includes(mappedViewedId)
             || classify.derivativeOnlyIds.includes(mappedViewedId),
+          ...windowVerdicts(fetchIds, rows),
         })
         noteBaseline(envelope.currentRevision)
         count("syncs")
@@ -602,7 +644,7 @@ export function createLibrarySync(deps: LibrarySyncDeps): LibrarySyncController 
     schedule,
     releaseViewer() {
       if (!pinned.size) return
-      pendingRelease = [...pinned]
+      pendingRelease = [...new Set([...pendingRelease, ...pinned])]
       pinned.clear()
       schedule()
     },

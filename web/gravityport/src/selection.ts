@@ -50,6 +50,25 @@ export function focusSelection(
     : { selectedIds: [], selected: id }
 }
 
+/** Which selection entries a live-sync merge keeps. A card in the merged
+ * list stays; one the server still places in the view past the loaded window
+ * stays (paging brings it back); one the rows answer says left the view
+ * drops, loaded or not; any other card that was loaded before the merge and
+ * is no longer in the list drops; a card never loaded and not named by the
+ * answer (a cross-page selection) stays. */
+export function syncSelectionKeep(input: {
+  mergedIds: Iterable<string>
+  previousIds: Iterable<string>
+  pastWindowIds: Iterable<string>
+  leftViewIds: Iterable<string>
+}): (id: string) => boolean {
+  const merged = new Set(input.mergedIds)
+  const previous = new Set(input.previousIds)
+  const pastWindow = new Set(input.pastWindowIds)
+  const leftView = new Set(input.leftViewIds)
+  return (id: string) => merged.has(id) || pastWindow.has(id) || (!previous.has(id) && !leftView.has(id))
+}
+
 /** Same-view refresh (pagination / SSE window reload): keep only the selection
  * entries still present in the freshly loaded view. Selections pointing at
  * assets that left the view are dropped instead of lurking as hidden batch

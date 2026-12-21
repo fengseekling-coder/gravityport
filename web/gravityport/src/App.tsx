@@ -11,7 +11,7 @@ import { pinterestFormat, pinterestText } from "./pinterest-strings"
 import { canCopyPinterestImage, fetchPinterestStatus, type PinterestPin, type PinterestStatus } from "./pinterest-api"
 import { translate, type Language } from "./i18n"
 import { buildContextMenu, buildGroupMenu, buildLearningLibraryMenu, buildPinterestPinMenu, type MenuContext, type MenuEntry } from "./context-menus"
-import { createStack, renameStack, dissolveStack, removeAssetsFromStack, addAssetsToStack, reorderStack, assignStackToGroup, trashStack, restoreAssets, permanentlyDeleteAssets, emptyTrash, listStackMemberIds, listStackMemberPaths, dropAssetsOnCard } from "./library-actions"
+import { createStack, renameStack, dissolveStack, removeAssetsFromStack, addAssetsToStack, reorderStack, moveStackMembers, assignStackToGroup, trashStack, restoreAssets, permanentlyDeleteAssets, emptyTrash, listStackMemberIds, listStackMemberPaths, dropAssetsOnCard } from "./library-actions"
 import { planStackDropUndo, runStackDropUndo } from "./stack-drop-undo"
 import { describeError, importFailureTail, messageForErrorCode, errorMessage } from "./error-messages"
 import {
@@ -27,7 +27,7 @@ import { trashRemainingDays } from "./trash-ui"
 import { desktopAPI, isClipboardTurn, takeClipboardTurn, type UpdateReadyState } from "./desktop"
 import { AnnouncementLayer } from "./AnnouncementLayer"
 import { useAnnouncements } from "./use-announcements"
-import { focusSelection, logicalSelection, pruneSelection, replaceSelection, toggleModifierSelection } from "./selection"
+import { focusSelection, logicalSelection, pruneSelection, replaceSelection, syncSelectionKeep, toggleModifierSelection } from "./selection"
 import { captureMenuTarget, deleteSubject, expandDeleteTargets, galleryViewKey, galleryViewState, menuTargetStillValid, type DeleteSubject, type MenuTarget } from "./operation-target"
 import { boxFromPoints, boxesIntersect, marqueeAutoScrollDelta, marqueeAutoScrollStep, marqueeSelection, masonryCardBoxes, MARQUEE_AUTO_SCROLL_TICK_MS, MARQUEE_DRAG_THRESHOLD_PX, type Box } from "./marquee"
 import { resolvePromptSaveTarget, type PromptDraft } from "./prompt-edit"
@@ -48,14 +48,14 @@ import {
 } from "./gallery-window"
 import { readStoredColumns, resolveInitialColumns, writeStoredColumns } from "./gallery-columns"
 import {
-  buildScrollRecord, GalleryScrollMemory, listAppended, listChangedInPlace, pickLayoutAnchor, resolveLayoutAnchorScrollTop,
+  buildScrollRecord, GalleryScrollMemory, isGalleryScrollKey, listAppended, listChangedInPlace, pickLayoutAnchor, resolveLayoutAnchorScrollTop,
   resolveRestoredScrollTop, revealCardScrollTop, shouldSmoothScrollToTop,
   type GalleryScrollRecord, type LayoutAnchor,
 } from "./gallery-scroll-memory"
 import { deriveEmptyState } from "./empty-state"
 import { describeGroupStats } from "./group-stats"
 import { createLibrarySync, parseRevisionCounter, type LibrarySyncCommit, type LibrarySyncController, type LibrarySyncHooks, type LibrarySyncView } from "./library-sync"
-import { focusAfterRemoval, followedGroupRename, mergeNextPage, pageTotalIsCurrent, removedCardCount, stackViewDead, viewCardTotal, viewerSuccessorAfterRemoval } from "./gallery-reconcile"
+import { applyStackPositions, focusAfterRemoval, followedGroupRename, mergeNextPage, pageTotalIsCurrent, removedCardCount, stackViewDead, viewCardTotal, viewerSuccessorAfterRemoval } from "./gallery-reconcile"
 import {
   checkVersionConsistency,
   createReadyGate,
@@ -183,6 +183,8 @@ function cardElementAt(x: number, y: number): HTMLElement | null {
 }
 
 const GALLERY_PAGE_SIZE = 100
+// The stack move endpoint takes at most this many dragged members (A2).
+const STACK_MOVE_MAX_IDS = 20_000
 // Virtualization thresholds mirror the gallery QA budgets: below this many
 // loaded assets every card mounts; above it only the viewport window stays in
 // the DOM (real cards in the hydrate zone, same-geometry placeholders in the
@@ -488,7 +490,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   // confirmation was opened for (see navigateAsset and confirmDelete).
   const navigateSeqRef = useRef(0)
   // The page-boundary fetch a press has on its way: the viewer session, the picture it started from and the list it saw.
-  const crossingPageRef = useRef<{ session: number; fromId: string | undefined; count: number; page: Promise<MosaAsset[] | null> } | null>(null)
+  const crossingPageRef = useRef<{ session: number; fromId: string | undefined; cursor: string | null; page: Promise<MosaAsset[] | null> } | null>(null)
   const deleteViewerRef = useRef<{ session: number; assetId: string } | null>(null)
   // The asset the open viewer has really drawn (or whose failure it shows):
   // null from the moment another asset takes the stage until it is on screen.
@@ -866,8 +868,12 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   const learnFilterQuery = learningLibraryId ? learningFilterParams(learnFilter) : {}
   const learnFilterKey = learningLibraryId && learnFilter ? `${learnFilter.kind}:${learnFilter.id}` : ""
   const mediaKind = assetType === "image" ? "img" : assetType === "video" ? "video" : "all"
+  // A2: inside a stack the default order is the stack's own (manual) order;
+  // 名称排序 stays available. The page request, the view key, the live sync
+  // query, import insertion and stack reorder all read this one value.
+  const gallerySort: AssetQuery["sort"] = stackId && sortOrder !== "name" ? "manual" : sortOrder as AssetQuery["sort"]
   const buildQuery = (cursor?: string): AssetQuery => ({
-    project, q: debouncedQuery, scope, mediaKind, sort: sortOrder as AssetQuery["sort"],
+    project, q: debouncedQuery, scope, mediaKind, sort: gallerySort,
     ...(source ? { source } : {}), ...(group ? { group } : {}),
     ...(learningLibraryId ? { learningLibrary: learningLibraryId, ...learnFilterQuery } : {}),
     ...(stackId ? { stackId } : {}),
@@ -920,7 +926,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     // A same-view refresh (a sync fallback, the 刷新 menu) must re-fetch the
     // WHOLE loaded window: collapsing back to the first page would throw away
     // the user's scrolled pages. Incremental syncs never come through here.
-    const viewKey = galleryViewKey({ project, active, query: debouncedQuery, sortOrder, assetType, stackId, learnFilterKey })
+    const viewKey = galleryViewKey({ project, active, query: debouncedQuery, sortOrder: gallerySort, assetType, stackId, learnFilterKey })
     const windowRefresh = viewKeyRef.current === viewKey && assetsRef.current.length > GALLERY_PAGE_SIZE
     // Task 152 scroll restore: a real view switch owes the next committed load
     // a restore (recorded position, or the top when the view was never
@@ -999,7 +1005,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       selectAllAbortRef.current?.abort()
       pendingSelectAllRef.current = null
       applySelection([], preserve)
-      anchorIndexRef.current = -1
+      anchorIdRef.current = ""
     }
     setLoading(true)
     galleryLoadingRef.current = true
@@ -1689,7 +1695,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   // that has not returned yet, or one whose read failed, leaves the previous
   // view's cards in the grid: they stay visible (so the wait does not flash)
   // but take no gesture, and the loading or error state sits over them.
-  const requestedViewKey = galleryViewKey({ project, active, query: debouncedQuery, sortOrder, assetType, stackId, learnFilterKey })
+  const requestedViewKey = galleryViewKey({ project, active, query: debouncedQuery, sortOrder: gallerySort, assetType, stackId, learnFilterKey })
   const viewState = galleryViewState({ cardsViewKey, requestedViewKey, loadFailed: !loading && loadError !== null })
   const cardsStale = viewState !== "live"
   // A wait that ends within a beat should not flash anything: the dimming and
@@ -2494,6 +2500,27 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     applyGalleryHold()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [galleryWindow])
+  // The user scrolling (wheel, scrollbar drag, paging keys) takes the place
+  // back from a hold that has not run yet: the hold restores where the user
+  // was, never where they have just gone.
+  useEffect(() => {
+    const grid = gridNode
+    if (!grid) return
+    const cancel = () => { pendingHoldRef.current = null }
+    const key = (event: KeyboardEvent) => {
+      if (isGalleryScrollKey(event.key)) cancel()
+    }
+    grid.addEventListener("wheel", cancel, { passive: true })
+    grid.addEventListener("pointerdown", cancel, { passive: true })
+    grid.addEventListener("touchstart", cancel, { passive: true })
+    grid.addEventListener("keydown", key)
+    return () => {
+      grid.removeEventListener("wheel", cancel)
+      grid.removeEventListener("pointerdown", cancel)
+      grid.removeEventListener("touchstart", cancel)
+      grid.removeEventListener("keydown", key)
+    }
+  }, [gridNode])
   // The observer is bound to the grid element, which is replaced by the viewer,
   // the Pinterest view and the version canvas: it follows the node's own mount
   // (`gridNode`) or a fresh grid keeps no size observer and window updates go blind.
@@ -2690,6 +2717,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     const grid = gridRef.current
     if (!grid) return
     releaseLayoutAnchor()
+    pendingHoldRef.current = null
     const reduced = typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches
     if (shouldSmoothScrollToTop(grid.scrollTop, grid.clientHeight, reduced)) {
       const from = grid.scrollTop
@@ -2901,7 +2929,9 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   }, [debouncedQuery])
 
   // ── multi-selection ──
-  const anchorIndexRef = useRef<number>(-1)
+  // The Shift-click range anchor is a card ID, not an index: a reorder or a
+  // live-sync merge moves cards, and an index would then point elsewhere.
+  const anchorIdRef = useRef<string>("")
   // Mirror of the current selection so consecutive same-tick interactions
   // (rapid ctrl-clicks) compose instead of reading stale render state. The
   // revision counter rises on every commit; long-running selection work
@@ -2972,7 +3002,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     }
   }, [])
   const focusAssetFromKeyboard = (id: string) => {
-    anchorIndexRef.current = assetsRef.current.findIndex(card => card.id === id)
+    anchorIdRef.current = id
     // Tabbing onto the card the app had focused on its own makes it the user's
     // pick: the ring was already there, but Delete ignored it until now.
     if (id === selectionRef.current.selected && implicitFocusRef.current === id) { applySelection([], id); return }
@@ -3112,14 +3142,26 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   // window and the app's own mutations are exactly what the sync saw.
   const applySyncCommit = (commit: LibrarySyncCommit) => {
     const previousIds = assetsRef.current.map(item => item.id)
-    const previousIdSet = new Set(previousIds)
     const followed = (id: string) => commit.replacedStackCards[id] ?? id
     // A complete row read meanwhile, not yet in assetsRef, keeps its texts.
     setAssets(old => keepLoadedTexts(old, commit.cards))
     if (commit.pageTotal != null) setPageTotal(commit.pageTotal)
+    // A row this client removed (trash, restore, delete) that the server now
+    // places in the view again — another window restored it — is a member
+    // like any other: a later page must not filter it out.
+    for (const id of [...commit.cards.map(item => item.id), ...commit.pastWindowIds]) removedLocallyRef.current.delete(id)
     // Selection prunes like a full reload (loaded-and-gone drops, off-page
-    // stays), with stack-cover swaps followed to the new card.
+    // stays), with stack-cover swaps followed to the new card. The rows
+    // answer decides cards it names: one still in the view past the loaded
+    // window stays selected, one that left the view drops even if it was
+    // never loaded (a cross-page selection).
     const validIds = new Set(commit.cards.map(item => item.id))
+    const keepSelected = syncSelectionKeep({
+      mergedIds: commit.cards.map(item => item.id),
+      previousIds,
+      pastWindowIds: commit.pastWindowIds,
+      leftViewIds: commit.leftViewIds,
+    })
     const kept = selectionRef.current
     const selectAllBusy = selectAllInFlightRef.current || pendingSelectAllRef.current !== null
     if (!selectAllBusy) {
@@ -3127,7 +3169,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       const pruned = pruneSelection(
         kept.selectedIds.map(followed),
         mappedSelected,
-        id => validIds.has(id) || !previousIdSet.has(id),
+        keepSelected,
       )
       if (pruned.changed || (!pruned.selectedIds.length && !pruned.selected)) {
         const focus = pruned.selected
@@ -3197,7 +3239,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     cards: assetsRef.current,
     loadedCardIds: assetsRef.current.map(item => item.id),
     query: {
-      project, scope, query: debouncedQuery, sort: sortOrder, mediaKind,
+      project, scope, query: debouncedQuery, sort: gallerySort, mediaKind,
       ...(source ? { source } : {}), ...(group ? { group } : {}),
       ...(learningLibraryId ? { learningLibrary: learningLibraryId, ...learnFilterQuery } : {}),
       ...(stackId ? { stackId } : {}),
@@ -3253,8 +3295,9 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   useEffect(() => { spaceDownCardRef.current = null }, [requestedViewKey])
   const selectCard = (id: string, event: { shiftKey: boolean; metaKey: boolean; ctrlKey: boolean }) => {
     const index = assets.findIndex(a => a.id === id)
-    if (event.shiftKey && anchorIndexRef.current >= 0) {
-      const [from, to] = [Math.min(anchorIndexRef.current, index), Math.max(anchorIndexRef.current, index)]
+    const anchorIndex = anchorIdRef.current ? assets.findIndex(a => a.id === anchorIdRef.current) : -1
+    if (event.shiftKey && anchorIndex >= 0 && index >= 0) {
+      const [from, to] = [Math.min(anchorIndex, index), Math.max(anchorIndex, index)]
       const range = assets.slice(from, to + 1).map(a => a.id)
       applySelection(range, replaceSelection(range, selectionRef.current.selected))
       return
@@ -3266,10 +3309,10 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       const base = !current.length && focused === implicitFocusRef.current ? [] : logicalSelection(current, focused)
       const toggled = toggleModifierSelection(base, focused, id)
       applySelection(toggled.selectedIds, toggled.selected)
-      anchorIndexRef.current = index
+      anchorIdRef.current = id
       return
     }
-    anchorIndexRef.current = index
+    anchorIdRef.current = id
     applySelection([], id)
     setDetail(true)
   }
@@ -3732,14 +3775,23 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     })
     return true
   }
-  // Reorder is only safe when the stack view shows the complete membership in
-  // its canonical order (no search term, "all" types, no pending page): the
-  // PATCH replaces the whole order, and a partial view would drop the tail.
+  // A2: a drag inside a stack is a relative move ("these members go just
+  // before / after that one"), resolved against the server's current order in
+  // one transaction. It names no other member, so it needs neither the whole
+  // stack loaded nor the live sync to be idle — a partly loaded or briefly
+  // stale list cannot be written back. Only the stack's own order can be
+  // edited (no name sort), and only on the unfiltered list.
+  // A2: reordering needs the whole stack on screen in its own order — not a
+  // subset picked by a search, a type, or a scope that filters members
+  // (favorites, 待整理, a source, a learning library). A group is the
+  // stack's own classification (every member carries it), so a stack opened
+  // from a group shows all of it. Unloaded pages do not matter: a move names
+  // only the dragged members and its anchor.
   const stackReorderAllowed = () => {
-    if (!stackId) return false
-    if (debouncedQuery || assetType !== "all") return false
-    if (nextCursor) return false
-    return assets.length >= (pageTotal ?? assets.length)
+    if (!stackId || gallerySort !== "manual") return false
+    if (debouncedQuery || query.trim() || assetType !== "all") return false
+    if (scope !== "all" || source || learningLibraryId) return false
+    return cardsLiveNow()
   }
   const flushCardDragMove = (drag: CardDragGesture) => {
     if (!drag.dragging || drag.awaitingPaths || cardDragRef.current !== drag) return
@@ -4054,21 +4106,46 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   }
   const runReorderDrop = async (drop: CardDropTarget, gesture: { dragIds: string[] }) => {
     if (!drop.cardId || gesture.dragIds.includes(drop.cardId) || !stackReorderAllowed()) return
+    // Nothing visible would move (and no dragged member is off the loaded
+    // pages): skip the request.
     const currentIds = assetsRef.current.map(item => item.id)
+    const loaded = new Set(currentIds)
     const nextIds = moveBlockRelative(currentIds, gesture.dragIds, drop.cardId, drop.placement)
-    if (nextIds.length === currentIds.length && nextIds.every((id, i) => id === currentIds[i])) return
+    if (gesture.dragIds.every(id => loaded.has(id))
+      && nextIds.every((id, i) => id === currentIds[i])) return
+    if (gesture.dragIds.length > STACK_MOVE_MAX_IDS) {
+      notify(errorMessage({ code: "STACK_MOVE_TOO_LARGE" }, language))
+      return
+    }
     cardDragMutationRef.current = true
+    const view = viewKeyRef.current
+    const cursorAtRequest = nextCursorRef.current
     try {
-      await reorderStack(project, stackId, nextIds)
+      const moved = await moveStackMembers(project, stackId, gesture.dragIds, drop.cardId, drop.placement, cursorAtRequest)
+      // Local echo of the server's answer, through the same order keys the
+      // live sync merges: only while this view is on screen, and only while
+      // the sync has not merged this revision (or a later one) itself — then
+      // the list already reflects it, and these keys could be older.
+      const baseline = librarySyncRef.current?.getBaseline() ?? null
+      if (view === viewKeyRef.current && cardsLiveNow() && (baseline == null || baseline < moved.revision)) {
+        const echoed = applyStackPositions(assetsRef.current, moved.positions, moved.afterCursorIds)
+        if (echoed) {
+          assetsRef.current = echoed
+          setAssets(echoed)
+        }
+        if (moved.nextCursor && nextCursorRef.current === cursorAtRequest) {
+          nextCursorRef.current = moved.nextCursor
+          setNextCursor(moved.nextCursor)
+        }
+      }
       scheduleSync()
     } catch (error) {
-      // A concurrent membership change can make the drag snapshot stale
-      // between pointerdown and PATCH; reload the stack and ask for a new drag
-      // instead of leaking the server's validation prose.
-      if ((error as { code?: string })?.code === "STACK_ORDER_MISMATCH") {
-        notify("堆叠内容已变化，列表已刷新。请重新排序。")
-        scheduleSync()
+      // The dragged members or the anchor left the stack meanwhile; nothing
+      // was written. The live sync brings the list up to date.
+      if ((error as { code?: string })?.code === "STACK_MOVE_STALE") {
+        notify("堆叠内容已变化，请重新拖动。")
       } else notify(errorMessage(error, language))
+      scheduleSync()
     } finally { cardDragMutationRef.current = false }
   }
   cardDragFinishRef.current = (drop, side, gesture) => {
@@ -4283,7 +4360,10 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         const next = selectionRef.current.selected ? neighbourAssetId(cards, current, e.key) : current
         if (!next) return
         e.preventDefault()
-        anchorIndexRef.current = assets.findIndex(a => a.id === next)
+        // Arrow navigation scrolls the gallery itself: a position hold still
+        // waiting for its frame must not pull the view back afterwards.
+        pendingHoldRef.current = null
+        anchorIdRef.current = next
         applySelection([], next)
         // The ring and the keyboard focus move together: Space or Enter right
         // after an arrow press acts on the card the ring shows.
@@ -4877,19 +4957,29 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       // follows when nothing else moved it: the same viewing session, the
       // picture the press started from, no newer page-turn and no delete
       // confirmation waiting on that picture.
+      // The page on its way is identified by the viewing session, the picture
+      // and the cursor it was asked from — not the list length, which a live
+      // merge can change while the page travels.
       let crossingPage = crossingPageRef.current
-      if (!crossingPage || crossingPage.session !== session || crossingPage.fromId !== fromId || crossingPage.count !== visible.length) {
-        const mark = { session, fromId, count: visible.length, page: fetchNextPage() }
+      const cursorNow = nextCursorRef.current
+      if (!crossingPage || crossingPage.session !== session || crossingPage.fromId !== fromId || crossingPage.cursor !== cursorNow) {
+        const mark = { session, fromId, cursor: cursorNow, page: fetchNextPage() }
         const clear = () => { if (crossingPageRef.current === mark) crossingPageRef.current = null }
         mark.page.then(clear, clear)
         crossingPageRef.current = mark
         crossingPage = mark
       }
       const merged = await crossingPage.page
-      if (merged && merged.length > visible.length
+      // The next picture is the one after the press's picture in the list as
+      // it is now — never "the old count's index": a reorder or a live-sync
+      // merge while the page was on its way moves cards, and that index would
+      // then land on a picture in the middle of the list.
+      const at = merged ? merged.findIndex(item => item.id === fromId) : -1
+      const following = merged && at >= 0 ? merged[at + 1] : undefined
+      if (following
         && previewRef.current && viewerSessionRef.current === session && navigateSeqRef.current === seq
         && selectionRef.current.selected === fromId && !deletingRef.current && !permanentDeleteRef.current) {
-        focusAsset(merged[visible.length].id)
+        focusAsset(following.id)
       }
       return
     }
@@ -6713,10 +6803,10 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
                   </>
                 )}
                 <ToolbarSelect label={tr("类型与排序")}
-                  display={(assetType === "all" ? "" : `${tr(assetType === "video" ? "视频" : "图片")} · `) + tr(sortOrder === "name" ? "名称排序" : "最新优先")}
+                  display={(assetType === "all" ? "" : `${tr(assetType === "video" ? "视频" : "图片")} · `) + tr(sortOrder === "name" ? "名称排序" : stackId ? "手动顺序" : "最新优先")}
                   groups={[
                     { label: tr("素材类型"), value: assetType, onChange: setAssetType, options: [{ value: "all", label: tr("全部类型") }, { value: "image", label: tr("图片") }, { value: "video", label: tr("视频") }] },
-                    { label: tr("排序"), value: sortOrder, onChange: setSortOrder, options: [{ value: "newest", label: tr("最新优先") }, { value: "name", label: tr("名称排序") }] },
+                    { label: tr("排序"), value: sortOrder === "name" ? "name" : "newest", onChange: setSortOrder, options: [{ value: "newest", label: tr(stackId ? "手动顺序" : "最新优先") }, { value: "name", label: tr("名称排序") }] },
                   ]} />
                 <ColumnControl value={columns} onChange={changeColumns} language={language} />
                 <label className="search">

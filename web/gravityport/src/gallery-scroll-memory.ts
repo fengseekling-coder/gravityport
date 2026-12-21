@@ -142,6 +142,12 @@ export function listChangedInPlace(previousIds: readonly string[], ids: readonly
   return false
 }
 
+/** Keys that scroll the gallery on their own (the browser's default
+ * scrolling): pressing one is the user taking the scroll position. */
+export function isGalleryScrollKey(key: string): boolean {
+  return key === "PageUp" || key === "PageDown" || key === "Home" || key === "End" || key === " "
+}
+
 /** True when the same view's list grew by a page appended at the end and
  * nothing before it changed. Earlier cards keep their placement, so the
  * reader's scrollTop is still the same view. */

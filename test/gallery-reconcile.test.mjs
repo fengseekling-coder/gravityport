@@ -397,3 +397,44 @@ describe("viewerSuccessorAfterRemoval", () => {
     assert.deepEqual(reconcile.mergeNextPage(rows("a"), rows("x"), new Set(["x"])).map(row => row.id), ["a"]);
   });
 });
+
+describe("applyStackPositions (A2 local echo)", () => {
+  const stack = { id: "s1", count: 5, name: "S" };
+  const member = (id, position) => card(id, { stackPosition: position, stack });
+  it("re-keys the moved cards and re-sorts by the stack order, leaving the others in place", () => {
+    const cards = [member("a", 1024), member("b", 2048), member("c", 3072), member("d", 4096)];
+    const next = reconcile.applyStackPositions(cards, [{ id: "d", position: 1536 }]);
+    assert.deepEqual(next.map(item => item.id), ["a", "d", "b", "c"]);
+    assert.equal(next[1].stack_position, 1536);
+    // The untouched cards are the same objects (no needless re-render).
+    assert.equal(next[0], cards[0]);
+    assert.equal(next[2], cards[1]);
+  });
+  it("returns null when no loaded card changes its key", () => {
+    const cards = [member("a", 1024), member("b", 2048)];
+    assert.equal(reconcile.applyStackPositions(cards, [{ id: "z", position: 1 }]), null);
+    assert.equal(reconcile.applyStackPositions(cards, [{ id: "a", position: 1024 }]), null);
+  });
+  it("orders equal keys by id, the same tie-break as the server cursor", () => {
+    const cards = [member("b", 2048), member("a", 4096)];
+    const next = reconcile.applyStackPositions(cards, [{ id: "a", position: 2048 }]);
+    assert.deepEqual(next.map(item => item.id), ["a", "b"]);
+  });
+  it("replaying the same answer is idempotent", () => {
+    const cards = [member("a", 1024), member("b", 2048), member("c", 3072)];
+    const answer = [{ id: "c", position: 512 }, { id: "a", position: 2560 }];
+    const once = reconcile.applyStackPositions(cards, answer);
+    assert.deepEqual(once.map(item => item.id), ["c", "b", "a"]);
+    assert.equal(reconcile.applyStackPositions(once, answer), null);
+  });
+});
+
+describe("applyStackPositions past the window (A2 review-1)", () => {
+  const stack = { id: "s1", count: 5, name: "S" };
+  const member = (id, position) => card(id, { stackPosition: position, stack });
+  it("drops members the server reports past the loaded window", () => {
+    const cards = [member("a", 1024), member("b", 2048), member("c", 3072)];
+    const next = reconcile.applyStackPositions(cards, [{ id: "a", position: 9000 }], ["a"]);
+    assert.deepEqual(next.map(item => item.id), ["b", "c"]);
+  });
+});

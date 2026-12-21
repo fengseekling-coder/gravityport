@@ -108,7 +108,8 @@ export type MosaLibraryLocation = {
 export type AssetQuery = {
   project: string
   q: string
-  sort: "newest" | "oldest" | "name"
+  /** "manual" is a stack view's own order (stack views only). */
+  sort: "newest" | "oldest" | "name" | "manual"
   scope: "all" | "favorite" | "unorganized" | "trash"
   mediaKind: "all" | "img" | "video"
   source?: string

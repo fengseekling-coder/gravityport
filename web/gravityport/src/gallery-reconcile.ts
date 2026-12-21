@@ -400,6 +400,34 @@ export function reconcileGalleryList(
   return { cards: result, removedIds, replacedStackCards }
 }
 
+/** A2: the local echo of the user's own move inside a stack. The server
+ * returned the new order key of every member it re-keyed; loaded cards take
+ * their key and the list re-sorts by the stack order (a stable sort, so every
+ * other card keeps its place). Members the server reports past the loaded
+ * window (`afterCursorIds`) leave the list, as the live sync would drop
+ * them; paging brings them back in place. Returns null when no loaded card
+ * changed. The live sync later merges the same journal record through the
+ * ordinary path; replaying it is idempotent. */
+export function applyStackPositions(
+  cards: readonly MosaAsset[],
+  positions: readonly { id: string; position: number }[],
+  afterCursorIds: readonly string[] = [],
+): MosaAsset[] | null {
+  const byId = new Map(positions.map(entry => [entry.id, entry.position]))
+  const past = new Set(afterCursorIds)
+  let touched = false
+  const next: MosaAsset[] = []
+  for (const card of cards) {
+    if (past.has(card.id)) { touched = true; continue }
+    const position = byId.get(card.id)
+    if (position == null || card.stack_position === position) { next.push(card); continue }
+    touched = true
+    next.push({ ...card, stack_position: position })
+  }
+  if (!touched) return null
+  return next.sort((a, b) => compareGalleryNodes(a, b, { sort: "manual", stackView: true }))
+}
+
 // ─── viewer and focus ────────────────────────────────────────────────────────
 
 export type ViewerAfterReconcileResult =

@@ -208,6 +208,53 @@ export async function removeAssetsFromStack(
   });
 }
 
+/** What one drag inside a stack (POST …/move) reports back: the journal
+ *  revision it committed under, the new order key of every member it
+ *  re-keyed, and — when the block went right after the row the caller's
+ *  page cursor points at — the cursor that keeps the block loaded. */
+export type StackMoveResult = {
+  revision: number;
+  positions: { id: string; position: number }[];
+  /** Re-keyed members now past the caller's loaded window. */
+  afterCursorIds: string[];
+  nextCursor: string | null;
+};
+
+/** Move `assetIds` as one block (in their current stack order) to sit just
+ *  before or after `anchorId`. Names only the dragged members, so a stale
+ *  view of the rest of the stack can never be written back (A2). */
+export async function moveStackMembers(
+  project: string,
+  stackId: string,
+  assetIds: string[],
+  anchorId: string,
+  placement: "before" | "after",
+  cursor: string | null,
+): Promise<StackMoveResult> {
+  const result = await requestJson<{ revision?: unknown; positions?: unknown; afterCursorIds?: unknown; nextCursor?: unknown }>(
+    `/api/asset-stacks/${e(stackId)}/move`,
+    {
+      method: "POST",
+      body: { projectId: project, assetIds, anchorId, placement, ...(cursor ? { cursor } : {}) },
+    },
+  );
+  const positions = Array.isArray(result.positions)
+    ? result.positions
+      .map((entry) => entry as { id?: unknown; position?: unknown })
+      .filter((entry): entry is { id: string; position: number } =>
+        typeof entry.id === "string" && typeof entry.position === "number" && Number.isFinite(entry.position))
+      .map((entry) => ({ id: entry.id, position: entry.position }))
+    : [];
+  return {
+    revision: Number(result.revision) || 0,
+    positions,
+    afterCursorIds: Array.isArray(result.afterCursorIds)
+      ? result.afterCursorIds.filter((id): id is string => typeof id === "string")
+      : [],
+    nextCursor: typeof result.nextCursor === "string" && result.nextCursor ? result.nextCursor : null,
+  };
+}
+
 /** Reorder the members of a stack. The full member list must be supplied. */
 export async function reorderStack(
   project: string,

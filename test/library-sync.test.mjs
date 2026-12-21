@@ -98,8 +98,9 @@ function createFakeLibrary() {
       ...assets.get(id),
       node_sort: { createdAt: assets.get(id).createdAt, sortName: assets.get(id).name, searchScore: null },
     }));
+    // Like the server: only ids that have a row in the view map to one.
     const rowByAssetId = {};
-    for (const id of assetIds) rowByAssetId[id] = id;
+    for (const row of rows) rowByAssetId[row.id] = row.id;
     // 游标语义与真服务端一致：按 createdAt/id 比较而非列表下标——游标指向的
     // 卡可能已消失（归档），此时它比所有现存行都老，没有行在它之后。
     const boundaryAsset = boundaryCursor ? assets.get(String(boundaryCursor).replace(/^cur:/, "")) : null;
@@ -517,6 +518,119 @@ describe("library-sync controller", () => {
     assert.ok(h.commits.length >= 1, "the change is merged in the end");
   });
 
+  it("A2 M-R5-7: a merge read while the viewer was closed is discarded when the viewer opens on the same picture", async () => {
+    const h = createHarness();
+    h.library.addAsset("a1");
+    h.library.addAsset("a2");
+    h.library.addAsset("a3");
+    await h.sync.ensureBaseline("default");
+    await h.loadPage(["a3", "a2", "a1"]);
+    // a2 is the selected card; the viewer is closed.
+    h.currentView.viewerOpen = false;
+    h.currentView.viewedId = "a2";
+    const gate = deferred();
+    const original = h.library.fetchRows;
+    h.library.fetchRows = async (...args) => { await gate.promise; return original(...args) };
+    // a2 stops matching the view (no fresh row) while the rows are read.
+    h.suppressIds.add("a2");
+    h.library.journalPush({ kind: "asset-updated", entityType: "asset", entityId: "a2" });
+    h.sync.schedule();
+    await h.settle();
+    // The user opens the viewer on a2 before the answer lands.
+    h.currentView.viewerOpen = true;
+    gate.resolve();
+    await h.settle();
+    await h.settle();
+    await h.settle();
+    assert.ok((h.sync.stats()["stale-discards"] ?? 0) >= 1, "the answer computed for a closed viewer is discarded");
+    assert.ok(h.commits.length >= 1, "the change is merged in the end");
+    assert.ok(ids(h.commits.at(-1).cards).includes("a2"), "the open viewer keeps its picture (pinned), not pulled from under it");
+  });
+
+  it("A2 review-1 M2: a viewed card whose fresh row lies past the cursor stays pinned, and leaves on close", async () => {
+    const h = createHarness();
+    for (let i = 1; i <= 5; i += 1) h.library.addAsset(`a${i}`);
+    await h.sync.ensureBaseline("default");
+    await h.loadPage(["a5", "a4", "a3"]); // cursor cur:a3; a2, a1 not loaded
+    h.currentView.viewerOpen = true;
+    h.currentView.viewedId = "a4";
+    // a4 now sorts after the loaded window (older than a1).
+    h.library.assets.get("a4").createdAt = "2025-01-01T00:00:00.000Z";
+    h.library.journalPush({ kind: "asset-updated", entityType: "asset", entityId: "a4" });
+    h.sync.schedule();
+    await h.settle();
+    assert.ok(ids(h.commits.at(-1).cards).includes("a4"), "the open viewer keeps its picture");
+    assert.equal(h.sync.isPinned("a4"), true, "a fresh row past the cursor is no verdict: the pin stays");
+    h.currentView.viewerOpen = false;
+    h.currentView.viewedId = "";
+    h.sync.releaseViewer();
+    await h.settle();
+    await h.settle();
+    assert.deepEqual(ids(h.commits.at(-1).cards), ["a5", "a3"], "on close the card leaves the loaded window");
+    assert.ok(h.commits.at(-1).pastWindowIds.includes("a4"), "and is reported as still in the view past the window");
+  });
+
+  it("A2 review-1 M4: a pinned card the viewer stepped away from is re-checked, not forgotten", async () => {
+    const h = createHarness();
+    for (let i = 1; i <= 5; i += 1) h.library.addAsset(`a${i}`);
+    await h.sync.ensureBaseline("default");
+    await h.loadPage(["a5", "a4", "a3"]);
+    h.currentView.viewerOpen = true;
+    h.currentView.viewedId = "a4";
+    h.suppressIds.add("a4"); // a4 leaves the view (e.g. moved out of the stack)
+    h.library.journalPush({ kind: "asset-updated", entityType: "asset", entityId: "a4" });
+    h.sync.schedule();
+    await h.settle();
+    assert.equal(h.sync.isPinned("a4"), true);
+    // The user steps on to a3; an unrelated change syncs while the viewer stays open.
+    h.currentView.viewedId = "a3";
+    h.library.journalPush({ kind: "asset-updated", entityType: "asset", entityId: "a5" });
+    h.sync.schedule();
+    await h.settle();
+    await h.settle();
+    assert.equal(h.sync.isPinned("a4"), false);
+    assert.deepEqual(ids(h.commits.at(-1).cards), ["a5", "a3"], "a4 is released once the viewer left it");
+  });
+
+  it("A2 review-1 M4: a card owed a re-check that the viewer shows again stays pinned", async () => {
+    const h = createHarness();
+    for (let i = 1; i <= 4; i += 1) h.library.addAsset(`a${i}`);
+    await h.sync.ensureBaseline("default");
+    await h.loadPage(["a4", "a3", "a2"]);
+    h.currentView.viewerOpen = true;
+    h.currentView.viewedId = "a3";
+    h.suppressIds.add("a3");
+    h.library.journalPush({ kind: "asset-updated", entityType: "asset", entityId: "a3" });
+    h.sync.schedule();
+    await h.settle();
+    // Close, and reopen on the same picture before the release runs.
+    h.currentView.viewerOpen = false;
+    h.sync.releaseViewer();
+    h.currentView.viewerOpen = true;
+    await h.settle();
+    await h.settle();
+    assert.ok(ids(h.commits.at(-1).cards).includes("a3"), "the reopened picture is not pulled away");
+    assert.equal(h.sync.isPinned("a3"), true);
+  });
+
+  it("A2 review-1 H1/M3: a merge names the requested ids that left the view and those past the window", async () => {
+    const h = createHarness();
+    for (let i = 1; i <= 5; i += 1) h.library.addAsset(`a${i}`);
+    await h.sync.ensureBaseline("default");
+    await h.loadPage(["a5", "a4", "a3"]);
+    h.currentView.viewerOpen = false;
+    h.suppressIds.add("a1"); // never loaded, leaves the view
+    h.library.assets.get("a4").createdAt = "2025-01-01T00:00:00.000Z"; // loaded, now past the window
+    h.library.journalPush({ kind: "asset-updated", entityType: "asset", entityId: "a1" });
+    h.library.journalPush({ kind: "asset-updated", entityType: "asset", entityId: "a4" });
+    h.sync.schedule();
+    await h.settle();
+    const commit = h.commits.at(-1);
+    assert.deepEqual(ids(commit.cards), ["a5", "a3"]);
+    assert.deepEqual(commit.pastWindowIds, ["a4"]);
+    assert.deepEqual(commit.leftViewIds, ["a1"]);
+  });
+
   it("a merge that finishes while a local operation holds the stage waits for it", async () => {
     let held = false;
     const h = createHarness({ paused: () => held });
@@ -725,6 +839,7 @@ describe("library-sync controller", () => {
       }
       return original(query, assetIds, boundaryCursor, stackIds);
     };
+    h.currentView.viewerOpen = false; // the app releases on close (viewer closed)
     h.sync.releaseViewer();
     await h.settle(); // 让 release 的 fetchRows 进到 gate
     h.currentView.nextCursor = "cur:a4"; // release 在途时翻页
@@ -755,6 +870,7 @@ describe("library-sync controller", () => {
       if (releaseCall === 2) await gate.promise; // 第二轮（真正的 release 查询）挂起
       return original(...args);
     };
+    h.currentView.viewerOpen = false; // the app releases on close (viewer closed)
     h.sync.releaseViewer();
     h.mutation.pending = 1;
     h.sync.schedule();
@@ -800,6 +916,7 @@ describe("library-sync controller", () => {
       }
       return original(query, assetIds, boundaryCursor, stackIds);
     };
+    h.currentView.viewerOpen = false; // the app releases on close (viewer closed)
     h.sync.releaseViewer();
     gate.resolve();
     await h.settle();

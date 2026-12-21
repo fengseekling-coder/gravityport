@@ -119,6 +119,20 @@ describe("selection pruning on same-view refresh", () => {
   let pruneSelection;
   before(() => { ({ pruneSelection } = modules.selection); });
 
+  it("A2 review-1 H1/M3: a live merge keeps past-window cards and drops cross-page cards that left the view", () => {
+    const keep = modules.selection.syncSelectionKeep({
+      mergedIds: ["a", "c"],
+      previousIds: ["a", "b", "c", "d"],
+      pastWindowIds: ["d"],
+      leftViewIds: ["x"],
+    });
+    assert.equal(keep("a"), true, "still in the list");
+    assert.equal(keep("b"), false, "was loaded, gone from the list, not past the window");
+    assert.equal(keep("d"), true, "moved past the loaded window: still in the view");
+    assert.equal(keep("x"), false, "never loaded, but the server says it left the view");
+    assert.equal(keep("y"), true, "never loaded, nothing known: a cross-page selection stays");
+  });
+
   it("keeps entries that are still visible in the refreshed view", () => {
     const valid = (id) => id === "a" || id === "c";
     const pruned = pruneSelection(["a", "b", "c"], "a", valid);
