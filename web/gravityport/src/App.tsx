@@ -367,9 +367,6 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   const [cardsViewKey, setCardsViewKey] = useState("")
   const [nextCursor, setNextCursor] = useState<string | null>(null)
   const [pageTotal, setPageTotal] = useState<number | null>(null)
-  // Visible members of the stack being viewed, whatever filter is on (the
-  // stack summary each page and sync answer carries).
-  const stackMemberCountRef = useRef<number | null>(null)
   const [refreshKey, setRefreshKey] = useState(0)
   const [project, setProject] = useState("default")
   const [projects, setProjects] = useState<string[]>([])
@@ -1120,7 +1117,6 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
           exitStackReplace()
           return
         }
-        stackMemberCountRef.current = stackId && page.stack ? page.stack.count : null
         // Cross-page selections outrun the loaded window, so only ids the
         // PREVIOUS window contained can be re-judged against the fresh one:
         // a member that left the view is dropped, off-page members are kept
@@ -3274,7 +3270,6 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     // View exits (review 中10): the stack we are inside dissolved or emptied;
     // the group we are inside was deleted or renamed — follow or leave, each
     // replacing the current history entry.
-    if (stackId && commit.stack) stackMemberCountRef.current = commit.stack.count
     if (stackId) {
       const stackDead = stackViewDead(commit.stack)
         || commit.classify.dissolvedStacks.includes(stackId)
@@ -3889,9 +3884,9 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     if (scope !== "all" || source || learningLibraryId) return false
     // A group filter may show only part of the stack (members can sit in
     // different groups): reordering a subset would rewrite the whole order
-    // around members the user cannot see. Allowed only when the group view
-    // holds every member.
-    if (group && (pageTotalRef.current == null || pageTotalRef.current !== stackMemberCountRef.current)) return false
+    // around members the user cannot see. Two counts read at different times
+    // cannot prove the view complete, so a group view never reorders.
+    if (group) return false
     return cardsLiveNow()
   }
   const flushCardDragMove = (drag: CardDragGesture) => {
