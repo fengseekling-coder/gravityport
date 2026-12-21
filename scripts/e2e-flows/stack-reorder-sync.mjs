@@ -67,7 +67,10 @@ function pageSource(config) {
     const gates = new Map();
     const arrivals = new Map();
     const gate = (part) => { let open; const promise = new Promise((resolve) => { open = resolve; }); gates.set(part, promise); return () => { gates.delete(part); open(); }; };
+    const starts = new Map();
     window.fetch = async (input, init) => {
+      const asked = String(input?.url || input);
+      for (const [part] of gates) if (typeof part === 'function' ? part(asked) : asked.includes(part)) { starts.set(part, (starts.get(part) || 0) + 1); break; }
       const response = await realFetch(input, init);
       const url = String(input?.url || input);
       for (const [part, held] of gates) if (typeof part === 'function' ? part(url) : url.includes(part)) { arrivals.set(part, (arrivals.get(part) || 0) + 1); await held; break; }
@@ -343,9 +346,9 @@ function pageSource(config) {
       const successor = expected[expected.indexOf(cardA) + 1];
       // The page → asks for must be read now, after the moves and the sync:
       // nothing may have asked for it earlier.
-      if (arrivals.get(nextPageRead)) throw new Error('the next page was requested before the viewer crossed: ' + arrivals.get(nextPageRead));
+      if (starts.get(nextPageRead)) throw new Error('the next page was requested before the viewer crossed: ' + starts.get(nextPageRead));
       key('ArrowRight');
-      await waitFor(() => (arrivals.get(nextPageRead) || 0) === 1, 'the crossing asks for the next page');
+      await waitFor(() => (starts.get(nextPageRead) || 0) === 1 && (arrivals.get(nextPageRead) || 0) === 1, 'the crossing asks for the next page and its answer is held');
       holdNextPage();
       await waitFor(() => selection().selected !== cardA, 'the viewer steps across the page boundary');
       if (selection().selected !== successor) {

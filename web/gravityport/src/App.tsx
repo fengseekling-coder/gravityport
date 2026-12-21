@@ -787,9 +787,9 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   // One-shot inspection target ("show in library") that survives the
   // selection reset of the view change it causes.
   const pendingInspectRef = useRef("")
-  // The open viewer's picture moves with the next view switch (see
-  // exitStackReplace): that view reads a fresh page instead of its kept list.
-  const viewerHandoffRef = useRef(false)
+  // The open viewer's picture moving with the next view switch (see
+  // exitStackReplace): that view's kept list is reused only if it holds it.
+  const viewerHandoffRef = useRef("")
   const cutIdsRef = useRef<string[]>([])
   // One-up token per blank-menu open: the async clipboard answer may only
   // patch the menu that asked for it, never one opened later in its place.
@@ -944,7 +944,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     // still shows the outgoing view.
     const isViewSwitch = viewKeyRef.current !== viewKey
     // Set below when the open viewer's picture is handed to this view.
-    let skipReturnCache = false
+    let handoffTarget = ""
     if (isViewSwitch) {
       const leavingKey = committedViewKeyRef.current
       // Return cache — before reset(), while the baseline still belongs to
@@ -1009,8 +1009,8 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         || scrollMemoryRef.current.get(viewKey)?.selected
         || ""
       pendingInspectRef.current = ""
-      skipReturnCache = viewerHandoffRef.current
-      viewerHandoffRef.current = false
+      handoffTarget = viewerHandoffRef.current
+      viewerHandoffRef.current = ""
       // A select-all started in the old view is stale now: drop it so the
       // post-load prune below can seat the new view's implicit single card.
       selectAllAbortRef.current?.abort()
@@ -1035,10 +1035,12 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         // a same-view reload, which keeps the cards live). Re-fetching the
         // whole remembered window instead held an active library's every
         // return behind the dimmed loading state.
-        // A view the viewer's picture is handed to reads its page: the kept
-        // list predates the change that brought the picture here (a member
-        // taken out of a dissolved stack is not in it yet).
-        const returning = isViewSwitch && !skipReturnCache ? viewReturnCacheRef.current.get(viewKey) : undefined
+        // A view the viewer's picture is handed to reuses its kept list only
+        // when the list holds that picture; otherwise it reads its page (a
+        // member taken out of a dissolved stack is not in the kept list).
+        const cachedView = isViewSwitch ? viewReturnCacheRef.current.get(viewKey) : undefined
+        const returning = cachedView && (!handoffTarget || cachedView.assets.some(item => item.id === handoffTarget))
+          ? cachedView : undefined
         const reuse = returning && returning.revision !== null && baselineAtStart !== null
           && returning.revision <= baselineAtStart
           ? returning : null
@@ -2261,19 +2263,21 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       // the viewer needs the merged list to step across the boundary. Rows this
       // client has since removed never come back with a page that was already
       // on its way.
-      // A page read at or after the sync baseline knows where every row it
-      // holds belongs now: a loaded row it repeats was kept past its place
-      // and moves there (with the page's sort keys, even when the loaded copy
-      // is newer). An older page may repeat a row a newer merge moved into
-      // the window; that row stays where it is.
+      // A loaded row the page repeats moves to where the page has it when the
+      // page is read at or after the sync baseline (it knows where every row
+      // belongs now), or when the row is the viewer's card kept past its
+      // place (no merge since has placed it). Otherwise — an older page
+      // repeating a row a newer merge moved into the window — it stays.
+      // The page's sort keys win even when the loaded copy is newer.
       const pageRevision = parseRevisionCounter(page.revision)
       const baselineNow = librarySyncRef.current?.getBaseline() ?? null
       const pageIsCurrent = pageRevision != null && baselineNow != null && pageRevision >= baselineNow
-      const merged = mergeNextPage(assetsRef.current, page.assets, removedLocallyRef.current, pageIsCurrent
-        ? (loaded, fromPage) => revisionIsNewer(loaded.updated_at, fromPage.updated_at)
+      const merged = mergeNextPage(assetsRef.current, page.assets, removedLocallyRef.current, (loaded, fromPage) => {
+        if (!pageIsCurrent && !(librarySyncRef.current?.isPinned(loaded.id) ?? false)) return null
+        return revisionIsNewer(loaded.updated_at, fromPage.updated_at)
           ? { ...loaded, stack_position: fromPage.stack_position, node_sort: fromPage.node_sort ?? loaded.node_sort }
           : fromPage
-        : undefined)
+      })
       assetsRef.current = merged
       nextCursorRef.current = page.nextCursor
       // A complete row read meanwhile, not yet in assetsRef, keeps its texts.
@@ -2939,7 +2943,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     // the view change does not reset the selection off it.
     if (keepViewer && selectionRef.current.selected) {
       pendingInspectRef.current = selectionRef.current.selected
-      viewerHandoffRef.current = true
+      viewerHandoffRef.current = selectionRef.current.selected
     }
     goTo({ stackId: "", stackName: "" }, { replace: true, keepViewer })
   }

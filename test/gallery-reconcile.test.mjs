@@ -446,6 +446,16 @@ describe("viewerSuccessorAfterRemoval", () => {
     const merged = reconcile.mergeNextPage(loaded, page, new Set());
     assert.deepEqual(merged.map(row => row.id), ["c001", "c101", "c002", "c100", "c102", "c103"]);
   });
+
+  it("A2 review-6 M1: relocate decides per row — the viewer's kept card moves, a merged-in row stays", () => {
+    // An unrelated write moved the baseline past the page, yet the page still
+    // places A (kept past the window for the viewer) correctly; c101, moved
+    // into the window by a newer merge, stays.
+    const loaded = [card("c001"), card("c101"), card("c100"), card("A")];
+    const page = [card("c101"), card("c102"), card("A"), card("c121")];
+    const merged = reconcile.mergeNextPage(loaded, page, new Set(), (row, pageRow) => row.id === "A" ? pageRow : null);
+    assert.deepEqual(merged.map(row => row.id), ["c001", "c101", "c100", "c102", "A", "c121"]);
+  });
 });
 
 describe("applyStackPositions (A2 local echo)", () => {

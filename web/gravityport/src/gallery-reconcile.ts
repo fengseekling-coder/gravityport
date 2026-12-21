@@ -575,22 +575,26 @@ export function pageTotalIsCurrent(input: {
 /** Appends a page. A row the page holds that is already loaded is either one
  * kept past its place (the viewer's card after its move put it beyond the
  * loaded window) or one a newer live merge moved into the window while the
- * page travelled. Only the caller can tell which, by the page's revision: it
- * passes `relocate` only for a page at least as new as everything merged, and
- * such a row then moves to where the page has it (`relocate` picks the row
- * object). Without it the loaded row stays where it is. */
+ * page travelled. Only the caller can tell which: `relocate` returns the row
+ * object to place where the page has it, or null to leave the loaded row
+ * where it is (the default). */
 export function mergeNextPage<T extends { id: string }>(
   current: readonly T[],
   pageRows: readonly T[],
   removed: ReadonlySet<string>,
-  relocate?: (loaded: T, fromPage: T) => T,
+  relocate: (loaded: T, fromPage: T) => T | null = () => null,
 ): T[] {
   const loaded = new Map(current.map(item => [item.id, item]))
-  const incoming = pageRows.filter(item => !removed.has(item.id))
-  if (!relocate) return [...current, ...incoming.filter(item => !loaded.has(item.id))]
-  const moved = new Set(incoming.filter(item => loaded.has(item.id)).map(item => item.id))
+  const placed = new Map<string, T>()
+  for (const item of pageRows) {
+    const row = loaded.get(item.id)
+    if (!row || removed.has(item.id)) continue
+    const moved = relocate(row, item)
+    if (moved) placed.set(item.id, moved)
+  }
   return [
-    ...current.filter(item => !moved.has(item.id)),
-    ...incoming.map(item => moved.has(item.id) ? relocate(loaded.get(item.id)!, item) : item),
+    ...current.filter(item => !placed.has(item.id)),
+    ...pageRows.filter(item => !removed.has(item.id) && (!loaded.has(item.id) || placed.has(item.id)))
+      .map(item => placed.get(item.id) ?? item),
   ]
 }
