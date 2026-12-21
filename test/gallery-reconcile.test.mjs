@@ -418,6 +418,22 @@ describe("viewerSuccessorAfterRemoval", () => {
     assert.deepEqual(reconcile.mergeNextPage(rows("a"), rows("b"), new Set()).map(row => row.id), ["a", "b"]);
     assert.deepEqual(reconcile.mergeNextPage(rows("a"), rows("x"), new Set(["x"])).map(row => row.id), ["a"]);
   });
+
+  it("A2 review-4 M3: a row kept past the window moves to where the next page has it", () => {
+    // The viewer's A was moved past the cursor: the echo kept it, at the end
+    // of the loaded list. The next page holds it between B and c121, so the
+    // viewer's next card is c121, not the page's first row.
+    const loaded = [card("c099"), card("c100"), card("A", { createdAt: "old" })];
+    const page = [card("c101"), card("B"), card("A", { createdAt: "new" }), card("c121")];
+    const merged = reconcile.mergeNextPage(loaded, page, new Set());
+    assert.deepEqual(merged.map(row => row.id), ["c099", "c100", "c101", "B", "A", "c121"]);
+    assert.equal(merged[merged.indexOf(merged.find(row => row.id === "A")) + 1].id, "c121");
+    assert.equal(merged.find(row => row.id === "A").created_at, "new", "the page's row by default");
+    const kept = reconcile.mergeNextPage(loaded, page, new Set(), (row) => row);
+    assert.equal(kept.find(row => row.id === "A").created_at, "old", "pick keeps the loaded object");
+    // A row removed here since the page was asked for stays out, wherever it was.
+    assert.deepEqual(reconcile.mergeNextPage(loaded, page, new Set(["A"])).map(row => row.id), ["c099", "c100", "A", "c101", "B", "c121"]);
+  });
 });
 
 describe("applyStackPositions (A2 local echo)", () => {
@@ -431,6 +447,17 @@ describe("applyStackPositions (A2 local echo)", () => {
     // The untouched cards are the same objects (no needless re-render).
     assert.equal(next[0], cards[0]);
     assert.equal(next[2], cards[1]);
+  });
+  it("A2 review-4 M2: a version-tree jump keeps the member's key, so a later echo keeps the order", () => {
+    const cards = ["A", "B", "C", "D", "E", "F"].map((id, index) => member(id, 1024 * (index + 1)));
+    // The detail answer for B carries no stack_position.
+    const { stack_position: _dropped, ...detail } = cards[1];
+    const jumped = cards.map(item => item.id === "B" ? api.mergeDetailAnswer(item, { ...detail, prompt: "full" }) : item);
+    assert.equal(jumped[1].stack_position, 2048);
+    assert.equal(jumped[1].prompt, "full");
+    // F dropped before D: the echo re-keys F only.
+    const next = reconcile.applyStackPositions(jumped, [{ id: "F", position: 3584 }]);
+    assert.deepEqual(next.map(item => item.id), ["A", "B", "C", "F", "D", "E"]);
   });
   it("returns null when no loaded card changes its key", () => {
     const cards = [member("a", 1024), member("b", 2048)];

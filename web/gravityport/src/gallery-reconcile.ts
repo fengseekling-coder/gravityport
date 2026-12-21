@@ -572,11 +572,22 @@ export function pageTotalIsCurrent(input: {
  * list is not added twice, and a row this client has removed since the page
  * was requested (`removed`) is not added back: a slow page that was read before
  * the removal must not bring it back to life. */
+/** Appends a page. A row the page holds that is already loaded was kept past
+ * its place (the viewer's or a selected card, after its sort key moved it
+ * beyond the loaded window); the page knows where it belongs, so it moves
+ * there instead of staying where the window ended. `pick` chooses the row
+ * object to keep (the loaded one when it is newer). */
 export function mergeNextPage<T extends { id: string }>(
   current: readonly T[],
   pageRows: readonly T[],
   removed: ReadonlySet<string>,
+  pick: (loaded: T, fromPage: T) => T = (_loaded, fromPage) => fromPage,
 ): T[] {
-  const seen = new Set(current.map(item => item.id))
-  return [...current, ...pageRows.filter(item => !seen.has(item.id) && !removed.has(item.id))]
+  const loaded = new Map(current.map(item => [item.id, item]))
+  const incoming = pageRows.filter(item => !removed.has(item.id))
+  const moved = new Set(incoming.filter(item => loaded.has(item.id)).map(item => item.id))
+  return [
+    ...current.filter(item => !moved.has(item.id)),
+    ...incoming.map(item => moved.has(item.id) ? pick(loaded.get(item.id)!, item) : item),
+  ]
 }

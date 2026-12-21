@@ -74,7 +74,7 @@ import {
   moveAssetsToStack, openLibraryFolder,
   fetchSchemaUpgradeNotice, acknowledgeSchemaUpgradeNotice,
   fetchLibraryRevision, fetchLibraryChanges, fetchGalleryRows, readMutationState,
-  mosaMutationHeaders, mergeAssetDetail, mergeDetailAnswer, keepLoadedTexts, loadedTextKey, takeCompleteAnswer, withCompleteText, revisionIsNewer, galleryImageSrcSet, type MosaAsset, type MosaNavigation, type MosaLibraryLocation,
+  mosaMutationHeaders, mergeDetailAnswer, keepLoadedTexts, loadedTextKey, takeCompleteAnswer, withCompleteText, revisionIsNewer, galleryImageSrcSet, type MosaAsset, type MosaNavigation, type MosaLibraryLocation,
   type AssetQuery, type AssetPage, type MosaVersionRow, type MosaGenerationHistory, type MosaRecipeHistory,
   fetchAssetRecipes,
   fetchImportSimilarCheck, resolveImportDuplicates, type ImportSimilarState,
@@ -1721,7 +1721,9 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       // Read before the library changed under it (a new text epoch): the
       // click still stands, so read again.
       if (epoch !== textEpochRef.current) return read()
-      setAssets(old => old.some(item => item.id === full.id) ? old.map(item => item.id === full.id ? mergeAssetDetail(item, full) : item) : [...old, full])
+      // A loaded row keeps its sort keys (stack_position, node_sort): a detail
+      // answer carries none, and a manual-order stack re-sorts on every echo.
+      setAssets(old => old.some(item => item.id === full.id) ? old.map(item => item.id === full.id ? mergeDetailAnswer(item, full) : item) : [...old, full])
       // The revision guard above pins the selection to the click-time one, so
       // focusSelection resolves against exactly the state the user acted on:
       // a version focused from a multi-selection collapses the batch onto it
@@ -2249,7 +2251,11 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       // the viewer needs the merged list to step across the boundary. Rows this
       // client has since removed never come back with a page that was already
       // on its way.
-      const merged = mergeNextPage(assetsRef.current, page.assets, removedLocallyRef.current)
+      // A row kept past its place moves to where the page has it, with the
+      // page's sort keys even when the loaded copy is the newer one.
+      const merged = mergeNextPage(assetsRef.current, page.assets, removedLocallyRef.current, (loaded, fromPage) => revisionIsNewer(loaded.updated_at, fromPage.updated_at)
+        ? { ...loaded, stack_position: fromPage.stack_position, node_sort: fromPage.node_sort ?? loaded.node_sort }
+        : fromPage)
       assetsRef.current = merged
       nextCursorRef.current = page.nextCursor
       // A complete row read meanwhile, not yet in assetsRef, keeps its texts.
@@ -3868,16 +3874,12 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   }
   // A2: a drag inside a stack is a relative move ("these members go just
   // before / after that one"), resolved against the server's current order in
-  // one transaction. It names no other member, so it needs neither the whole
-  // stack loaded nor the live sync to be idle — a partly loaded or briefly
-  // stale list cannot be written back. Only the stack's own order can be
-  // edited (no name sort), and only on the unfiltered list.
-  // A2: reordering needs the whole stack on screen in its own order — not a
-  // subset picked by a search, a type, or a scope that filters members
-  // (favorites, 待整理, a source, a learning library). A group is the
-  // stack's own classification (every member carries it), so a stack opened
-  // from a group shows all of it. Unloaded pages do not matter: a move names
-  // only the dragged members and its anchor.
+  // one transaction. It names only the dragged members and the anchor, so
+  // the live sync need not be idle and later pages need not be loaded — but
+  // every dragged member must be (checked per gesture). Only the stack's own
+  // order can be edited (no name sort), and only on the unfiltered list: a
+  // search, a type, a filtering scope (favorites, 待整理), a source, a
+  // learning library or a group may each show just part of the stack.
   const stackReorderAllowed = () => {
     if (!stackId || gallerySort !== "manual") return false
     if (debouncedQuery || query.trim() || assetType !== "all") return false
