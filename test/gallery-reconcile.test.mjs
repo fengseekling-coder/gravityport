@@ -173,6 +173,28 @@ describe("reconcileGalleryList", () => {
     assert.deepEqual(result.replacedStackCards, { cover1: "cover2" });
   });
 
+  it("A2 review-2 H4: a new cover past the loaded window is a selection follow, not a viewer follow", () => {
+    const oldCover = card("cover1", { createdAt: "T3", stack: { id: "st1", count: 2, name: "S" } });
+    const plain = card("p", { createdAt: "T2" });
+    const newCover = card("cover2", { createdAt: "T0", stack: { id: "st1", count: 2, name: "S" } });
+    const result = reconcile.reconcileGalleryList([oldCover, plain], response([newCover], { afterCursorRowIds: ["cover2"] }), {
+      requestedIds: ["cover1", "cover2"], affectedStackIds: ["st1"], sort: "newest", stackView: false,
+    });
+    assert.deepEqual(result.cards.map(item => item.id), ["p"]);
+    assert.deepEqual(result.replacedStackCards, {});
+    assert.deepEqual(result.selectionFollow, { cover1: "cover2" });
+  });
+
+  it("A2 review-2 H4: inside a stack view no card follows another", () => {
+    const a = card("a", { createdAt: "T3", stack: { id: "st1", count: 3, name: "S" } });
+    const b = card("b", { createdAt: "T2", stack: { id: "st1", count: 3, name: "S" } });
+    const result = reconcile.reconcileGalleryList([a], response([b]), {
+      requestedIds: ["a", "b"], affectedStackIds: [], sort: "newest", stackView: true,
+    });
+    assert.deepEqual(result.replacedStackCards, {});
+    assert.deepEqual(result.selectionFollow, {});
+  });
+
   it("drops cards of stacks that appear in the response but were not requested", () => {
     const staleCover = card("cover1", { createdAt: "T3", stack: { id: "st1", count: 2, name: "S" } });
     const newCover = card("cover2", { createdAt: "T3", stack: { id: "st1", count: 2, name: "S" } });
@@ -395,5 +417,98 @@ describe("viewerSuccessorAfterRemoval", () => {
     assert.deepEqual(reconcile.mergeNextPage(rows("a", "b"), rows("b", "c", "d"), new Set(["c"])).map(row => row.id), ["a", "b", "d"]);
     assert.deepEqual(reconcile.mergeNextPage(rows("a"), rows("b"), new Set()).map(row => row.id), ["a", "b"]);
     assert.deepEqual(reconcile.mergeNextPage(rows("a"), rows("x"), new Set(["x"])).map(row => row.id), ["a"]);
+  });
+
+  it("A2 review-4 M3: a row kept past the window moves to where the next page has it", () => {
+    // The viewer's A was moved past the cursor: the echo kept it, at the end
+    // of the loaded list. The next page holds it between B and c121, so the
+    // viewer's next card is c121, not the page's first row.
+    const loaded = [card("c099"), card("c100"), card("A", { createdAt: "old" })];
+    const page = [card("c101"), card("B"), card("A", { createdAt: "new" }), card("c121")];
+    const fromPage = (_row, pageRow) => pageRow;
+    const merged = reconcile.mergeNextPage(loaded, page, new Set(), fromPage);
+    assert.deepEqual(merged.map(row => row.id), ["c099", "c100", "c101", "B", "A", "c121"]);
+    assert.equal(merged[merged.indexOf(merged.find(row => row.id === "A")) + 1].id, "c121");
+    assert.equal(merged.find(row => row.id === "A").created_at, "new");
+    const kept = reconcile.mergeNextPage(loaded, page, new Set(), (row) => row);
+    assert.equal(kept.find(row => row.id === "A").created_at, "old", "relocate picks the row object");
+    // A row removed here since the page was asked for stays out, wherever it was.
+    assert.deepEqual(reconcile.mergeNextPage(loaded, page, new Set(["A"]), fromPage).map(row => row.id), ["c099", "c100", "A", "c101", "B", "c121"]);
+  });
+
+  it("A2 review-5 M2: a page older than the merged window leaves a row a newer merge moved in where it is", () => {
+    // The page [101..] was read before another window moved 101 to second
+    // place; the live merge already put it there. Without relocate (the
+    // page is older than the baseline) 101 stays second and 100 is followed
+    // by 102, not by 101 again.
+    const loaded = [card("c001"), card("c101"), card("c002"), card("c100")];
+    const page = [card("c101"), card("c102"), card("c103")];
+    const merged = reconcile.mergeNextPage(loaded, page, new Set());
+    assert.deepEqual(merged.map(row => row.id), ["c001", "c101", "c002", "c100", "c102", "c103"]);
+  });
+
+  it("A2 review-6 M1: relocate decides per row — the viewer's kept card moves, a merged-in row stays", () => {
+    // An unrelated write moved the baseline past the page, yet the page still
+    // places A (kept past the window for the viewer) correctly; c101, moved
+    // into the window by a newer merge, stays.
+    const loaded = [card("c001"), card("c101"), card("c100"), card("A")];
+    const page = [card("c101"), card("c102"), card("A"), card("c121")];
+    const merged = reconcile.mergeNextPage(loaded, page, new Set(), (row, pageRow) => row.id === "A" ? pageRow : null);
+    assert.deepEqual(merged.map(row => row.id), ["c001", "c101", "c100", "c102", "A", "c121"]);
+  });
+});
+
+describe("applyStackPositions (A2 local echo)", () => {
+  const stack = { id: "s1", count: 5, name: "S" };
+  const member = (id, position) => card(id, { stackPosition: position, stack });
+  it("re-keys the moved cards and re-sorts by the stack order, leaving the others in place", () => {
+    const cards = [member("a", 1024), member("b", 2048), member("c", 3072), member("d", 4096)];
+    const next = reconcile.applyStackPositions(cards, [{ id: "d", position: 1536 }]);
+    assert.deepEqual(next.map(item => item.id), ["a", "d", "b", "c"]);
+    assert.equal(next[1].stack_position, 1536);
+    // The untouched cards are the same objects (no needless re-render).
+    assert.equal(next[0], cards[0]);
+    assert.equal(next[2], cards[1]);
+  });
+  it("A2 review-4 M2: a version-tree jump keeps the member's key, so a later echo keeps the order", () => {
+    const cards = ["A", "B", "C", "D", "E", "F"].map((id, index) => member(id, 1024 * (index + 1)));
+    // The detail answer for B carries no stack_position.
+    const { stack_position: _dropped, ...detail } = cards[1];
+    const jumped = api.mergeHistoryAsset(cards, { ...detail, prompt: "full" });
+    assert.equal(jumped[1].stack_position, 2048);
+    assert.equal(jumped[1].prompt, "full");
+    // F dropped before D: the echo re-keys F only.
+    const next = reconcile.applyStackPositions(jumped, [{ id: "F", position: 3584 }]);
+    assert.deepEqual(next.map(item => item.id), ["A", "B", "C", "F", "D", "E"]);
+    // A version not loaded yet joins at the end.
+    const joined = api.mergeHistoryAsset(cards, card("G"));
+    assert.deepEqual(joined.map(item => item.id), ["A", "B", "C", "D", "E", "F", "G"]);
+  });
+  it("returns null when no loaded card changes its key", () => {
+    const cards = [member("a", 1024), member("b", 2048)];
+    assert.equal(reconcile.applyStackPositions(cards, [{ id: "z", position: 1 }]), null);
+    assert.equal(reconcile.applyStackPositions(cards, [{ id: "a", position: 1024 }]), null);
+  });
+  it("orders equal keys by id, the same tie-break as the server cursor", () => {
+    const cards = [member("b", 2048), member("a", 4096)];
+    const next = reconcile.applyStackPositions(cards, [{ id: "a", position: 2048 }]);
+    assert.deepEqual(next.map(item => item.id), ["a", "b"]);
+  });
+  it("replaying the same answer is idempotent", () => {
+    const cards = [member("a", 1024), member("b", 2048), member("c", 3072)];
+    const answer = [{ id: "c", position: 512 }, { id: "a", position: 2560 }];
+    const once = reconcile.applyStackPositions(cards, answer);
+    assert.deepEqual(once.map(item => item.id), ["c", "b", "a"]);
+    assert.equal(reconcile.applyStackPositions(once, answer), null);
+  });
+});
+
+describe("applyStackPositions past the window (A2 review-1)", () => {
+  const stack = { id: "s1", count: 5, name: "S" };
+  const member = (id, position) => card(id, { stackPosition: position, stack });
+  it("drops members the server reports past the loaded window", () => {
+    const cards = [member("a", 1024), member("b", 2048), member("c", 3072)];
+    const next = reconcile.applyStackPositions(cards, [{ id: "a", position: 9000 }], ["a"]);
+    assert.deepEqual(next.map(item => item.id), ["b", "c"]);
   });
 });

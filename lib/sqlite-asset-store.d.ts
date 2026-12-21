@@ -146,6 +146,7 @@ export interface SqliteAssetStore {
   addAssetsToStack(projectId: string, stackId: string, assetIds: string[]): Promise<AssetStackSummary>;
   applySessionTitle(projectId: string, sessionKey: string, title: string): Promise<{ stackId: string; renamed: boolean }>;
   reorderAssetStack(projectId: string, stackId: string, assetIds: string[]): Promise<AssetStackSummary>;
+  moveAssetStackMembers(projectId: string, stackId: string, assetIds: string[], anchorAssetId: string, placement?: "before" | "after", options?: { cursor?: string | null }): Promise<{ stack: AssetStackSummary | null; revision: number; positions: { id: string; position: number }[]; afterCursorIds: string[]; nextCursor: string | null }>;
   removeAssetsFromStack(projectId: string, stackId: string, assetIds: string[]): Promise<{ dissolved: boolean; remainingAssetId: string | null; stack: AssetStackSummary | null }>;
   moveAssetsToStack(
     projectId: string,

@@ -321,6 +321,9 @@ export type ReconcileResult = {
   /** Same stack, different cover: old card id → new card id, so the open
    * viewer and the selection can follow the stack to its new card. */
   replacedStackCards: Record<string, string>
+  /** Old card id → the card that now stands for the same stack, in or past
+   * the loaded window; what a selection of the old card follows. */
+  selectionFollow: Record<string, string>
 }
 
 /** Merges a gallery-rows response into the loaded window. Cards outside
@@ -356,16 +359,24 @@ export function reconcileGalleryList(
 
   // Same stack, new cover: the old cover card is removed and the fresh row
   // takes its place — record the mapping for the viewer/selection follow.
+  // Inside a stack view every card is a plain member: no cover to swap.
   const replacedStackCards: Record<string, string> = {}
-  for (const card of cards) {
+  // The same mapping for the selection, which also follows a stack whose new
+  // cover lies past the loaded window (the selection keeps it there; the
+  // viewer only follows within the list).
+  const selectionFollow: Record<string, string> = {}
+  const pastRows = (response.rows || []).filter(row => afterCursor.has(row.id))
+  for (const card of stackView ? [] : cards) {
     if (!card.stack?.id || !removeIds.has(card.id)) continue
     if (rowIds.has(card.id)) continue
-    for (const row of freshRows) {
-      if (row.stack?.id === card.stack.id && row.id !== card.id) {
-        replacedStackCards[card.id] = row.id
-        break
-      }
+    const inWindow = freshRows.find(row => row.stack?.id === card.stack?.id && row.id !== card.id)
+    if (inWindow) {
+      replacedStackCards[card.id] = inWindow.id
+      selectionFollow[card.id] = inWindow.id
+      continue
     }
+    const past = pastRows.find(row => row.stack?.id === card.stack?.id && row.id !== card.id)
+    if (past) selectionFollow[card.id] = past.id
   }
 
   // Stable two-way merge: `kept` is already in server order, so each fresh
@@ -397,7 +408,35 @@ export function reconcileGalleryList(
 
   const resultIds = new Set(result.map(card => card.id))
   const removedIds = cards.filter(card => !resultIds.has(card.id)).map(card => card.id)
-  return { cards: result, removedIds, replacedStackCards }
+  return { cards: result, removedIds, replacedStackCards, selectionFollow }
+}
+
+/** A2: the local echo of the user's own move inside a stack. The server
+ * returned the new order key of every member it re-keyed; loaded cards take
+ * their key and the list re-sorts by the stack order (a stable sort, so every
+ * other card keeps its place). Members the server reports past the loaded
+ * window (`afterCursorIds`) leave the list, as the live sync would drop
+ * them; paging brings them back in place. Returns null when no loaded card
+ * changed. The live sync later merges the same journal record through the
+ * ordinary path; replaying it is idempotent. */
+export function applyStackPositions(
+  cards: readonly MosaAsset[],
+  positions: readonly { id: string; position: number }[],
+  afterCursorIds: readonly string[] = [],
+): MosaAsset[] | null {
+  const byId = new Map(positions.map(entry => [entry.id, entry.position]))
+  const past = new Set(afterCursorIds)
+  let touched = false
+  const next: MosaAsset[] = []
+  for (const card of cards) {
+    if (past.has(card.id)) { touched = true; continue }
+    const position = byId.get(card.id)
+    if (position == null || card.stack_position === position) { next.push(card); continue }
+    touched = true
+    next.push({ ...card, stack_position: position })
+  }
+  if (!touched) return null
+  return next.sort((a, b) => compareGalleryNodes(a, b, { sort: "manual", stackView: true }))
 }
 
 // ─── viewer and focus ────────────────────────────────────────────────────────
@@ -533,11 +572,29 @@ export function pageTotalIsCurrent(input: {
  * list is not added twice, and a row this client has removed since the page
  * was requested (`removed`) is not added back: a slow page that was read before
  * the removal must not bring it back to life. */
+/** Appends a page. A row the page holds that is already loaded is either one
+ * kept past its place (the viewer's card after its move put it beyond the
+ * loaded window) or one a newer live merge moved into the window while the
+ * page travelled. Only the caller can tell which: `relocate` returns the row
+ * object to place where the page has it, or null to leave the loaded row
+ * where it is (the default). */
 export function mergeNextPage<T extends { id: string }>(
   current: readonly T[],
   pageRows: readonly T[],
   removed: ReadonlySet<string>,
+  relocate: (loaded: T, fromPage: T) => T | null = () => null,
 ): T[] {
-  const seen = new Set(current.map(item => item.id))
-  return [...current, ...pageRows.filter(item => !seen.has(item.id) && !removed.has(item.id))]
+  const loaded = new Map(current.map(item => [item.id, item]))
+  const placed = new Map<string, T>()
+  for (const item of pageRows) {
+    const row = loaded.get(item.id)
+    if (!row || removed.has(item.id)) continue
+    const moved = relocate(row, item)
+    if (moved) placed.set(item.id, moved)
+  }
+  return [
+    ...current.filter(item => !placed.has(item.id)),
+    ...pageRows.filter(item => !removed.has(item.id) && (!loaded.has(item.id) || placed.has(item.id)))
+      .map(item => placed.get(item.id) ?? item),
+  ]
 }

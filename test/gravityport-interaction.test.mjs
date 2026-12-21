@@ -119,6 +119,66 @@ describe("selection pruning on same-view refresh", () => {
   let pruneSelection;
   before(() => { ({ pruneSelection } = modules.selection); });
 
+  it("A2 review-1 H1/M3: a live merge keeps past-window cards and drops cross-page cards that left the view", () => {
+    const keep = modules.selection.syncSelectionKeep({
+      mergedIds: ["a", "c"],
+      previousIds: ["a", "b", "c", "d"],
+      pastWindowIds: ["d"],
+      leftViewIds: ["x"],
+    });
+    assert.equal(keep("a"), true, "still in the list");
+    assert.equal(keep("b"), false, "was loaded, gone from the list, not past the window");
+    assert.equal(keep("d"), true, "moved past the loaded window: still in the view");
+    assert.equal(keep("x"), false, "never loaded, but the server says it left the view");
+    assert.equal(keep("y"), true, "never loaded, nothing known: a cross-page selection stays");
+  });
+
+  it("A2 review-2 H3: a sync keeps the focus on a loaded card, never on one past the window", () => {
+    const loaded = new Set(["a", "c"]);
+    const keep = (id) => loaded.has(id) || id === "b" || id === "z";
+    const prune = (selectedIds, selected) => modules.selection.syncSelectionPrune({
+      selectedIds, selected, follow: (id) => id, keep, loaded: (id) => loaded.has(id),
+    });
+    // Single click on b; b moved past the loaded window (kept by the view).
+    const single = prune([], "b");
+    assert.deepEqual(single, { selectedIds: [], selected: "", changed: true }, "the focus leaves b for the caller to re-land");
+    // A lone selected entry past the window is a hidden target: dropped.
+    assert.deepEqual(prune(["b"], "b"), { selectedIds: [], selected: "", changed: true });
+    // A real multi-selection keeps its cross-page entries; the focus re-lands.
+    const multi = prune(["a", "b", "z"], "b");
+    assert.deepEqual(multi.selectedIds, ["a", "b", "z"]);
+    assert.equal(multi.selected, "");
+    assert.equal(multi.changed, true);
+    // Nothing moved: unchanged.
+    assert.equal(prune(["a", "c"], "a").changed, false);
+  });
+
+  it("A2 review-2 H4: a stack card followed to its new cover counts as a change", () => {
+    const loaded = new Set(["B", "D"]);
+    const follow = (id) => (id === "A" ? "B" : id);
+    const pruned = modules.selection.syncSelectionPrune({
+      selectedIds: ["A", "D"], selected: "A", follow, keep: (id) => loaded.has(id), loaded: (id) => loaded.has(id),
+    });
+    assert.deepEqual(pruned.selectedIds, ["B", "D"]);
+    assert.equal(pruned.selected, "B");
+    assert.equal(pruned.changed, true, "the cover swap alone must reach applySelection");
+    // Two selected ids that now stand for the same stack collapse to one.
+    const both = modules.selection.syncSelectionPrune({
+      selectedIds: ["A", "B", "D"], selected: "D", follow, keep: (id) => loaded.has(id), loaded: (id) => loaded.has(id),
+    });
+    assert.deepEqual(both.selectedIds, ["B", "D"]);
+  });
+
+  it("A2 review-2 H2: what a merge settles as gone is recorded for a select-all in flight", () => {
+    const keep = modules.selection.syncSelectionKeep({
+      mergedIds: ["a", "c"], previousIds: ["a", "b", "c"], pastWindowIds: ["p"], leftViewIds: ["x"],
+    });
+    const dropped = modules.selection.syncSelectionDropped({
+      leftViewIds: ["x", "p"], previousIds: ["a", "b", "c"], follow: (id) => id, keep,
+    });
+    assert.deepEqual(dropped.sort(), ["b", "x"]);
+  });
+
   it("keeps entries that are still visible in the refreshed view", () => {
     const valid = (id) => id === "a" || id === "c";
     const pruned = pruneSelection(["a", "b", "c"], "a", valid);

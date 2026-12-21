@@ -110,7 +110,8 @@ export type MosaLibraryLocation = {
 export type AssetQuery = {
   project: string
   q: string
-  sort: "newest" | "oldest" | "name"
+  /** "manual" is a stack view's own order (stack views only). */
+  sort: "newest" | "oldest" | "name" | "manual"
   scope: "all" | "favorite" | "unorganized" | "trash"
   mediaKind: "all" | "img" | "video"
   source?: string
@@ -629,6 +630,15 @@ export function mergeDetailAnswer(row: MosaAsset, full: MosaAsset): MosaAsset {
     ...(keepSort ? { node_sort: row.node_sort } : {}),
     ...(keepPosition ? { stack_position: row.stack_position } : {}),
   }
+}
+
+/** The gallery list after a version-tree jump read `full`: a loaded row takes
+ * the detail without losing its sort keys (mergeDetailAnswer), a version not
+ * loaded yet joins at the end. */
+export function mergeHistoryAsset(list: readonly MosaAsset[], full: MosaAsset): MosaAsset[] {
+  return list.some(item => item.id === full.id)
+    ? list.map(item => item.id === full.id ? mergeDetailAnswer(item, full) : item)
+    : [...list, full]
 }
 
 /** Whether update time `candidate` is later than `base`. Unreadable times are

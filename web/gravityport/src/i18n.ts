@@ -146,7 +146,7 @@ const english: Record<string, string> = {
 
   // ── 工具栏 ──
   "素材类型": "Asset type", "全部类型": "All types", "图片": "Images", "视频": "Videos",
-  "排序": "Sort", "类型与排序": "Type and sort", "名称排序": "Name", "最新优先": "Newest first", "搜索素材": "Search assets",
+  "排序": "Sort", "类型与排序": "Type and sort", "名称排序": "Name", "最新优先": "Newest first", "手动顺序": "Custom order", "搜索素材": "Search assets",
   "清空回收站": "Empty Trash",
 
   // ── 空状态（区域三 EMPTY）──
@@ -366,7 +366,7 @@ const english: Record<string, string> = {
   "已重命名堆叠": "Renamed stack",
   "已解散堆叠，1 个素材已恢复为独立素材": "Dissolved stack. 1 asset is now separate.",
   "已解散堆叠，{count} 个素材已恢复为独立素材": "Dissolved stack. {count} assets are now separate.",
-  "堆叠内容已变化，列表已刷新。请重新排序。": "The stack changed and the list was refreshed. Reorder again.",
+  "堆叠内容已变化，请重新拖动。": "The stack changed. Drag again.",
   "无法将素材拖到其他应用": "Couldn’t drag assets to another app",
   "已拖出前 {limit} 个素材，已达单次上限": "Dragged the first {limit} assets. The per-drag limit was reached.",
 

@@ -201,6 +201,45 @@ describe("emptyTrash — mock fetch", () => {
   });
 });
 
+describe("moveStackMembers — mock fetch (A2)", () => {
+  it("sends one POST naming only the dragged members, the anchor and the cursor — whatever the stack size", async () => {
+    const calls = [];
+    globalThis.fetch = function (url, opts) {
+      calls.push({ url, method: opts.method, body: JSON.parse(opts.body) });
+      return Promise.resolve(new Response(JSON.stringify({
+        stack: { id: "s/1", count: 5000 }, revision: 42,
+        positions: [{ id: "a", position: 1536 }, { id: "junk" }], nextCursor: "c2",
+      }), { status: 200 }));
+    };
+    try {
+      const result = await la.moveStackMembers("proj", "s/1", ["a"], "b", "before", "c1");
+      assert.equal(calls.length, 1);
+      assert.equal(calls[0].url, "/api/asset-stacks/s%2F1/move");
+      assert.equal(calls[0].method, "POST");
+      assert.deepEqual(calls[0].body, { projectId: "proj", assetIds: ["a"], anchorId: "b", placement: "before", cursor: "c1" });
+      assert.equal(result.revision, 42);
+      assert.deepEqual(result.positions, [{ id: "a", position: 1536 }]);
+      assert.equal(result.nextCursor, "c2");
+    } finally {
+      globalThis.fetch = ORIGINAL_FETCH;
+    }
+  });
+
+  it("omits the cursor when the view is fully loaded and surfaces STACK_MOVE_STALE", async () => {
+    let body;
+    globalThis.fetch = function (url, opts) {
+      body = JSON.parse(opts.body);
+      return Promise.resolve(new Response(JSON.stringify({ error: "stale", code: "STACK_MOVE_STALE" }), { status: 409 }));
+    };
+    try {
+      await assert.rejects(la.moveStackMembers("proj", "s1", ["a"], "b", "after", null), (error) => error.code === "STACK_MOVE_STALE");
+      assert.equal("cursor" in body, false);
+    } finally {
+      globalThis.fetch = ORIGINAL_FETCH;
+    }
+  });
+});
+
 describe("createStack — mock fetch", () => {
   it("POST /api/asset-stacks with projectId, assetIds, and optional coverAssetId", async () => {
     let captured;

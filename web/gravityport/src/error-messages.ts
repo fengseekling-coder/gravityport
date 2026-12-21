@@ -36,6 +36,18 @@ const ERROR_CODE_MESSAGES: Record<string, MessagePack> = {
     zh: "无法更新堆叠。堆叠内容已变化，列表已刷新，请重试。",
     en: "Couldn’t update stack. The stack changed and the list was refreshed. Try again.",
   },
+  STACK_MOVE_STALE: {
+    zh: "无法调整顺序。堆叠内容已变化，请重新拖动。",
+    en: "Couldn’t reorder. The stack changed. Drag again.",
+  },
+  STACK_MOVE_UNLOADED: {
+    zh: "无法调整顺序。部分选中项尚未加载。",
+    en: "Couldn’t reorder. Some selected items aren’t loaded yet.",
+  },
+  STACK_MOVE_TOO_LARGE: {
+    zh: "无法调整顺序。单次最多移动 20000 个素材。",
+    en: "Couldn’t reorder. Up to 20,000 assets can move at a time.",
+  },
   STACK_MOVE_BATCH_SIZE_INVALID: {
     zh: "无法移动素材。单次最多移动 2000 个素材。",
     en: "Couldn’t move assets. Up to 2,000 assets can be moved at a time.",

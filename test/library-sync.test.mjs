@@ -98,6 +98,8 @@ function createFakeLibrary() {
       ...assets.get(id),
       node_sort: { createdAt: assets.get(id).createdAt, sortName: assets.get(id).name, searchScore: null },
     }));
+    // Like the server (stack and flat views): every requested id maps to
+    // itself, row or not; only a returned row proves the id is in the view.
     const rowByAssetId = {};
     for (const id of assetIds) rowByAssetId[id] = id;
     // 游标语义与真服务端一致：按 createdAt/id 比较而非列表下标——游标指向的
@@ -517,6 +519,389 @@ describe("library-sync controller", () => {
     assert.ok(h.commits.length >= 1, "the change is merged in the end");
   });
 
+  it("A2 M-R5-7: a merge read while the viewer was closed is discarded when the viewer opens on the same picture", async () => {
+    const h = createHarness();
+    h.library.addAsset("a1");
+    h.library.addAsset("a2");
+    h.library.addAsset("a3");
+    await h.sync.ensureBaseline("default");
+    await h.loadPage(["a3", "a2", "a1"]);
+    // a2 is the selected card; the viewer is closed.
+    h.currentView.viewerOpen = false;
+    h.currentView.viewedId = "a2";
+    const gate = deferred();
+    const original = h.library.fetchRows;
+    h.library.fetchRows = async (...args) => { await gate.promise; return original(...args) };
+    // a2 stops matching the view (no fresh row) while the rows are read.
+    h.suppressIds.add("a2");
+    h.library.journalPush({ kind: "asset-updated", entityType: "asset", entityId: "a2" });
+    h.sync.schedule();
+    await h.settle();
+    // The user opens the viewer on a2 before the answer lands.
+    h.currentView.viewerOpen = true;
+    gate.resolve();
+    await h.settle();
+    await h.settle();
+    await h.settle();
+    assert.ok((h.sync.stats()["stale-discards"] ?? 0) >= 1, "the answer computed for a closed viewer is discarded");
+    assert.ok(h.commits.length >= 1, "the change is merged in the end");
+    assert.ok(ids(h.commits.at(-1).cards).includes("a2"), "the open viewer keeps its picture (pinned), not pulled from under it");
+  });
+
+  it("A2 review-1 M2: a viewed card whose fresh row lies past the cursor stays pinned, and leaves on close", async () => {
+    const h = createHarness();
+    for (let i = 1; i <= 5; i += 1) h.library.addAsset(`a${i}`);
+    await h.sync.ensureBaseline("default");
+    await h.loadPage(["a5", "a4", "a3"]); // cursor cur:a3; a2, a1 not loaded
+    h.currentView.viewerOpen = true;
+    h.currentView.viewedId = "a4";
+    // a4 now sorts after the loaded window (older than a1).
+    h.library.assets.get("a4").createdAt = "2025-01-01T00:00:00.000Z";
+    h.library.journalPush({ kind: "asset-updated", entityType: "asset", entityId: "a4" });
+    h.sync.schedule();
+    await h.settle();
+    assert.ok(ids(h.commits.at(-1).cards).includes("a4"), "the open viewer keeps its picture");
+    assert.equal(h.sync.isPinned("a4"), true, "a fresh row past the cursor is no verdict: the pin stays");
+    h.currentView.viewerOpen = false;
+    h.currentView.viewedId = "";
+    h.sync.releaseViewer();
+    await h.settle();
+    await h.settle();
+    assert.deepEqual(ids(h.commits.at(-1).cards), ["a5", "a3"], "on close the card leaves the loaded window");
+    assert.ok(h.commits.at(-1).pastWindowIds.includes("a4"), "and is reported as still in the view past the window");
+  });
+
+  it("A2 review-1 M4: a pinned card the viewer stepped away from is re-checked, not forgotten", async () => {
+    const h = createHarness();
+    for (let i = 1; i <= 5; i += 1) h.library.addAsset(`a${i}`);
+    await h.sync.ensureBaseline("default");
+    await h.loadPage(["a5", "a4", "a3"]);
+    h.currentView.viewerOpen = true;
+    h.currentView.viewedId = "a4";
+    h.suppressIds.add("a4"); // a4 leaves the view (e.g. moved out of the stack)
+    h.library.journalPush({ kind: "asset-updated", entityType: "asset", entityId: "a4" });
+    h.sync.schedule();
+    await h.settle();
+    assert.equal(h.sync.isPinned("a4"), true);
+    // The user steps on to a3; an unrelated change syncs while the viewer stays open.
+    h.currentView.viewedId = "a3";
+    h.library.journalPush({ kind: "asset-updated", entityType: "asset", entityId: "a5" });
+    h.sync.schedule();
+    await h.settle();
+    await h.settle();
+    assert.equal(h.sync.isPinned("a4"), false);
+    assert.deepEqual(ids(h.commits.at(-1).cards), ["a5", "a3"], "a4 is released once the viewer left it");
+  });
+
+  it("A2 review-1 M4: a card owed a re-check that the viewer shows again stays pinned", async () => {
+    const h = createHarness();
+    for (let i = 1; i <= 4; i += 1) h.library.addAsset(`a${i}`);
+    await h.sync.ensureBaseline("default");
+    await h.loadPage(["a4", "a3", "a2"]);
+    h.currentView.viewerOpen = true;
+    h.currentView.viewedId = "a3";
+    h.suppressIds.add("a3");
+    h.library.journalPush({ kind: "asset-updated", entityType: "asset", entityId: "a3" });
+    h.sync.schedule();
+    await h.settle();
+    // Close, and reopen on the same picture before the release runs.
+    h.currentView.viewerOpen = false;
+    h.sync.releaseViewer();
+    h.currentView.viewerOpen = true;
+    await h.settle();
+    await h.settle();
+    assert.ok(ids(h.commits.at(-1).cards).includes("a3"), "the reopened picture is not pulled away");
+    assert.equal(h.sync.isPinned("a3"), true);
+  });
+
+  it("A2 review-1 H1/M3: a merge names the requested ids that left the view and those past the window", async () => {
+    const h = createHarness();
+    for (let i = 1; i <= 5; i += 1) h.library.addAsset(`a${i}`);
+    await h.sync.ensureBaseline("default");
+    await h.loadPage(["a5", "a4", "a3"]);
+    h.currentView.viewerOpen = false;
+    h.suppressIds.add("a1"); // never loaded, leaves the view
+    h.library.assets.get("a4").createdAt = "2025-01-01T00:00:00.000Z"; // loaded, now past the window
+    h.library.journalPush({ kind: "asset-updated", entityType: "asset", entityId: "a1" });
+    h.library.journalPush({ kind: "asset-updated", entityType: "asset", entityId: "a4" });
+    h.sync.schedule();
+    await h.settle();
+    const commit = h.commits.at(-1);
+    assert.deepEqual(ids(commit.cards), ["a5", "a3"]);
+    assert.deepEqual(commit.pastWindowIds, ["a4"]);
+    assert.deepEqual(commit.leftViewIds, ["a1"]);
+  });
+
+  it("A2 review-2 M4: a failed release re-check retries on its own, and the view is not quiescent meanwhile", async () => {
+    const h = createHarness();
+    for (let i = 1; i <= 5; i += 1) h.library.addAsset(`a${i}`);
+    await h.sync.ensureBaseline("default");
+    await h.loadPage(["a5", "a4", "a3"]);
+    h.currentView.viewerOpen = true;
+    h.currentView.viewedId = "a4";
+    h.suppressIds.add("a4");
+    h.library.journalPush({ kind: "asset-updated", entityType: "asset", entityId: "a4" });
+    h.sync.schedule();
+    await h.settle();
+    assert.equal(h.sync.isPinned("a4"), true);
+    const original = h.library.fetchRows;
+    let failures = 1;
+    h.library.fetchRows = async (...args) => {
+      if (failures > 0) { failures -= 1; throw new Error("offline") }
+      return original(...args);
+    };
+    h.currentView.viewerOpen = false;
+    h.sync.releaseViewer();
+    await h.settle();
+    assert.ok(ids(h.commits.at(-1).cards).includes("a4"), "the failed re-check changed nothing");
+    assert.equal(h.sync.quiescent(), false, "a release still owed: the list is not the library");
+    assert.ok(h.timers.length >= 1, "a retry is scheduled without any later push");
+    // No further library change: only the retry timer fires.
+    h.flushTimers();
+    await h.settle();
+    assert.deepEqual(ids(h.commits.at(-1).cards), ["a5", "a3"], "the retry released a4");
+    assert.equal(h.sync.quiescent(), true);
+  });
+
+  it("A2 review-2 M4: moving the viewer on releases the old pin with no new library change", async () => {
+    const h = createHarness();
+    for (let i = 1; i <= 5; i += 1) h.library.addAsset(`a${i}`);
+    await h.sync.ensureBaseline("default");
+    await h.loadPage(["a5", "a4", "a3"]);
+    h.currentView.viewerOpen = true;
+    h.currentView.viewedId = "a4";
+    h.suppressIds.add("a4");
+    h.library.journalPush({ kind: "asset-updated", entityType: "asset", entityId: "a4" });
+    h.sync.schedule();
+    await h.settle();
+    assert.equal(h.sync.isPinned("a4"), true);
+    const commitsBefore = h.commits.length;
+    h.currentView.viewedId = "a3";
+    h.sync.releaseViewer("a3");
+    await h.settle();
+    assert.equal(h.sync.isPinned("a4"), false);
+    assert.ok(h.commits.length > commitsBefore);
+    assert.deepEqual(ids(h.commits.at(-1).cards), ["a5", "a3"]);
+    // Staying on the pinned picture keeps it.
+    h.suppressIds.add("a3");
+    h.library.journalPush({ kind: "asset-updated", entityType: "asset", entityId: "a3" });
+    h.sync.schedule();
+    await h.settle();
+    h.sync.releaseViewer("a3");
+    await h.settle();
+    assert.equal(h.sync.isPinned("a3"), true);
+  });
+
+  it("A2 review-2 M4: a view reset drops a release owed to the previous view", async () => {
+    const h = createHarness();
+    for (let i = 1; i <= 3; i += 1) h.library.addAsset(`a${i}`);
+    await h.sync.ensureBaseline("default");
+    await h.loadPage(["a3", "a2", "a1"]);
+    h.currentView.viewerOpen = true;
+    h.currentView.viewedId = "a2";
+    h.suppressIds.add("a2");
+    h.library.journalPush({ kind: "asset-updated", entityType: "asset", entityId: "a2" });
+    h.sync.schedule();
+    await h.settle();
+    h.library.fetchRows = async () => { throw new Error("offline") };
+    h.currentView.viewerOpen = false;
+    h.sync.releaseViewer();
+    await h.settle();
+    h.sync.reset();
+    assert.equal(h.timers.length, 0, "no retry left running for the old view");
+    await h.loadPage(["a3", "a1"]);
+    assert.equal(h.sync.quiescent(), true);
+  });
+
+  it("A2 review-3 M2: a release that keeps failing does not hold back the other changes", async () => {
+    const h = createHarness();
+    for (let i = 1; i <= 5; i += 1) h.library.addAsset(`a${i}`);
+    await h.sync.ensureBaseline("default");
+    await h.loadPage(["a5", "a4", "a3"]);
+    h.currentView.viewerOpen = true;
+    h.currentView.viewedId = "a4";
+    h.suppressIds.add("a4");
+    h.library.journalPush({ kind: "asset-updated", entityType: "asset", entityId: "a4" });
+    h.sync.schedule();
+    await h.settle();
+    const original = h.library.fetchRows;
+    let releaseCalls = 0;
+    h.library.fetchRows = async (query, assetIds, ...rest) => {
+      if (assetIds.includes("a4")) { releaseCalls += 1; throw new Error("offline") }
+      return original(query, assetIds, ...rest);
+    };
+    // A change waits in the journal when the release runs and fails: the
+    // same run still merges it.
+    h.library.addAsset("a6");
+    h.currentView.viewerOpen = false;
+    h.sync.releaseViewer();
+    await h.settle();
+    assert.equal(releaseCalls, 1);
+    assert.ok(ids(h.commits.at(-1).cards).includes("a6"), "the failed release did not end the run");
+    h.library.addAsset("a7");
+    h.sync.schedule();
+    await h.settle();
+    assert.ok(ids(h.commits.at(-1).cards).includes("a7"), "the change path ran past the failing release");
+    assert.equal(releaseCalls, 1, "pushes do not re-send the release before its backoff");
+    assert.equal(h.sync.quiescent(), false);
+  });
+
+  it("A2 review-3 M3: a release answer from before reset() changes nothing", async () => {
+    const h = createHarness();
+    for (let i = 1; i <= 4; i += 1) h.library.addAsset(`a${i}`);
+    await h.sync.ensureBaseline("default");
+    await h.loadPage(["a4", "a3", "a2"]);
+    h.currentView.viewerOpen = true;
+    h.currentView.viewedId = "a3";
+    h.suppressIds.add("a3");
+    h.library.journalPush({ kind: "asset-updated", entityType: "asset", entityId: "a3" });
+    h.sync.schedule();
+    await h.settle();
+    const gate = deferred();
+    h.library.fetchRows = async () => { await gate.promise; throw new Error("offline") };
+    h.currentView.viewerOpen = false;
+    h.sync.releaseViewer();
+    await h.settle();
+    h.sync.reset();
+    const commits = h.commits.length;
+    gate.resolve();
+    await h.settle();
+    assert.equal(h.timers.length, 0, "the old view's failure schedules no retry");
+    assert.equal(h.commits.length, commits);
+    await h.loadPage(["a4", "a2"]);
+    assert.equal(h.sync.quiescent(), true, "no release carried into the new view");
+  });
+
+  it("A2 review-4 M4: a run that wakes after reset() leaves the new view's rerun alone", async () => {
+    const h = createHarness();
+    h.currentView.viewerOpen = false;
+    for (let i = 1; i <= 3; i += 1) h.library.addAsset(`a${i}`);
+    await h.sync.ensureBaseline("default");
+    await h.loadPage(["a3", "a2", "a1"]);
+    h.library.addAsset("a4");
+    // The old view's run starts and yields before reading anything.
+    h.sync.schedule();
+    h.sync.reset();
+    // The new view commits its window at the current revision; one more
+    // asset lands after it, so the new view needs a sync of its own.
+    const cardOf = (id) => ({ ...h.library.assets.get(id), node_sort: { createdAt: h.library.assets.get(id).createdAt, sortName: h.library.assets.get(id).name, searchScore: null } });
+    Object.assign(h.currentView, { viewKey: "view-2", generation: 2, cards: ["a4", "a3", "a2", "a1"].map(cardOf), loadedCardIds: ["a4", "a3", "a2", "a1"], nextCursor: null });
+    const token = h.library.token();
+    h.library.addAsset("a5");
+    h.sync.notePageRevision(token, null);
+    await h.settle();
+    assert.ok(ids(h.currentView.cards).includes("a5"), `new view got ${ids(h.currentView.cards)}`);
+    assert.equal(h.sync.getBaseline(), h.library.revision);
+  });
+
+  it("A2 review-4 M4: an old run's incomplete journal or failed rows after reset() changes nothing", async () => {
+    const h = createHarness();
+    h.currentView.viewerOpen = false;
+    for (let i = 1; i <= 3; i += 1) h.library.addAsset(`a${i}`);
+    await h.sync.ensureBaseline("default");
+    await h.loadPage(["a3", "a2", "a1"]);
+    const realChanges = h.library.fetchChanges;
+    const changesGate = deferred();
+    h.library.fetchChanges = async (project, since) => {
+      await changesGate.promise;
+      return { sinceRevision: since, currentRevision: since + 5, oldestRevision: since + 3, complete: false, changes: [] };
+    };
+    h.library.addAsset("a4");
+    h.sync.schedule();
+    await h.settle();
+    h.sync.reset();
+    changesGate.resolve();
+    await h.settle();
+    assert.deepEqual(h.fallbacks, [], "the old view's incomplete journal triggers no reload");
+    h.library.fetchChanges = realChanges;
+    // Failed rows: the old run's failure must not count toward the new view's.
+    await h.loadPage(["a4", "a3", "a2", "a1"]);
+    const realRows = h.library.fetchRows;
+    const rowsGate = deferred();
+    h.library.fetchRows = async () => { await rowsGate.promise; throw new Error("offline") };
+    h.library.addAsset("a5");
+    h.sync.schedule();
+    await h.settle();
+    h.sync.reset();
+    rowsGate.resolve();
+    await h.settle();
+    await h.loadPage(["a5", "a4", "a3", "a2", "a1"]);
+    let failOnce = true;
+    h.library.fetchRows = async (...args) => {
+      if (failOnce) { failOnce = false; throw new Error("offline") }
+      return realRows(...args);
+    };
+    h.library.addAsset("a6");
+    h.sync.schedule();
+    await h.settle();
+    assert.deepEqual(h.fallbacks, [], "one failure in the new view retries, it does not reload");
+    assert.ok(ids(h.currentView.cards).includes("a6"));
+  });
+
+  it("A2 review-4 M4: after dispose() no answer commits, falls back or arms a timer", async () => {
+    for (const outcome of ["rows", "fail", "incomplete"]) {
+      const h = createHarness();
+      h.currentView.viewerOpen = false;
+      for (let i = 1; i <= 3; i += 1) h.library.addAsset(`a${i}`);
+      await h.sync.ensureBaseline("default");
+      await h.loadPage(["a3", "a2", "a1"]);
+      const commits = h.commits.length;
+      const gate = deferred();
+      if (outcome === "incomplete") {
+        h.library.fetchChanges = async (project, since) => {
+          await gate.promise;
+          return { sinceRevision: since, currentRevision: since + 5, oldestRevision: since + 3, complete: false, changes: [] };
+        };
+      } else {
+        const realRows = h.library.fetchRows;
+        h.library.fetchRows = async (...args) => {
+          await gate.promise;
+          if (outcome === "fail") throw new Error("offline");
+          return realRows(...args);
+        };
+      }
+      h.library.addAsset("a4");
+      h.sync.schedule();
+      await h.settle();
+      h.sync.dispose();
+      gate.resolve();
+      await h.settle();
+      assert.equal(h.commits.length, commits, `${outcome}: no commit`);
+      assert.deepEqual(h.fallbacks, [], `${outcome}: no reload`);
+      assert.equal(h.timers.length, 0, `${outcome}: no timer`);
+    }
+  });
+
+  it("A2 review-4 M4: a revision read for a view that reset() left behind seeds nothing", async () => {
+    const h = createHarness();
+    h.library.addAsset("a1");
+    const pending = h.sync.ensureBaseline("default");
+    h.sync.reset();
+    await pending;
+    // The new view's window is read later; the old read (revision 1) must
+    // not pull its baseline down (min with a stale provisional).
+    h.library.addAsset("a2");
+    h.library.addAsset("a3");
+    h.sync.notePageRevision(h.library.token(), null);
+    assert.equal(h.sync.getBaseline(), 3);
+  });
+
+  it("A2 review-3 H7: a page appended to a window without a baseline confirms nothing", async () => {
+    const h = createHarness();
+    h.library.addAsset("a1");
+    await h.sync.ensureBaseline("default");
+    await h.loadPage(["a1"]);
+    h.sync.reset(); // a full reload starts
+    h.library.addAsset("a2");
+    assert.equal(await h.sync.ensureBaseline("default"), 2);
+    // The reload's first page fails; a plain next-page read lands instead.
+    h.sync.notePageRevision(h.library.token(), null, { append: true });
+    assert.equal(h.sync.getBaseline(), null, "only a whole window commits the provisional revision");
+    // The retried window commits.
+    h.sync.notePageRevision(h.library.token(), 2);
+    assert.equal(h.sync.getBaseline(), 2);
+  });
+
   it("a merge that finishes while a local operation holds the stage waits for it", async () => {
     let held = false;
     const h = createHarness({ paused: () => held });
@@ -565,11 +950,37 @@ describe("library-sync controller", () => {
     h.library.addAsset("a2");
     // Page served by another (stale) connection: revision null.
     await h.loadPage(["a2", "a1"], { revisionToken: null });
-    assert.equal(h.sync.getBaseline(), 1);
+    // The page commits the revision read before it (1), and the sync replays
+    // the journal from there at once.
+    assert.ok(h.commits.length >= 1, "the journal after revision 1 was replayed");
+    assert.equal(h.sync.getBaseline(), 2);
     h.sync.schedule();
     await h.settle();
     // The replay merges the change the null page could not vouch for.
     assert.deepEqual(ids(h.commits[0].cards), ["a2", "a1"]);
+  });
+
+  it("A2 review-2 M2: a window load that fails leaves no baseline, so the journal it skipped is not lost", async () => {
+    const h = createHarness();
+    h.library.addAsset("a1");
+    await h.sync.ensureBaseline("default");
+    await h.loadPage(["a1"]);
+    // A change the sync cannot follow forces a full reload.
+    h.library.addAsset("a2");
+    const read = await h.sync.ensureBaseline("default");
+    assert.equal(read, 1, "a view with a baseline keeps it");
+    h.sync.reset();
+    // The reload reads the revision first; its page request then fails.
+    assert.equal(await h.sync.ensureBaseline("default"), 2);
+    assert.equal(h.sync.getBaseline(), null, "a revision read before a load is not a baseline yet");
+    h.library.addAsset("a3");
+    h.sync.schedule();
+    await h.settle();
+    assert.equal(h.commits.length, 0, "no sync runs against a window that never loaded");
+    // The retried load commits from its own revision read.
+    assert.equal(await h.sync.ensureBaseline("default"), 3);
+    await h.loadPage(["a3", "a2", "a1"]);
+    assert.equal(h.sync.getBaseline(), 3);
   });
 
   it("does not run while paused and runs once when unpaused", async () => {
@@ -725,6 +1136,7 @@ describe("library-sync controller", () => {
       }
       return original(query, assetIds, boundaryCursor, stackIds);
     };
+    h.currentView.viewerOpen = false; // the app releases on close (viewer closed)
     h.sync.releaseViewer();
     await h.settle(); // 让 release 的 fetchRows 进到 gate
     h.currentView.nextCursor = "cur:a4"; // release 在途时翻页
@@ -755,6 +1167,7 @@ describe("library-sync controller", () => {
       if (releaseCall === 2) await gate.promise; // 第二轮（真正的 release 查询）挂起
       return original(...args);
     };
+    h.currentView.viewerOpen = false; // the app releases on close (viewer closed)
     h.sync.releaseViewer();
     h.mutation.pending = 1;
     h.sync.schedule();
@@ -800,6 +1213,7 @@ describe("library-sync controller", () => {
       }
       return original(query, assetIds, boundaryCursor, stackIds);
     };
+    h.currentView.viewerOpen = false; // the app releases on close (viewer closed)
     h.sync.releaseViewer();
     gate.resolve();
     await h.settle();
