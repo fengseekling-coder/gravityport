@@ -26,6 +26,7 @@
           "绿框只标示已选中的素材，打开图库或列表刷新后不再自动出现在第一张素材上。"
         ],
         "fixed": [
+          "退出后立即重新打开应用时，不再提示素材库已被占用。",
           "堆叠更换封面或素材移出当前视图后，批量操作只作用于已选中的素材。",
           "收藏和待整理的数量与筛选不再把只打了评分的素材计入收藏或已整理。",
           "带文档类型声明或较长前导注释的 SVG 可以正常导入。",
@@ -45,7 +46,7 @@
       },
       "en": {
         "new": [
-          "Opened Pinterest connections: a business account shows its boards and Pins in GravityPort. Personal accounts can be converted for free in Pinterest settings.",
+          "Opened Pinterest connections: a business account shows its boards and Pins. Personal accounts can be converted for free in Pinterest settings.",
           "Added import of JFIF, JPE and SVGZ images, and of MOV videos with the legacy QuickTime layout or a compressed index.",
           "Added in-app playback of public Pinterest video Pins.",
           "Added keyboard navigation in Pinterest boards: arrow keys select a Pin and Return opens it; the desktop app can also copy the image.",
@@ -54,28 +55,29 @@
         "improved": [
           "Eliminated stalls in large libraries while paging, opening groups or stacks, viewing history and generating thumbnails in the background.",
           "Sharpened small SVGs on cards and in previews; the viewer now shows the vector original.",
-          "Videos that cannot be played now show “Preview unavailable” on their cards instead of a black tile.",
+          "Videos that cannot be played show “Preview unavailable” instead of a black tile.",
           "Pinterest multi-image Pins show their image count, board columns are better balanced, and the viewer opens and switches images faster.",
-          "Group exports keep Chinese, emoji and other valid characters in file names, shortening names that are too long.",
+          "Group exports keep Chinese, emoji and other valid characters in file names and shorten overlong names.",
           "Enabled drag reordering in large stacks before every page has loaded, with a Custom order entry in the sort menu and live sync across windows.",
           "Limited the green outline to selected assets; it no longer appears on the first asset when the gallery opens."
         ],
         "fixed": [
+          "Reopening the app right after quitting no longer reports that the library is already open.",
           "Batch actions now affect only the selected assets after a stack cover changes or assets leave the current view.",
           "Favorites and Inbox counts and filters no longer treat assets that only have a rating as favorited or organized.",
           "SVGs that start with a DOCTYPE declaration or a long leading comment now import correctly.",
           "MP4 files that contain only audio are no longer imported as videos.",
-          "WebM and MKV videos now show their dimensions and duration, and replacing a video no longer shows the previous poster and details.",
-          "Videos are no longer treated as images when the library path contains characters such as #; affected older libraries are corrected.",
+          "WebM and MKV videos now show dimensions and duration, and a replaced video no longer shows its old poster and details.",
+          "Videos are no longer treated as images when the library path contains characters such as #; affected libraries are corrected.",
           "MCP lists and search results now label HEIC, HEIF, TIFF and MKV files correctly.",
           "Show in Library from search results or a filtered viewer now finds the stack the asset is currently in.",
           "Cancelling an export in the desktop app no longer reports success, and Undo stays available until a background export finishes.",
           "Pasting after copying a Pinterest image pastes that image, and rapid copies keep the latest one.",
-          "Shift-selecting a range no longer starts from the wrong asset after new assets are inserted at the top of the list.",
-          "The version tree in the details pane no longer stays blank after the selection is cleared."
+          "Shift-selecting a range no longer starts from the wrong asset after new assets appear at the top.",
+          "The version tree no longer stays blank after the selection is cleared."
         ],
         "other": [
-          "Adopted the open-source Apache License 2.0, which permits free use, modification and redistribution, including commercial use."
+          "Adopted the open-source Apache License 2.0, which permits free use, modification and redistribution, also commercially."
         ]
       }
     },

@@ -14,6 +14,7 @@ This file records user-visible changes. Internal deployment notes, local paths, 
 - Import accepts JFIF, JPE and SVGZ images and MOV files with the legacy QuickTime layout or a compressed index. Audio-only MP4 files are refused, and SVG files with a document type declaration or a long leading comment are recognized. Media types are corrected once in libraries whose path made videos look like images.
 - Small SVGs are rasterized at each target size and the viewer shows the vector original. Videos that cannot be played are labelled Preview unavailable. WebM and MKV files get their dimensions and duration with their poster, and replacing a video discards the previous poster and measurements.
 - Group exports keep Unicode file names and shorten those over the length limit, a cancelled export is reported as cancelled, and an SVGZ original is exported unchanged.
+- Quitting and reopening the app right away no longer ends in the message that the library is already open: the background service stops reading Codex session files as soon as it is asked to release the library, and resumes from the same byte later.
 - Favorites and Inbox no longer count assets that only have a star rating.
 - Show in Library finds the stack an asset is currently in, copying a Pinterest image clears an earlier cut, the latest of several quick copies wins, Shift selection follows its starting asset, and the version tree is shown again after the selection is cleared.
 
