@@ -269,6 +269,34 @@ test("a scoped drop of more than 2000 cards is one write, in order, and one undo
   assert.deepEqual(members(rebuilt), ids);
 });
 
+test("a scope check answers for every target, past the select-all page size", async (t) => {
+  const { db } = await fixture(t, ["a"]);
+  const extra = 20_003;
+  db.transaction(() => {
+    const copy = db.prepare(`
+      INSERT INTO assets (project_id, id, asset, original_path, content_sha256, prompt, skill, style, ratio, business_fields_json,
+        theme, source_type, source_json, metadata_json, search_text, media_kind, category, created_at, updated_at)
+      SELECT project_id, @id, @id || '.png', original_path, @id, prompt, skill, style, ratio, business_fields_json,
+        theme, source_type, source_json, metadata_json, search_text, media_kind, category, created_at, updated_at
+      FROM assets WHERE id = 'a'
+    `);
+    for (let i = 0; i < extra; i += 1) copy.run({ id: `x${i}` });
+    db.prepare("INSERT INTO asset_stacks (project_id, id, created_at, updated_at, sort_created_at, sort_name) VALUES ('default', 's', '2026-01-01', '2026-01-01', '2026-01-01', '')").run();
+    const join = db.prepare("INSERT INTO asset_stack_members (project_id, stack_id, asset_id, position, added_at) VALUES ('default', 's', ?, ?, '2026-01-01')");
+    ["x0", "x20002"].forEach((id, index) => join.run(id, index + 1));
+  })();
+  const { verify } = createTargetScope({
+    database: db, membership: (filters, ids) => createGalleryQueries(db).membership(filters, ids),
+  });
+  const ids = Array.from({ length: extra }, (_, i) => `x${i}`);
+  assert.deepEqual([...verify("default", { request: gallery }, ids).rejected].sort(), ["x0", "x20002"]);
+  // A flat view lists members of a stack as cards of their own.
+  db.exec("UPDATE assets SET deleted_at = '2026-01-02' WHERE id <> 'a'");
+  const flat = verify("default", { request: trash }, ids);
+  assert.equal(flat.allowed.size, extra);
+  assert.equal(flat.rejected.size, 0);
+});
+
 test("invalid scopes cannot fall through to legacy writes", async (t) => {
   const { send, changes, row } = await fixture(t);
   const before = (await changes()).currentRevision;

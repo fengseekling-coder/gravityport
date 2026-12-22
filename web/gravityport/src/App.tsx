@@ -2553,6 +2553,9 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     const ids = assets.map(item => item.id)
     const previous = laidOutListRef.current
     laidOutListRef.current = { viewKey, ids }
+    // The cards moved: a scroll that follows is the list settling, not the
+    // user aiming a drag somewhere else.
+    if (cardDragRef.current && !listAppended(previous.ids, ids)) cardDragRef.current.wheeledAt = undefined
     const owed = pendingScrollRestoreRef.current
     const before = scrollBeforeListRef.current?.scrollTop ?? 0
     // A restore owed to the viewer closing (reveal) keeps priority; at the
@@ -4526,7 +4529,15 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         return
       }
       if ((e.metaKey || e.ctrlKey) && (e.key === "v" || e.key === "V")) {
-        if (modalUp || !cutIdsRef.current.length) return
+        if (modalUp) return
+        if (menu) {
+          // The open menu decides what a paste means: only the entry that
+          // shows ⌘V runs, with the menu's own target.
+          const entry = menu.entries.find(item => item.kind === "item" && (item.id === "paste" || item.id === "paste-import"))
+          if (entry?.kind === "item") { e.preventDefault(); runMenuAction(entry.id) }
+          return
+        }
+        if (!cutIdsRef.current.length) return
         e.preventDefault()
         // Same entry as the menu paste: inside a stack the cut assets move
         // into it, anywhere else they move back out to loose assets.

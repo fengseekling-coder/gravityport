@@ -249,6 +249,8 @@ function contextMenusSource(config) {
       if (!menuLabels().includes('粘贴到此堆叠')) throw new Error('paste-into-stack missing with cut content');
       await closeMenu();
       await openMenu(cardFor(config.coverId));
+      // The stack menu shows no ⌘V: the key must not paste into the view behind.
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'v', metaKey: true, bubbles: true, cancelable: true }));
       await clickMenuItem('粘贴到此堆叠');
       await waitFor(() => activeStackCard()?.querySelector('.stack-mark')?.textContent?.trim() === '4', 'stack card count 4');
       const annotated = await assetById(config.coverId);
