@@ -85,28 +85,36 @@ describe("cardsBelongToView / galleryViewState", () => {
 
 describe("captureMenuTarget", () => {
   const capture = (overrides) => mod.captureMenuTarget({
-    project: "default", viewKey: "view-a", selectionRevision: 7, clickedId: "B", selectionIds: ["B"], ...overrides,
+    project: "default", viewKey: "view-a", selectionRevision: 7, clickedId: "B", clickedKey: "a:B", keys: ["a:B"], ...overrides,
   });
 
   it("freezes the clicked card, the view and the revision", () => {
     assert.deepEqual(capture({}), {
-      project: "default", viewKey: "view-a", selectionRevision: 7, assetId: "B", ids: ["B"],
+      project: "default", viewKey: "view-a", selectionRevision: 7, assetId: "B", scope: undefined, keys: ["a:B"],
     });
   });
 
   it("acts on the whole selection when the clicked card is part of it", () => {
-    assert.deepEqual(capture({ clickedId: "B", selectionIds: ["A", "B", "C"] }).ids, ["A", "B", "C"]);
+    assert.deepEqual(capture({ clickedId: "B", clickedKey: "a:B", keys: ["a:A", "a:B", "a:C"] }).keys, ["a:A", "a:B", "a:C"]);
   });
 
   it("acts on the clicked card alone when it is outside the selection", () => {
-    assert.deepEqual(capture({ clickedId: "D", selectionIds: ["A", "B"] }).ids, ["D"]);
+    assert.deepEqual(capture({ clickedId: "D", clickedKey: "a:D", keys: ["a:A", "a:B"] }).keys, ["a:D"]);
+  });
+
+  it("freezes a stack with the view that supplied its cover", () => {
+    const scope = { request: { query: "poster" }, coverOf: { s: "B" } };
+    const target = capture({ clickedKey: "s:s", keys: ["s:s", "a:D"], scope });
+    assert.deepEqual(target.keys, ["s:s", "a:D"]);
+    assert.equal(target.assetId, "B");
+    assert.deepEqual(target.scope, scope);
   });
 
   it("copies the selection, so later edits to it cannot move the target", () => {
-    const selection = ["A", "B"];
-    const target = capture({ clickedId: "A", selectionIds: selection });
-    selection.push("Z");
-    assert.deepEqual(target.ids, ["A", "B"]);
+    const selection = ["a:A", "a:B"];
+    const target = capture({ clickedId: "A", clickedKey: "a:A", keys: selection });
+    selection.push("a:Z");
+    assert.deepEqual(target.keys, ["a:A", "a:B"]);
   });
 });
 
@@ -153,31 +161,36 @@ describe("deleteSubject", () => {
   });
 });
 
-describe("expandDeleteTargets", () => {
+describe("expandTargets", () => {
   const members = new Map([
     ["stack-1", ["S1", "S2", "S3"]],
     ["stack-2", ["T1", "T2"]],
   ]);
 
   it("keeps plain cards as they are", () => {
-    assert.deepEqual(mod.expandDeleteTargets(["A", "B"], [], members), ["A", "B"]);
+    assert.deepEqual(mod.expandTargets(["a:A", "a:B"], members).ids, ["A", "B"]);
   });
 
   it("replaces a stack card by every member the server lists", () => {
-    assert.deepEqual(mod.expandDeleteTargets([], ["stack-1"], members), ["S1", "S2", "S3"]);
+    assert.deepEqual(mod.expandTargets(["s:stack-1"], members).ids, ["S1", "S2", "S3"]);
   });
 
-  it("counts plain cards and members together, so the dialog number is the moved number", () => {
-    const ids = mod.expandDeleteTargets(["A", "B"], ["stack-1", "stack-2"], members);
+  it("counts plain cards and members together, in selection order", () => {
+    const { ids, scope } = mod.expandTargets(["a:A", "s:stack-1", "a:B", "s:stack-2"], members, { request: { scope: "favorite" } });
+    assert.deepEqual(scope, { request: { scope: "favorite" }, stackOf: {
+      S1: "stack-1", S2: "stack-1", S3: "stack-1", T1: "stack-2", T2: "stack-2",
+    } });
     assert.equal(ids.length, 7);
-    assert.deepEqual(ids, ["A", "B", "S1", "S2", "S3", "T1", "T2"]);
+    assert.deepEqual(ids, ["A", "S1", "S2", "S3", "B", "T1", "T2"]);
   });
 
   it("collapses duplicates, e.g. a cover card that is also a member", () => {
-    assert.deepEqual(mod.expandDeleteTargets(["S1", "A"], ["stack-1"], members), ["S1", "A", "S2", "S3"]);
+    const target = mod.expandTargets(["a:S1", "a:A", "s:stack-1"], members, { request: {} });
+    assert.deepEqual(target.ids, ["S1", "A", "S2", "S3"]);
+    assert.deepEqual(target.scope.stackOf, { S2: "stack-1", S3: "stack-1" });
   });
 
   it("a stack the server lists nothing for adds nothing", () => {
-    assert.deepEqual(mod.expandDeleteTargets(["A"], ["gone"], members), ["A"]);
+    assert.deepEqual(mod.expandTargets(["a:A", "s:gone"], members).ids, ["A"]);
   });
 });

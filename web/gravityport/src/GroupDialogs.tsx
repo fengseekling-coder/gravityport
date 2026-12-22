@@ -1,14 +1,17 @@
-// Group/stack dialogs moved out of App.tsx (task 395). Pure moves; no behavior changes.
 import Icon from "./Icon"
 import Button from "./ui/Button"
 import Dialog from "./ui/Dialog"
 import TextField from "./ui/TextField"
-import { renameGroup, deleteGroupKeepingAssets, mergeGroups, createGroup, type MosaAsset, type MosaNavigation } from "./mosa-api"
-import { renameStack, dissolveStack, trashStack, assignStackToGroup } from "./library-actions"
+import { renameGroup, deleteGroupKeepingAssets, mergeGroups, createGroup, type GalleryScope, type MosaAsset, type MosaNavigation } from "./mosa-api"
+import { renameStack, dissolveStack } from "./library-actions"
 import { describeError } from "./error-messages"
 import { describeGroupStats } from "./group-stats"
 import type { Language } from "./i18n"
 
+import type { SelectionKey } from "./selection"
+import type { ExpandedTarget } from "./operation-target"
+
+type GroupDraft = { target: "asset" | "stack"; keys: SelectionKey[]; scope?: GalleryScope; draft: string }
 export type GroupDialogsProps = {
   groupRename: { original: string; draft: string } | null
   setGroupRename: React.Dispatch<React.SetStateAction<{ original: string; draft: string } | null>>
@@ -22,10 +25,12 @@ export type GroupDialogsProps = {
   setStackRename: React.Dispatch<React.SetStateAction<{ stackId: string; initialName: string; draft: string } | null>>
   stackDissolveConfirm: { stackId: string; stackCount: number } | null
   setStackDissolveConfirm: React.Dispatch<React.SetStateAction<{ stackId: string; stackCount: number } | null>>
-  stackTrashConfirm: { stackId: string; stackCount: number } | null
-  setStackTrashConfirm: React.Dispatch<React.SetStateAction<{ stackId: string; stackCount: number } | null>>
-  groupCreateWithSelection: { target: "asset" | "stack"; targetStackId?: string; ids?: string[]; draft: string } | null
-  setGroupCreateWithSelection: React.Dispatch<React.SetStateAction<{ target: "asset" | "stack"; targetStackId?: string; draft: string } | null>>
+  stackTrashConfirm: ExpandedTarget | null
+  setStackTrashConfirm: (value: null) => void
+  trashConfirmed: (target: ExpandedTarget) => void
+  withSkipped: (text: string, count: number) => string
+  groupCreateWithSelection: GroupDraft | null
+  setGroupCreateWithSelection: React.Dispatch<React.SetStateAction<GroupDraft | null>>
   groupCreateError: string
   setGroupCreateError: React.Dispatch<React.SetStateAction<string>>
   project: string
@@ -42,8 +47,8 @@ export type GroupDialogsProps = {
   sourceDisplayLabel: (code: string) => string
   setAssets: React.Dispatch<React.SetStateAction<MosaAsset[]>>
   setStackName: React.Dispatch<React.SetStateAction<string>>
-  setSelectedIds: React.Dispatch<React.SetStateAction<string[]>>
-  assignBatchToGroup: (targetProject: string, ids: string[], name: string) => Promise<{ succeeded: number; failed: number; firstError: string }>
+  selectionClearer: () => () => void
+  assignBatchToGroup: (targetProject: string, keys: SelectionKey[], name: string, scope?: GalleryScope) => Promise<{ succeeded: number; failed: number; outOfScopeIds: string[] }>
 }
 
 export function GroupDialogs(props: GroupDialogsProps) {
@@ -53,7 +58,7 @@ export function GroupDialogs(props: GroupDialogsProps) {
     stackTrashConfirm, setStackTrashConfirm, groupCreateWithSelection, setGroupCreateWithSelection,
     groupCreateError, setGroupCreateError, project, active, stackId, language, navigation,
     tr, fillNamed, notify, errorMessage, goTo, scheduleSync, sourceDisplayLabel, setAssets, setStackName,
-    setSelectedIds, assignBatchToGroup,
+    selectionClearer, assignBatchToGroup, trashConfirmed, withSkipped,
   } = props
   return (
     <>
@@ -185,30 +190,13 @@ export function GroupDialogs(props: GroupDialogsProps) {
             <div className="delete-modal" role="alertdialog" aria-modal="true">
               <div className="delete-icon"><Icon name="trash" size={26} /></div>
               <h3>{tr("将堆叠移到回收站？")}</h3>
-              <p>{fillNamed("堆叠中的 {count} 个素材将一并移到回收站，90 天内可恢复。", { count: stackTrashConfirm.stackCount })}</p>
+              <p>{fillNamed("堆叠中的 {count} 个素材将一并移到回收站，90 天内可恢复。", { count: stackTrashConfirm.ids.length })}</p>
               <div className="delete-actions">
                 <button className="neutral-button" onClick={() => setStackTrashConfirm(null)}>{tr("取消")}</button>
                 <button className="primary-button" onClick={() => {
                   const target = stackTrashConfirm
                   setStackTrashConfirm(null)
-                  trashStack(project, target.stackId)
-                    .then(outcome => {
-                      // 任务 359（TOAST-17）：全部失败固定句，不再出现「0 项」。
-                      if (outcome.failed && !outcome.succeeded) {
-                        notify("无法将堆叠移到回收站")
-                      } else if (outcome.failed) {
-                        notify(fillNamed("已将 {count} 个素材移到回收站，{failed} 个无法移动", { count: outcome.succeeded, failed: outcome.failed }))
-                      } else if (outcome.succeeded) {
-                        notify(outcome.succeeded === 1
-                          ? tr("已将堆叠及其中 1 个素材移到回收站")
-                          : fillNamed("已将堆叠及其中 {count} 个素材移到回收站", { count: outcome.succeeded }))
-                      }
-                      const failedIds = new Set(outcome.failedIds)
-                      setAssets(old => old.filter(a => !(a.stack && a.stack.id === target.stackId && !failedIds.has(a.id))))
-                      if (stackId === target.stackId) goTo({ stackId: "", stackName: "" })
-                      scheduleSync()
-                    })
-                    .catch(error => notify(errorMessage(error, language)))
+                  trashConfirmed(target)
                 }}>{tr("移到回收站")}</button>
               </div>
             </div>
@@ -226,19 +214,19 @@ export function GroupDialogs(props: GroupDialogsProps) {
                 if (!name) return
                 const target = groupCreateWithSelection
                 let moveFailedTo = ""
+                const clearSelection = selectionClearer()
                 createGroup(project, name)
                   .then(async () => {
-                    if (target.target === "stack" && target.targetStackId) { await assignStackToGroup(project, target.targetStackId, name); return }
-                    // The ids the menu was opened on, not the selection at submit time.
-                    const outcome = await assignBatchToGroup(project, [...(target.ids ?? [])], name)
-                    // 任务 359（TOAST-21b）：创建成功但移入失败给出带分组名的整句。
-                    if (!outcome.succeeded) { moveFailedTo = name; throw new Error("move-into-group-failed") }
-                  })
-                  .then(() => {
-                    notify(target.target === "stack"
-                      ? fillNamed("已新建分组「{group}」，堆叠已移到其中", { group: name })
-                      : fillNamed("已新建分组「{group}」，{count} 个素材已移到其中", { group: name, count: (target.ids ?? []).length }))
-                    if (target.target === "asset") setSelectedIds([])
+                    const result = await assignBatchToGroup(project, target.keys, name, target.scope)
+                    const { succeeded: count, failed, outOfScopeIds } = result
+                    if (!count && !outOfScopeIds.length) { moveFailedTo = name; throw new Error("move-into-group-failed") }
+                    const message = failed
+                      ? fillNamed("已将 {count} 个素材移到「{group}」，{failed} 个无法移动", { count, failed, group: name })
+                      : target.target === "stack"
+                        ? fillNamed("已新建分组「{group}」，堆叠已移到其中", { group: name })
+                        : fillNamed("已新建分组「{group}」，{count} 个素材已移到其中", { group: name, count })
+                    notify(!count && !failed ? "所选素材已不在当前视图" : withSkipped(message, outOfScopeIds.length))
+                    if (target.target === "asset") clearSelection()
                     setGroupCreateWithSelection(null)
                     scheduleSync()
                   })

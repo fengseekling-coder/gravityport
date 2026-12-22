@@ -9,7 +9,7 @@
  *   · /api/asset-stacks/move        — body uses `project`
  *   · every other stack endpoint    — body uses `projectId`
  *   · /api/assets/{project}/{id}/restore  — project is in the URL path, no body
- *   · /api/assets/{project}/{id}/permanent — project is in the URL path, no body
+ *   · /api/assets/{project}/{id}/permanent — optional scope in the DELETE body
  *   · /api/trash                   — body uses `projectId`
  */
 
@@ -17,26 +17,15 @@ import {
   requestJson,
   moveAssetsToTrash,
   restoreAssetsBatch,
+  runStackTransfer,
+  isTargetOutOfScope,
   type BatchOutcome,
+  type GalleryScope,
 } from "./mosa-api.js";
+import type { StackDropUndoPlan } from "./stack-drop-undo.js";
+import { wireScope } from "./selection-batches.js";
 
 const e = encodeURIComponent;
-
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
-/** Build a BatchOutcome from a list of ids and a per-item error map. */
-function buildOutcome(total: number, ids: string[], itemErrors: Map<string, string>): BatchOutcome {
-  const failedIds = [...itemErrors.keys()];
-  return {
-    total,
-    succeeded: total - failedIds.length,
-    failed: failedIds.length,
-    failedIds,
-    firstError: failedIds.length > 0 ? itemErrors.get(failedIds[0]) ?? "" : "",
-  };
-}
 
 // ---------------------------------------------------------------------------
 // Trash
@@ -50,8 +39,9 @@ function buildOutcome(total: number, ids: string[], itemErrors: Map<string, stri
 export async function restoreAssets(
   project: string,
   ids: string[],
+  scope?: GalleryScope,
 ): Promise<BatchOutcome> {
-  return restoreAssetsBatch(project, ids);
+  return restoreAssetsBatch(project, ids, scope);
 }
 
 /**
@@ -61,20 +51,36 @@ export async function restoreAssets(
 export async function permanentlyDeleteAssets(
   project: string,
   ids: string[],
+  scope?: GalleryScope,
 ): Promise<BatchOutcome> {
   const uniqueIds = [...new Set(ids)];
-  const itemErrors = new Map<string, string>();
+  const failedIds: string[] = [];
+  const outOfScopeIds: string[] = [];
+  let firstError = "";
 
   for (const id of uniqueIds) {
     try {
-      await requestJson(`/api/assets/${e(project)}/${e(id)}/permanent`, { method: "DELETE" });
+      await requestJson(`/api/assets/${e(project)}/${e(id)}/permanent`, {
+        method: "DELETE",
+        ...(scope ? { body: { scope: wireScope(scope) } } : {}),
+      });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      itemErrors.set(id, msg);
+      if (isTargetOutOfScope(err)) outOfScopeIds.push(id);
+      else {
+        failedIds.push(id);
+        firstError ||= err instanceof Error ? err.message : String(err);
+      }
     }
   }
 
-  return buildOutcome(uniqueIds.length, uniqueIds, itemErrors);
+  return {
+    total: uniqueIds.length,
+    succeeded: uniqueIds.length - failedIds.length - outOfScopeIds.length,
+    failed: failedIds.length,
+    failedIds,
+    outOfScopeIds,
+    firstError,
+  };
 }
 
 /** Empty the entire trash for a project. Returns the server's raw result. */
@@ -100,10 +106,11 @@ export async function createStack(
   project: string,
   ids: string[],
   coverAssetId?: string,
+  scope?: GalleryScope,
 ): Promise<StackInfo> {
   const result = await requestJson<{ stack?: Record<string, unknown> }>("/api/asset-stacks", {
     method: "POST",
-    body: { projectId: project, assetIds: ids, ...(coverAssetId ? { coverAssetId } : {}) },
+    body: { projectId: project, assetIds: ids, ...(coverAssetId ? { coverAssetId } : {}), scope: wireScope(scope) },
   });
   const stack = result.stack;
   if (!stack || typeof stack !== "object") throw new Error("Server returned no stack");
@@ -170,6 +177,7 @@ export async function addAssetsToStack(
 }
 
 export interface StackDropResult {
+  outOfScopeIds?: string[];
   mode: "joined" | "created" | "noop";
   stack: StackInfo | null;
   sources: Array<{
@@ -189,11 +197,17 @@ export async function dropAssetsOnCard(
   project: string,
   ids: string[],
   targetAssetId: string,
+  scope?: GalleryScope,
 ): Promise<StackDropResult> {
   return requestJson<StackDropResult>("/api/asset-stacks/drop", {
     method: "POST",
-    body: { projectId: project, assetIds: ids, targetAssetId },
+    body: { projectId: project, assetIds: ids, targetAssetId, scope: wireScope(scope) },
   });
+}
+
+/** Take one drop back, in one server transaction. */
+export async function undoStackDrop(plan: StackDropUndoPlan): Promise<void> {
+  await requestJson("/api/asset-stacks/undo-drop", { method: "POST", body: plan });
 }
 
 /** Remove assets from a stack. */
@@ -201,11 +215,12 @@ export async function removeAssetsFromStack(
   project: string,
   stackId: string,
   ids: string[],
-): Promise<unknown> {
-  return requestJson(`/api/asset-stacks/${e(stackId)}/assets`, {
+  scope?: GalleryScope,
+): Promise<BatchOutcome> {
+  return runStackTransfer(ids, scope, (assetIds, batchScope) => requestJson(`/api/asset-stacks/${e(stackId)}/assets`, {
     method: "DELETE",
-    body: { projectId: project, assetIds: ids },
-  });
+    body: { projectId: project, assetIds, scope: batchScope },
+  }));
 }
 
 /** What one drag inside a stack (POST …/move) reports back: the journal
@@ -230,12 +245,13 @@ export async function moveStackMembers(
   anchorId: string,
   placement: "before" | "after",
   cursor: string | null,
+  scope?: GalleryScope,
 ): Promise<StackMoveResult> {
   const result = await requestJson<{ revision?: unknown; positions?: unknown; afterCursorIds?: unknown; nextCursor?: unknown }>(
     `/api/asset-stacks/${e(stackId)}/move`,
     {
       method: "POST",
-      body: { projectId: project, assetIds, anchorId, placement, ...(cursor ? { cursor } : {}) },
+      body: { projectId: project, assetIds, anchorId, placement, ...(cursor ? { cursor } : {}), scope: wireScope(scope) },
     },
   );
   const positions = Array.isArray(result.positions)
@@ -255,25 +271,6 @@ export async function moveStackMembers(
   };
 }
 
-/** Reorder the members of a stack. The full member list must be supplied. */
-export async function reorderStack(
-  project: string,
-  stackId: string,
-  orderedIds: string[],
-): Promise<StackInfo> {
-  const result = await requestJson<{ stack?: Record<string, unknown> }>(
-    `/api/asset-stacks/${e(stackId)}/order`,
-    { method: "PATCH", body: { projectId: project, assetIds: orderedIds } },
-  );
-  const stack = result.stack;
-  if (!stack || typeof stack !== "object") throw new Error("Server returned no stack");
-  return {
-    id: String(stack.id ?? ""),
-    name: String(stack.name ?? ""),
-    count: Number(stack.count ?? 0),
-  };
-}
-
 /**
  * Assign a stack to a group (or remove it from one by passing "").
  * The server treats an empty string as "ungrouped".
@@ -282,10 +279,11 @@ export async function assignStackToGroup(
   project: string,
   stackId: string,
   group: string,
+  scope?: GalleryScope,
 ): Promise<StackInfo> {
   const result = await requestJson<{ stack?: Record<string, unknown> }>(
     `/api/asset-stacks/${e(stackId)}/group`,
-    { method: "POST", body: { projectId: project, group } },
+    { method: "POST", body: { projectId: project, group, scope: wireScope(scope) } },
   );
   const stack = result.stack;
   if (!stack || typeof stack !== "object") throw new Error("Server returned no stack");
@@ -403,29 +401,4 @@ export async function listStackMemberPaths(
   }
 
   return members;
-}
-
-// ---------------------------------------------------------------------------
-// Stack — compound operations
-// ---------------------------------------------------------------------------
-
-/**
- * Move an entire stack to the trash.
- *
- * Implementation mirrors the original UI approach: enumerate every member via
- * listStackMemberIds, then hand them to moveAssetsToTrash.
- * Members retain their stack membership while trashed, so restoring them
- * will automatically restore the stack relationship.
- *
- * Returns the combined BatchOutcome from moveAssetsToTrash.
- */
-export async function trashStack(
-  project: string,
-  stackId: string,
-): Promise<BatchOutcome> {
-  const memberIds = await listStackMemberIds(project, stackId);
-  if (!memberIds.length) {
-    return { total: 0, succeeded: 0, failed: 0, failedIds: [], firstError: "" };
-  }
-  return moveAssetsToTrash(project, memberIds);
 }

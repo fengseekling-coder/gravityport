@@ -174,6 +174,15 @@ function flowSource() {
     const secondRunReviewRows = secondDuplicateRows;
     const cancelButton = Array.from(reviewDialog().querySelectorAll('.review-foot .neutral-button'))
       .find((button) => (button.textContent || '').includes('取消'));
+    // The cards behind the review do not take its keys.
+    const selection = () => JSON.stringify(window.__mosaLibrarySync.selection());
+    const selectionBefore = selection();
+    cancelButton.focus();
+    for (const init of [{ key: 'ArrowRight' }, { key: 'ArrowLeft' }, { key: 'a', metaKey: true }]) {
+      cancelButton.dispatchEvent(new KeyboardEvent('keydown', { ...init, bubbles: true, cancelable: true }));
+    }
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    if (selection() !== selectionBefore) throw new Error('keys reached the gallery behind the review: ' + selectionBefore + ' -> ' + selection());
     cancelButton.click();
     await waitFor(() => !reviewDialog(), 'review closes after 取消');
     const secondRun = { reviewRows: secondRunReviewRows, cancelled: true };

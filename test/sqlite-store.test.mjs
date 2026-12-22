@@ -357,8 +357,9 @@ test("SQLite deleteAsset is a soft-delete and permanent deletion stages files be
   const body = source.slice(rowStart, rowEnd) + source.slice(start, end);
   assert.match(body, /UPDATE assets SET deleted_at/);
   assert.doesNotMatch(body, /unlink\(/);
-  const permanentStart = source.indexOf("async permanentlyDeleteAsset(projectId, assetId)");
+  const permanentStart = source.indexOf("async permanentlyDeleteAsset(projectId, assetId, ");
   const permanentEnd = source.indexOf("async purgeExpiredTrash", permanentStart);
+  assert.ok(permanentStart > -1 && permanentEnd > permanentStart, "permanentlyDeleteAsset is present");
   const permanentBody = source.slice(permanentStart, permanentEnd);
   assert.match(permanentBody, /stageFilesForPermanentDeletion/);
   assert.match(permanentBody, /await staged\.rollback\(\)/);

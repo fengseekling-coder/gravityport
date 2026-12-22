@@ -1,128 +1,160 @@
-/**
- * Selection model shared by the gallery cards, the context menu and every
- * batch action. `selectedIds` is the authoritative multi-selection;
- * `selected` is the inspected (single) asset. The invariant the UI and the
- * actions both rely on: whenever `selectedIds` is non-empty, `selected` is a
- * member of it, so the highlighted cards and the batch target set can never
- * drift apart.
- */
+export type SelectionKey = `a:${string}` | `s:${string}`
+export type Selection = { keys: SelectionKey[]; focus: SelectionKey | "" }
+type Card = { id: string; stack?: { id: string } | null }
 
-export function logicalSelection(selectedIds: string[], selected: string): string[] {
-  if (selectedIds.length) return selectedIds
-  return selected ? [selected] : []
+export function assetKey(id: string): SelectionKey { return `a:${id}` }
+export function stackKey(id: string): SelectionKey { return `s:${id}` }
+export function parseKey(key: SelectionKey) {
+  if (key.startsWith("s:")) return { kind: "stack" as const, stackId: key.slice(2) }
+  if (key.startsWith("a:")) return { kind: "asset" as const, id: key.slice(2) }
+  throw new Error("Invalid selection key")
+}
+export function keyOfCard(card: Card, insideStack: boolean): SelectionKey {
+  return !insideStack && card.stack?.id ? stackKey(card.stack.id) : assetKey(card.id)
 }
 
-/** Ctrl/⌘ click: toggle the card in the multi-selection and keep the
- * inspector focused on a member of the resulting set. */
-export function toggleModifierSelection(
-  selectedIds: string[],
-  selected: string,
-  id: string,
-): { selectedIds: string[]; selected: string } {
-  const next = selectedIds.includes(id)
-    ? selectedIds.filter(existing => existing !== id)
-    : [...selectedIds, id]
-  let nextSelected = selected
-  if (next.includes(id)) nextSelected = id
-  else if (selected === id) nextSelected = next[next.length - 1] ?? ""
-  return { selectedIds: next, selected: nextSelected }
-}
-
-/** Marquee/select-all replace the multi-selection wholesale; the inspector
- * must land inside the new set (or nowhere when the set is empty). */
-export function replaceSelection(selectedIds: string[], selected: string): string {
-  return selectedIds.includes(selected) ? selected : selectedIds[0] ?? ""
-}
-
-/** An explicit focus switch (version row, generation row, related
- * recommendation, double-click preview, viewer arrows, right-click refocus):
- * the inspector must land on an asset the batch selection contains. Focusing
- * an asset outside the current multi-selection collapses the selection onto
- * that focus — the design's implicit single selection — so a later batch
- * action can never silently reach the cards the user stopped looking at. */
-export function focusSelection(
-  selectedIds: string[],
-  selected: string,
-  id: string,
-): { selectedIds: string[]; selected: string } {
-  return selectedIds.includes(id)
-    ? { selectedIds, selected: id }
-    : { selectedIds: [], selected: id }
-}
-
-/** Which selection entries a live-sync merge keeps. A card in the merged
- * list stays; one the server still places in the view past the loaded window
- * stays (paging brings it back); one the rows answer says left the view
- * drops, loaded or not; any other card that was loaded before the merge and
- * is no longer in the list drops; a card never loaded and not named by the
- * answer (a cross-page selection) stays. */
-export function syncSelectionKeep(input: {
-  mergedIds: Iterable<string>
-  previousIds: Iterable<string>
-  pastWindowIds: Iterable<string>
-  leftViewIds: Iterable<string>
-}): (id: string) => boolean {
-  const merged = new Set(input.mergedIds)
-  const previous = new Set(input.previousIds)
-  const pastWindow = new Set(input.pastWindowIds)
-  const leftView = new Set(input.leftViewIds)
-  return (id: string) => merged.has(id) || pastWindow.has(id) || (!previous.has(id) && !leftView.has(id))
-}
-
-/** A live-sync merge's selection update. Each entry follows its stack to the
- * card that stands for it now, then `keep` decides (see syncSelectionKeep).
- * The focus — what the inspector shows and a single Delete acts on — must be
- * a loaded card; a focus that left the loaded list is cleared for the caller
- * to re-land. A cross-page entry survives only inside a real multi-selection:
- * a lone unloaded entry would be a hidden target the inspector cannot show. */
-export function syncSelectionPrune(input: {
-  selectedIds: string[]
-  selected: string
-  follow: (id: string) => string
-  keep: (id: string) => boolean
-  loaded: (id: string) => boolean
-}): { selectedIds: string[]; selected: string; changed: boolean } {
-  let ids = [...new Set(input.selectedIds.map(input.follow))].filter(input.keep)
-  if (ids.length === 1 && !input.loaded(ids[0])) ids = []
-  let focus = input.selected ? input.follow(input.selected) : ""
-  if (focus && (!input.loaded(focus) || !input.keep(focus))) focus = ""
-  if (ids.length === 1) focus = ids[0]
-  const changed = focus !== input.selected
-    || ids.length !== input.selectedIds.length
-    || ids.some((id, index) => id !== input.selectedIds[index])
-  return { selectedIds: ids, selected: focus, changed }
-}
-
-/** The ids a live-sync merge settled as gone from the view (named by the
- * rows answer, or loaded before and not kept). A select-all read in flight
- * during the merge may predate it: its answer drops these. */
-export function syncSelectionDropped(input: {
-  leftViewIds: Iterable<string>
-  previousIds: Iterable<string>
-  follow: (id: string) => string
-  keep: (id: string) => boolean
-}): string[] {
-  const dropped: string[] = []
-  for (const id of new Set([...input.leftViewIds, ...input.previousIds])) {
-    if (!input.keep(input.follow(id))) dropped.push(id)
+export function indexCards(cards: readonly Card[], insideStack: boolean) {
+  const keyById = new Map<string, SelectionKey>()
+  const idByKey = new Map<SelectionKey, string>()
+  for (const card of cards) {
+    const key = keyOfCard(card, insideStack)
+    keyById.set(card.id, key)
+    idByKey.set(key, card.id)
   }
-  return dropped
+  return { keyById, idByKey }
 }
+export type CardIndex = ReturnType<typeof indexCards>
 
-/** Same-view refresh (pagination / SSE window reload): keep only the selection
- * entries still present in the freshly loaded view. Selections pointing at
- * assets that left the view are dropped instead of lurking as hidden batch
- * targets; `changed` lets the caller skip state updates when nothing moved. */
-export function pruneSelection(
-  selectedIds: string[],
-  selected: string,
-  isValid: (id: string) => boolean,
-): { selectedIds: string[]; selected: string; changed: boolean } {
-  const nextIds = selectedIds.filter(isValid)
-  const nextSelected = isValid(selected) ? selected : ""
+export function selectionFromCards(ids: string[], selected: string, index: CardIndex): Selection {
   return {
-    selectedIds: nextIds,
-    selected: nextSelected,
-    changed: nextIds.length !== selectedIds.length || nextSelected !== selected,
+    keys: ids.flatMap(id => index.keyById.get(id) ?? []),
+    focus: index.keyById.get(selected) ?? "",
   }
+}
+
+export function logicalSelection({ keys, focus }: Selection): SelectionKey[] {
+  return keys.length ? keys : focus ? [focus] : []
+}
+
+export function displaySelection(selection: Selection, index: CardIndex) {
+  return {
+    selected: selection.focus && index.idByKey.get(selection.focus) || "",
+    selectedIds: logicalSelection(selection).flatMap(key => index.idByKey.get(key) ?? []),
+  }
+}
+
+export function toggleModifierSelection(keys: SelectionKey[], focus: Selection["focus"], key: SelectionKey): Selection {
+  if (!keys.includes(key)) return { keys: [...keys, key], focus: key }
+  const next = keys.filter(entry => entry !== key)
+  return { keys: next, focus: focus === key ? next.at(-1) ?? "" : focus }
+}
+
+export function replaceSelection(keys: SelectionKey[], focus: Selection["focus"]): Selection {
+  return { keys, focus: focus && keys.includes(focus) ? focus : keys[0] ?? "" }
+}
+
+export function focusSelection(keys: SelectionKey[], key: SelectionKey): Selection {
+  return { keys: keys.includes(key) ? keys : [], focus: key }
+}
+
+export function sameSelection(a: Selection, b: Selection): boolean {
+  return a.focus === b.focus && a.keys.length === b.keys.length && a.keys.every((key, i) => key === b.keys[i])
+}
+
+export function normalizeSelection(
+  selection: Selection, loadedKeys: ReadonlySet<SelectionKey> | ReadonlyMap<SelectionKey, unknown>,
+  visibleKey: Selection["focus"],
+): Selection {
+  const keys = [...new Set(selection.keys)]
+  const { focus } = selection
+  if (keys.length > 1) {
+    return { keys, focus: focus && keys.includes(focus) && loadedKeys.has(focus)
+      ? focus : keys.find(key => loadedKeys.has(key)) ?? "" }
+  }
+  const single = keys[0] ?? focus
+  if (!single || !loadedKeys.has(single) || single !== visibleKey) return { keys: [], focus: "" }
+  return { keys, focus: single }
+}
+
+// A window replacement can only disprove identities it used to contain.
+export function pruneSelection(selection: Selection, previous: CardIndex, next: CardIndex, excluded?: ReadonlySet<string>): Selection {
+  const keep = (key: SelectionKey) => !excluded?.has(next.idByKey.get(key) ?? "")
+    && (!previous.idByKey.has(key) || next.idByKey.has(key))
+  const keys = selection.keys.filter(keep)
+  const focus = keys[0] ?? (!selection.keys.length && selection.focus && keep(selection.focus) ? selection.focus : "")
+  return normalizeSelection({ keys, focus: keys.length > 1 ? selection.focus : focus }, next.idByKey, focus)
+}
+
+export function windowSelection(
+  current: Selection, previous: CardIndex, next: CardIndex,
+  { restore, fallback, excluded }: { restore?: Selection; fallback: string; excluded: ReadonlySet<string> },
+) {
+  const selection = restore
+    ? normalizeSelection(restore, next.idByKey, restore.focus)
+    : pruneSelection(current, previous, next, excluded)
+  // A shrinking batch must not silently turn into a different single card.
+  const automatic = !selection.keys.length && !selection.focus && (restore || current.keys.length < 2)
+    && !excluded.has(fallback) && next.keyById.get(fallback)
+  return automatic
+    ? { selection: { keys: [], focus: automatic }, automatic: true }
+    : { selection, automatic: false }
+}
+
+export type PinnedPicture = { id: string; key: SelectionKey; intent: number }
+
+// The open viewer keeps the picture it shows, and what that picture stood for
+// when it was opened: a card that left the view, or became the cover of a
+// stack, is still only itself. `intent` counts the user's own picks: once there
+// has been one since the picture was pinned, it never becomes the focus again,
+// even when a sync has emptied that newer selection.
+export function viewerPicture(
+  shown: string, pinned: PinnedPicture | null, previous: CardIndex, next: CardIndex,
+  { held, busy, selection, intent }: { held: boolean; busy: boolean; selection: Selection; intent: number },
+): { pinned: PinnedPicture | null; restore?: SelectionKey } {
+  const kept = pinned?.id === shown ? pinned : null
+  const key = kept?.key ?? previous.keyById.get(shown)
+  const now = next.keyById.get(shown)
+  if (!key || !now) return { pinned: null }
+  const picked = busy || selection.keys.length > 0 || selection.focus !== "" || kept?.intent !== intent
+  // A batch picked before the viewer opened counts as a pick, too.
+  const stay = { pinned: kept ?? { id: shown, key, intent: selection.keys.length > 1 ? -1 : intent } }
+  if (held || (kept && picked)) return stay
+  if (now === key) return { pinned: null, ...(kept && { restore: key }) }
+  return parseKey(now).kind === "stack" ? stay : { pinned: null }
+}
+
+export function operationKeys(selection: Selection, index: CardIndex, visibleId: string, excluded: ReadonlySet<string>): SelectionKey[] {
+  const keys = logicalSelection(selection).filter(key => !excluded.has(index.idByKey.get(key) || ""))
+  if (keys.length > 1) return keys
+  return keys.length && keys[0] === selection.focus && index.keyById.get(visibleId) === selection.focus ? keys : []
+}
+
+export function splitSelectionStacks(keys: readonly SelectionKey[]) {
+  const plainIds: string[] = []
+  const stackIds: string[] = []
+  for (const key of new Set(keys)) {
+    const target = parseKey(key)
+    if (target.kind === "stack") stackIds.push(target.stackId)
+    else plainIds.push(target.id)
+  }
+  return { plainIds, stackIds }
+}
+
+export function coverHints(keys: readonly SelectionKey[], index: CardIndex, hints?: ReadonlyMap<string, string>) {
+  const covers: Record<string, string> = Object.create(null)
+  for (const key of keys) {
+    const target = parseKey(key)
+    if (target.kind !== "stack") continue
+    const id = index.idByKey.get(key) ?? hints?.get(target.stackId)
+    if (id) covers[target.stackId] = id
+  }
+  return covers
+}
+
+// A page read can predate a merge. Never infer a new identity from its cover.
+export function selectAllKeys(keys: readonly SelectionKey[], excluded: ReadonlySet<string>) {
+  return [...new Set(keys)].filter(key => {
+    const target = parseKey(key)
+    return target.kind === "stack" || !excluded.has(target.id)
+  })
 }

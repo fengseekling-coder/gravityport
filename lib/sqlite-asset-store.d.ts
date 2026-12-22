@@ -133,7 +133,36 @@ export interface GroupInfo {
   count: number;
 }
 
+export interface TargetScope {
+  request: {
+    project?: string;
+    view?: string;
+    scope?: "all" | "favorite" | "unorganized" | "trash";
+    query?: string;
+    sort?: string;
+    facets?: Record<string, string>;
+    mediaKind?: "all" | "img" | "video";
+    learningLibrary?: string;
+    learningEntry?: string;
+    learningRun?: string;
+    stackId?: string;
+    createdAfter?: string | number;
+    createdBefore?: string | number;
+    boundaryCursor?: string;
+    affectedStackIds?: string[];
+  };
+  stackOf?: Record<string, string>;
+  loadedThrough?: string | null;
+}
+
+interface TargetOptions {
+  scope?: TargetScope;
+}
+
+type BatchFailure = { id: string; ok: false; code: string; error: string };
+
 export interface SqliteAssetStore {
+  readonly supportsTargetScope: true;
   listAssets(filters: AssetListFilters): Promise<StoredAsset[]>;
   listAssetPage(filters: AssetListFilters & { selectionOnly: true }): Promise<AssetSelectionPage>;
   listAssetPage(filters: AssetListFilters): Promise<AssetPage>;
@@ -142,17 +171,19 @@ export interface SqliteAssetStore {
   listAssetStacks(projectId: string, options?: { query?: string; limit?: number }): Promise<{ stacks: AssetStackSummary[]; truncated: boolean }>;
   listAssetStackAssets(projectId: string, stackId: string, filters: AssetListFilters & { selectionOnly: true }): Promise<AssetSelectionPage & { stack: AssetStackSummary }>;
   listAssetStackAssets(projectId: string, stackId: string, filters?: AssetListFilters): Promise<AssetPage & { stack: AssetStackSummary }>;
-  createAssetStack(projectId: string, assetIds: string[], options?: { coverAssetId?: string }): Promise<AssetStackSummary>;
+  createAssetStack(projectId: string, assetIds: string[], options?: TargetOptions & { coverAssetId?: string }): Promise<AssetStackSummary>;
   addAssetsToStack(projectId: string, stackId: string, assetIds: string[]): Promise<AssetStackSummary>;
   applySessionTitle(projectId: string, sessionKey: string, title: string): Promise<{ stackId: string; renamed: boolean }>;
   reorderAssetStack(projectId: string, stackId: string, assetIds: string[]): Promise<AssetStackSummary>;
-  moveAssetStackMembers(projectId: string, stackId: string, assetIds: string[], anchorAssetId: string, placement?: "before" | "after", options?: { cursor?: string | null }): Promise<{ stack: AssetStackSummary | null; revision: number; positions: { id: string; position: number }[]; afterCursorIds: string[]; nextCursor: string | null }>;
-  removeAssetsFromStack(projectId: string, stackId: string, assetIds: string[]): Promise<{ dissolved: boolean; remainingAssetId: string | null; stack: AssetStackSummary | null }>;
+  moveAssetStackMembers(projectId: string, stackId: string, assetIds: string[], anchorAssetId: string, placement?: "before" | "after", options?: TargetOptions & { cursor?: string | null }): Promise<{ stack: AssetStackSummary | null; revision: number; positions: { id: string; position: number }[]; afterCursorIds: string[]; nextCursor: string | null }>;
+  removeAssetsFromStack(projectId: string, stackId: string, assetIds: string[], options?: TargetOptions): Promise<{ outOfScopeIds?: string[]; dissolved: boolean; remainingAssetId: string | null; stack: AssetStackSummary | null }>;
   moveAssetsToStack(
     projectId: string,
     assetIds: string[],
-    targetStackId: string | null
+    targetStackId: string | null,
+    options?: TargetOptions,
   ): Promise<{
+    outOfScopeIds?: string[];
     target: AssetStackSummary | null;
     sources: Array<{
       stackId: string;
@@ -168,8 +199,10 @@ export interface SqliteAssetStore {
   dropAssetsOnAsset(
     projectId: string,
     assetIds: string[],
-    targetAssetId: string
+    targetAssetId: string,
+    options?: TargetOptions,
   ): Promise<{
+    outOfScopeIds?: string[];
     mode: "joined" | "created" | "noop";
     stack: AssetStackSummary | null;
     sources: Array<{
@@ -182,6 +215,23 @@ export interface SqliteAssetStore {
     }>;
     movedAssetIds: string[];
     previouslyLooseAssetIds: string[];
+  }>;
+  undoStackDrop(projectId: string, plan: {
+    stackId: string;
+    created: boolean;
+    targetAssetId: string;
+    looseAssetIds: string[];
+    sources: Array<{
+      stackId: string;
+      name: string;
+      memberIds: string[];
+      movedAssetIds: string[];
+      dissolved: boolean;
+      remainingAssetId: string | null;
+    }>;
+  }): Promise<{ undone: true }>;
+  assignAssetStackToGroup(projectId: string, stackId: string, groupName: string, options?: TargetOptions): Promise<{
+    id: string; group: string; assetIds: string[]; partial: boolean;
   }>;
   dissolveAssetStack(projectId: string, stackId: string): Promise<{ id: string; assetIds: string[]; dissolved: true }>;
   getAsset(projectId: string, assetId: string): Promise<StoredAsset | null>;
@@ -229,6 +279,7 @@ export interface SqliteAssetStore {
     projectId: string,
     assetIds: string[],
     curated: boolean,
+    options?: TargetOptions,
   ): Promise<{
     results: Array<
       | { id: string; curated: boolean; previous_curated: boolean; was_organized: boolean }
@@ -237,15 +288,21 @@ export interface SqliteAssetStore {
     partial: boolean;
   }>;
   replaceAssetMedia(projectId: string, assetId: string, input: Record<string, unknown>, options?: Record<string, unknown>): Promise<StoredAsset>;
+  setAssetsFavorite(projectId: string, assetIds: string[], favorite: boolean, options: { scope: TargetScope }): Promise<{
+    results: Array<{ id: string; favorite: boolean } | BatchFailure>; partial: boolean;
+  }>;
+  assignAssetsToGroup(projectId: string, assetIds: string[], groupName: string, options?: TargetOptions): Promise<{
+    results: Array<{ id: string; group: string } | BatchFailure>; partial: boolean;
+  }>;
   toggleFavorite(projectId: string, assetId: string): Promise<StoredAsset>;
   assetFileInfo(projectId: string, fileName: string): Promise<{ size: number }>;
   assetReadStream(projectId: string, fileName: string, options?: { start?: number; end?: number }): Promise<NodeJS.ReadableStream>;
   archiveAsset(projectId: string, assetId: string): Promise<StoredAsset>;
   deleteAsset(projectId: string, assetId: string, context?: { reason?: string }): Promise<Record<string, unknown>>;
   restoreAsset(projectId: string, assetId: string): Promise<StoredAsset>;
-  deleteAssets(projectId: string, assetIds: string[], context?: { reason?: string }): Promise<{ results: Array<Record<string, unknown>> }>;
-  restoreAssets(projectId: string, assetIds: string[]): Promise<{ results: Array<Record<string, unknown>> }>;
-  permanentlyDeleteAsset(projectId: string, assetId: string): Promise<Record<string, unknown>>;
+  deleteAssets(projectId: string, assetIds: string[], context?: TargetOptions & { reason?: string }): Promise<{ results: Array<Record<string, unknown>> }>;
+  restoreAssets(projectId: string, assetIds: string[], options?: TargetOptions): Promise<{ results: Array<Record<string, unknown>> }>;
+  permanentlyDeleteAsset(projectId: string, assetId: string, options?: TargetOptions): Promise<Record<string, unknown>>;
   purgeExpiredTrash(options?: { nowMs?: number; retentionMs?: number }): Promise<{ due: number; removed: number; failed: number }>;
   emptyTrash(projectId?: string): Promise<{ removed: number; failed: Array<Record<string, unknown>>; partial: boolean }>;
   cleanupPermanentDeletionStaging(): Promise<{ removed: number; failed: number }>;

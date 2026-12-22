@@ -114,20 +114,19 @@ test("5. asset already in target stack yields noop with untouched library", asyn
   assert.deepEqual(await memberIds(store, "default", stackB.id), ["b1", "b2"]);
 });
 
-test("6. memberIdsBefore matches listAssetStackAssets and excludes trashed members", async (t) => {
+test("6. memberIdsBefore holds the stack order with trashed members in their places", async (t) => {
   const { store } = await createFixtureStore(t);
   const stackA = await store.createAssetStack("default", ["a1", "a2", "a3"], { coverAssetId: "a1" });
   const stackB = await store.createAssetStack("default", ["b1", "b2"], { coverAssetId: "b1" });
 
-  // Move a3 to trash
-  await store.deleteAsset("default", "a3");
+  await store.deleteAsset("default", "a1");
 
   const listBefore = (await store.listAssetStackAssets("default", stackA.id)).assets.map((a) => a.id);
-  assert.deepEqual(listBefore, ["a1", "a2"]);
+  assert.deepEqual(listBefore, ["a2", "a3"]);
 
   const result = await store.dropAssetsOnAsset("default", ["a2"], "b1");
-  assert.deepEqual(result.sources[0].memberIdsBefore, listBefore);
-  assert.ok(!result.sources[0].memberIdsBefore.includes("a3"), "trashed asset excluded from memberIdsBefore");
+  // An undo puts all of them back; Restore then finds a1 where it was.
+  assert.deepEqual(result.sources[0].memberIdsBefore, ["a1", "a2", "a3"]);
 });
 
 test("7. route POST /api/asset-stacks/drop validates batch size and target", async (t) => {
