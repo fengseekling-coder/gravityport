@@ -36,10 +36,17 @@ export function logicalSelection({ keys, focus }: Selection): SelectionKey[] {
   return keys.length ? keys : focus ? [focus] : []
 }
 
-export function displaySelection(selection: Selection, index: CardIndex) {
+// The part of a selection the user picked. A focus the app seated by itself is
+// only where the inspector and the arrow keys start: it gets no ring and is no
+// target, so the ring always shows exactly what an operation would act on.
+export function pickedSelection(selection: Selection, implicitFocus: Selection["focus"]): Selection {
+  return !selection.keys.length && selection.focus === implicitFocus ? { keys: [], focus: "" } : selection
+}
+
+export function displaySelection(selection: Selection, index: CardIndex, implicitFocus: Selection["focus"] = "") {
   return {
     selected: selection.focus && index.idByKey.get(selection.focus) || "",
-    selectedIds: logicalSelection(selection).flatMap(key => index.idByKey.get(key) ?? []),
+    selectedIds: logicalSelection(pickedSelection(selection, implicitFocus)).flatMap(key => index.idByKey.get(key) ?? []),
   }
 }
 

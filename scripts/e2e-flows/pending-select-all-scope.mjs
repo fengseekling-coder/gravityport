@@ -91,7 +91,7 @@ function flowSource(config) {
     await waitFor(() => document.querySelector('.app') && cards().length >= 1, 'first default cards rendered');
 
     // ── Stage A: ⌘A during a delayed load, then a project switch — the new
-    // project must open with its implicit single, never a select-all. ──
+    // project must open with nothing ringed, never a select-all. ──
     const restoreA = delayGallery(800);
     navButton('收藏').click();
     await waitFor(busy, 'the 收藏 load is in flight');
@@ -111,7 +111,7 @@ function flowSource(config) {
       }) + ' | ' + error.message);
     });
     await sleep(600);
-    const switchConsumedPending = cards().length === 2 && ringCount() === 1;
+    const switchConsumedPending = cards().length === 2 && ringCount() === 0;
 
     // ── Stage B: ⌘A during a delayed same-view refresh — it fires on the
     // settled view. ──
@@ -147,7 +147,7 @@ function flowSource(config) {
     restoreC();
     await waitFor(() => cards().length === 2, 'the vacation gallery loads again');
     await sleep(600);
-    const escapeCancelsPending = cards().length === 2 && ringCount() === 1;
+    const escapeCancelsPending = cards().length === 2 && ringCount() === 0;
 
     return { switchConsumedPending, sameViewRefreshFires, escapeCancelsPending };
   })()

@@ -156,6 +156,23 @@ describe("stable selection across window replacements", () => {
     assert.deepEqual(model.pruneSelection({ keys: ["a:b", "a:z"], focus: "a:b" }, cards("b"), index), empty);
   });
 
+  it("neither rings nor targets a card the app focused by itself", () => {
+    const index = cards("a", "b");
+    const seated = { keys: [], focus: "a:a" };
+    // The inspector and the arrow keys still start from it.
+    assert.deepEqual(model.displaySelection(seated, index, "a:a"), { selected: "a", selectedIds: [] });
+    assert.deepEqual(model.pickedSelection(seated, "a:a"), empty);
+    assert.deepEqual(model.operationKeys(model.pickedSelection(seated, "a:a"), index, "a", new Set()), []);
+    // The same card once the user picked it, and a batch that starts with it.
+    assert.deepEqual(model.displaySelection(seated, index, ""), { selected: "a", selectedIds: ["a"] });
+    assert.equal(model.pickedSelection(seated, ""), seated);
+    const batch = { keys: ["a:a", "a:b"], focus: "a:a" };
+    assert.deepEqual(model.displaySelection(batch, index, "a:a"), { selected: "a", selectedIds: ["a", "b"] });
+    assert.deepEqual(model.operationKeys(model.pickedSelection(batch, "a:a"), index, "a", new Set()), batch.keys);
+    // Nothing focused at all is nothing picked.
+    assert.deepEqual(model.displaySelection(empty, index, ""), { selected: "", selectedIds: [] });
+  });
+
   it("repairs focus inside a batch and allows a fully off-page batch without a hidden single target", () => {
     const keys = ["a:b", "a:c", "a:d"];
     const state = { keys, focus: "a:a" };

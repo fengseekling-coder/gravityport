@@ -88,12 +88,11 @@ function selectAllSource() {
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     window.fetch = window.__origFetch;
     await sleep(1800);
-    // Cancel means the batch commit never happened: at most the design's
-    // implicit single-card ring remains (a background SSE refresh re-lands
-    // it), and no "已选择 {count} 项" announcement is ever made.
-    await waitFor(() => selectedCount() <= 1 && loadedCount() === ${PAGE_SIZE}
+    // Cancel means the batch commit never happened: no ring is left (the
+    // app's own focus shows none), and no "已选择 {count} 项" announcement is ever made.
+    await waitFor(() => selectedCount() === 0 && loadedCount() === ${PAGE_SIZE}
       && !(document.querySelector('.toast')?.textContent || '').includes('已选择'), 'cancel kept the batch from committing');
-    const cancelKeptEmpty = selectedCount() <= 1;
+    const cancelKeptEmpty = selectedCount() === 0;
 
     // ── 2) Real cross-page select-all over 340 assets ──
     pressSelectAll();
@@ -127,11 +126,11 @@ function selectAllSource() {
     window.fetch = window.__origFetch;
     const capTruncationAnnounced = true;
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-    await waitFor(() => selectedCount() <= 1, 'the synthetic selection clears');
+    await waitFor(() => selectedCount() === 0, 'the synthetic selection clears');
 
     // ── 2c) A background refresh landing mid-select-all must not drop it ──
     // Escape left the selection EMPTY, so a refresh's prune would refill the
-    // implicit single card and bump the selection revision — which the loop
+    // app's own focus and bump the selection revision — which the loop
     // reads as "the user took over". Make the window deterministic: slow the
     // page fetch, then toggle a favorite so the library-changed event
     // (SSE poll -> debounced reload) lands while the loop is awaiting.

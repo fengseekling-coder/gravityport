@@ -123,7 +123,7 @@ function pinterestEntrySource() {
 
     navButton('所有素材').click();
     await waitFor(() => activeNav() === '所有素材' && cards() === 2, 'gallery back with both cards');
-    // The gallery always marks its focused card; ⌘A would have marked both.
+    // Nothing is picked in the gallery; ⌘A would have marked both cards.
     const selectedAfter = document.querySelectorAll('.asset-card.asset-selected').length;
     if (selectedAfter > baselineSelected) throw new Error('⌘A in the Pinterest view selected gallery cards: ' + selectedAfter + ' > ' + baselineSelected);
 

@@ -16,7 +16,8 @@
         "显示 Pinterest 多图 Pin 的图片总数，画板各列高度更均衡，查看器打开和切换图片更快。",
         "分组导出的文件名保留中文、表情等合法字符，名称过长时自动截短。",
         "消除大型素材库在后台生成缩略图和补全预览图期间，图片加载和其他操作间歇停顿的情况。",
-        "支持在未全部加载的大型堆叠中直接拖动调整顺序，排序菜单在堆叠内显示为「手动顺序」，其他窗口的改动会即时同步且不打断浏览位置。"
+        "支持在未全部加载的大型堆叠中直接拖动调整顺序，排序菜单在堆叠内显示为「手动顺序」，其他窗口的改动会即时同步且不打断浏览位置。",
+        "绿框只标示已选中的素材，打开图库或列表刷新后不再自动出现在第一张素材上。"
       ],
       "fixed": [
         "修复堆叠换封面或素材移出当前视图后，批量操作可能误改其他素材的问题。",
@@ -33,7 +34,8 @@
         "桌面版取消导出后不再提示导出成功，后台导出完成前撤销按钮不再提前消失。",
         "查看器右键菜单不再重复显示打开操作。",
         "复制 Pinterest 图片后粘贴的是这张图片，不再粘贴之前剪切的素材；连续复制文件、文字和图片时保留最新一次。",
-        "列表前部插入新素材后，按住 Shift 选择范围的起点不再偏移。"
+        "列表前部插入新素材后，按住 Shift 选择范围的起点不再偏移。",
+        "修复清空选择后，详情栏的版本树显示为空白的问题。"
       ],
       "other": [
         "改用 Apache License 2.0 开源许可，允许自由使用、修改和再分发，包括商业用途。"
@@ -54,7 +56,8 @@
         "Pinterest multi-image Pins now show their image count, board columns are better balanced, and the viewer opens and switches images faster.",
         "Group exports keep Chinese, emoji and other valid characters in file names, shortening names that are too long.",
         "Eliminated intermittent stalls in large libraries while thumbnails are generated or missing previews are filled in the background.",
-        "Enabled drag reordering in large stacks before every page has loaded. Inside a stack the sort menu shows Custom order, and changes from other windows sync without moving the reading position."
+        "Enabled drag reordering in large stacks before every page has loaded. Inside a stack the sort menu shows Custom order, and changes from other windows sync without moving the reading position.",
+        "Limited the green outline to selected assets; it no longer appears on the first asset when the gallery opens or refreshes."
       ],
       "fixed": [
         "Fixed an issue where batch actions could affect unintended assets after a stack cover changed or assets left the current view.",
@@ -71,7 +74,8 @@
         "Cancelling an export in the desktop app no longer reports success, and the Undo button no longer disappears before a background export finishes.",
         "The viewer's context menu no longer lists the Open action twice.",
         "Pasting after copying a Pinterest image pastes that image instead of an earlier cut asset, and rapid copies of files, text and images keep the latest one.",
-        "Shift-selecting a range no longer starts from the wrong asset after new assets are inserted at the top of the list."
+        "Shift-selecting a range no longer starts from the wrong asset after new assets are inserted at the top of the list.",
+        "Fixed the version tree in the details pane staying blank after the selection was cleared."
       ],
       "other": [
         "Adopted the open-source Apache License 2.0, which permits free use, modification and redistribution, including commercial use."
