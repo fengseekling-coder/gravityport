@@ -7,6 +7,8 @@
 // leaves with the Pin.
 // The Pinterest API is faked inside the page and the driver answers
 // assets.pinterest.com itself (pinterestPlayer): no real Pinterest call.
+import { PAGE_WAIT_SOURCE } from "./_shared.mjs";
+
 export const name = "pinterest-embed";
 export const description = "Video Pin without an address -> official player over the cover: loads after the cover settles, aligned in fit and 1:1, caption clear of the zoom bar, no referrer or credentials, gone on paging, not loaded while paging past";
 
@@ -30,18 +32,9 @@ export async function run(ctx) {
 }
 
 const SOURCE = `(async () => {
-  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  ${PAGE_WAIT_SOURCE}
   const q = (selector) => document.querySelector(selector);
   const qa = (selector) => Array.from(document.querySelectorAll(selector));
-  async function waitFor(check, label, timeoutMs = 15000) {
-    const deadline = Date.now() + timeoutMs;
-    let stable = 0;
-    while (Date.now() < deadline) {
-      if (check()) { stable += 1; if (stable >= 2) return; } else stable = 0;
-      await sleep(50);
-    }
-    throw new Error('Timed out waiting for ' + label + ' | viewer=' + (q('.image-viewer')?.outerHTML || '').slice(0, 1500));
-  }
   const key = (name) => window.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: name }));
   const title = () => q('.toolbar .viewer-title')?.innerText.replace(/\\s+/g, ' ').trim() || '';
 
@@ -101,9 +94,7 @@ const SOURCE = `(async () => {
   enterPlayer();
   await sleep(100);
   if (document.activeElement !== frame()) throw new Error('Tab focus was pulled out of the player: ' + document.activeElement?.tagName);
-  await sleep(300);
-  enterPlayer();
-  await waitFor(() => document.activeElement === document.body, 'focus back from the player after a click', 2000);
+  await waitFor(() => { if (document.activeElement === document.body) return true; enterPlayer(); return false; }, 'focus back from the player after a click', 3000);
   key('1');
   await waitFor(() => q('.viewer-controls output').textContent.trim() === '100%' && aligned(placement()), 'player aligned at 1:1');
   const actual = placement();
@@ -119,21 +110,22 @@ const SOURCE = `(async () => {
   const landscape = placement();
   if (!fits(landscape)) throw new Error('landscape player placement: ' + JSON.stringify(landscape));
 
-  // Paging past a video Pin does not load its player.
+  // Paging past a video Pin does not load its player: by the time the next one's answers, it never appeared.
   key('ArrowLeft');
   await waitFor(() => /2 \\/ 3/.test(title()) && !frame(), 'image Pin again');
-  const before = players.length;
-  let mounted = 0;
-  const observer = new MutationObserver(() => { if (q('.image-viewer iframe')) mounted += 1; });
+  const mounted = [];
+  const observer = new MutationObserver(() => { const src = q('.image-viewer iframe')?.getAttribute('src'); if (src && mounted.at(-1) !== src) mounted.push(src); });
   observer.observe(document.body, { childList: true, subtree: true });
+  const before = players.length;
   key('ArrowLeft');
   await sleep(100);
   if (!/1 \\/ 3/.test(title())) throw new Error('did not pass the portrait Pin: ' + title());
   key('ArrowRight');
   await waitFor(() => /2 \\/ 3/.test(title()), 'back on the image Pin');
-  await sleep(600);
+  key('ArrowRight');
+  await waitFor(() => /3 \\/ 3/.test(title()) && shown() && players.length > before, 'player of the Pin stopped at');
   observer.disconnect();
-  if (mounted || players.length !== before) throw new Error('paging past loaded a player: ' + mounted + ' / ' + (players.length - before));
+  if (mounted.length !== 1 || !mounted[0].endsWith('9000000000003') || players.length !== before + 1) throw new Error('paging past loaded a player: ' + JSON.stringify(mounted) + ' / ' + (players.length - before));
 
   key('Escape');
   await waitFor(() => !q('.image-viewer') && !q('iframe'), 'viewer closed');
