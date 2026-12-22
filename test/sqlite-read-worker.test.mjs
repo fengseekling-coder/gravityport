@@ -845,6 +845,9 @@ test("a real worker killed mid-task fails over, restarts on the next read, and c
   const { store, storeOptions } = await libraryFixture(t, 5);
   const instances = [];
   const tokens = [];
+  // Held inside its first task until the kill, however slowly it started.
+  const testGate = new SharedArrayBuffer(8);
+  const gate = new Int32Array(testGate);
   const reader = createSqliteReadWorker({
     // As the runtime passes them: no token up front, one issued per start.
     storeOptions: { ...storeOptions, readBinding: undefined },
@@ -852,7 +855,7 @@ test("a real worker killed mid-task fails over, restarts on the next read, and c
       tokens.push(store.issueReadBinding());
       return tokens.at(-1);
     },
-    testDelayMs: 300,
+    testGate,
     log: () => {},
     spawnWorker: (options) => {
       const instance = defaultSpawnReadWorker(options);
@@ -862,8 +865,14 @@ test("a real worker killed mid-task fails over, restarts on the next read, and c
   }).start();
   t.after(() => reader.close());
   const pending = settle(reader.call("listGroups", ["default"]));
-  await new Promise((resolveWait) => setTimeout(resolveWait, 100));
+  const deadline = Date.now() + 10_000;
+  while (Atomics.load(gate, 0) !== 1) {
+    assert.ok(Date.now() < deadline, "the worker started its first task");
+    await new Promise((resolveWait) => setTimeout(resolveWait, 5));
+  }
+  assert.equal(tokens.length, 1, "the first worker was bound before it ran a task");
   await instances[0].terminate();
+  Atomics.store(gate, 1, 1);
   const { error } = await pending;
   assert.equal(error.code, "READ_WORKER_UNAVAILABLE");
   const again = await reader.call("listGroups", ["default"], { wrap: "groups" });
