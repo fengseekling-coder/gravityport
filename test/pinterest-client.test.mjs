@@ -768,6 +768,14 @@ test("Pinterest pins: multiple_mixed opening on a video shows that video's cover
   assert.equal(noCover.video.url, VIDEO_MP4);
 });
 
+test("Pinterest pins: the Pin a Pin was saved from is kept as a digits-only id, and counted in the video diagnostics", () => {
+  const report = { total: 0, playable: 0, sourced: 0, droppedHosts: [] };
+  const source = (parent_pin_id) => normalizePinterestPin({ id: "1", parent_pin_id, media: videoMedia({ video_url: null, video_url_hls: null }) }, report).source_pin_id;
+  assert.equal(source("9000000000002"), "9000000000002");
+  for (const none of [undefined, null, "", "0x1", "12 ", "../x", {}]) assert.equal(source(none), "", String(none));
+  assert.deepEqual([report.total, report.sourced], [8, 1]);
+});
+
 test("Pinterest pins: image, multiple_images and media-less Pins are unchanged and carry no video", () => {
   const image = normalizePinterestPin({ id: "i1", media: { media_type: "image", images: imageItem("one").images } });
   assert.equal(image.lead_media_type, "image");
@@ -819,7 +827,7 @@ test("Pinterest: one diagnostics line per fetched page with video Pins, no ids o
     ["vmulti", VIDEO_HLS],
     ["img1", null],
   ]);
-  assert.deepEqual(lines, ["[MOSA] Pinterest video pins: total=4 playable=2 droppedHosts=evil.example,v1.pinimg.com.evil.example"]);
+  assert.deepEqual(lines, ["[MOSA] Pinterest video pins: total=4 playable=2 sourced=0 droppedHosts=evil.example,v1.pinimg.com.evil.example"]);
   for (const leak of ["vplay", "vnull", "vevil", "vmulti", "img1", "555", "/videos/", "http", "testuser"]) {
     assert.ok(!lines[0].includes(leak), `diagnostics line leaks ${leak}`);
   }

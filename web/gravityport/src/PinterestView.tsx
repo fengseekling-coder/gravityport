@@ -226,10 +226,10 @@ function pinCardImage(pin: PinterestPin): string {
  * - "video": the Pin's video, played from the address Pinterest supplied,
  *   with the card's picture as the poster;
  * - "video-embed": a video Pin without a playable address — Pinterest's
- *   official player (`embedSrc`) over its cover;
- * - "video-cover": the same Pin on a private board, which the official player
- *   does not show — its cover, with a note that the video plays only on
- *   Pinterest;
+ *   official player (`embedSrc`) over its cover. The player shows public Pins
+ *   only, so on a private board it plays the Pin this one was saved from;
+ * - "video-cover": a private board's Pin that was not saved from another — its
+ *   cover, with a note that the video plays only on Pinterest;
  * - "image": the 1200x image over the card's thumbnail.
  * Sizes come from the video, then the still; 1 means unknown (the viewer
  * reads the size from the loaded media).
@@ -245,9 +245,9 @@ export type PinViewerMedia = {
   height: number;
 };
 
-/** Pinterest's official player page for a Pin; "" for an id that is not Pinterest's (digits only). */
-export function pinEmbedSrc(pin: PinterestPin): string {
-  return /^\d+$/.test(pin.id) ? `https://assets.pinterest.com/ext/embed.html?id=${pin.id}` : "";
+/** Pinterest's official player page for a Pin id; "" for anything that is not one (digits only). */
+export function pinEmbedSrc(id: string): string {
+  return /^\d+$/.test(id) ? `https://assets.pinterest.com/ext/embed.html?id=${id}` : "";
 }
 
 export function pinViewerMedia(pin: PinterestPin, privateBoard = false): PinViewerMedia {
@@ -260,7 +260,7 @@ export function pinViewerMedia(pin: PinterestPin, privateBoard = false): PinView
     return { mode: "video", src: video.url, cover: card, ...size };
   }
   const src = pin.image?.url || card;
-  const embedSrc = isPinterestVideoPin(pin) && !privateBoard && src ? pinEmbedSrc(pin) : "";
+  const embedSrc = isPinterestVideoPin(pin) && src ? pinEmbedSrc(privateBoard ? pin.source_pin_id : pin.id) : "";
   return {
     mode: embedSrc ? "video-embed" : isPinterestVideoPin(pin) ? "video-cover" : "image",
     src,

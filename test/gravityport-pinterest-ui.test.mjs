@@ -149,6 +149,7 @@ function makePin(id, width = 100, height = 100, overrides = {}) {
     thumbnail: { url: `https://i.pinimg.com/600x/${id}.jpg`, width, height },
     video: null,
     video_cover_url: "",
+    source_pin_id: "",
     ...overrides,
   };
 }
@@ -769,7 +770,12 @@ describe("pinViewerMedia — what the viewer shows for a Pin", () => {
       width: 1200,
       height: 2133,
     });
-    // The player shows nothing for a private board's Pin; an address always wins; an image Pin never embeds.
+    // The player shows public Pins only: on a private board it plays the Pin this one was saved from, if any.
+    const saved = makeVideoPin("9000000000001", { video: null, source_pin_id: "9000000000002" });
+    assert.equal(view.pinViewerMedia(saved, true).embedSrc, "https://assets.pinterest.com/ext/embed.html?id=9000000000002");
+    assert.equal(view.pinViewerMedia(saved).embedSrc, "https://assets.pinterest.com/ext/embed.html?id=9000000000001");
+    assert.equal(view.pinViewerMedia({ ...saved, source_pin_id: "../x" }, true).mode, "video-cover");
+    // An address always wins; an image Pin never embeds.
     assert.equal(view.pinViewerMedia(pin, true).mode, "video-cover");
     assert.equal(view.pinViewerMedia(pin, true).embedSrc, undefined);
     assert.equal(view.pinViewerMedia(makeVideoPin("9000000000001")).mode, "video");

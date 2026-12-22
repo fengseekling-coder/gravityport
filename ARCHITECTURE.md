@@ -666,13 +666,14 @@ token 以 0600 权限原子写入 `userData`。画板与 Pin 通过 Pinterest AP
 「复制图片」共用 `lib/remote-media-url.mjs`）。这两个字段属于 Pinterest 的受限字段，多数
 应用拿不到，此时 `video` 为 null，查看器在封面上叠放 Pinterest 官方播放页
 `https://assets.pinterest.com/ext/embed.html?id=<Pin id>`（沙箱 iframe，`credentialless`，不带
-referrer；封面停留 300 毫秒后才加载，翻页经过不加载）。官方页不显示私密画板的 Pin，这类 Pin
-只显示封面并注明只能在 Pinterest 中播放。桌面版主窗口的子框架只能停在这一页
+referrer；封面停留 300 毫秒后才加载，翻页经过不加载）。官方页只显示公开的 Pin，所以私密画板里
+改用它保存自的原 Pin（API 的 `parent_pin_id`，归一为 `source_pin_id`）；没有原 Pin 的只显示封面
+并注明只能在 Pinterest 中播放。桌面版主窗口的子框架只能停在这一页
 （`desktop/pinterest-embed.mjs`，`will-frame-navigate`）；页内链接（Pin、作者、Save）一律不开
 应用内窗口，只把 Pinterest 自己的地址交给系统浏览器。有地址时用原生
 `<video>` 直接播放（pinimg 不发 CORS 头，所以不走 fetch，也不放开 `connect-src`），播放前以
-卡片封面作海报，海报解码后即算已显示。每取到一页含视频的 Pin，服务端打一行诊断日志：视频 Pin 总数、可播放数
-和被丢弃地址的主机名，不含 Pin id、地址和账号信息。
+卡片封面作海报，海报解码后即算已显示。每取到一页含视频的 Pin，服务端打一行诊断日志：视频 Pin 总数、可播放数、
+带原 Pin 的数量和被丢弃地址的主机名，不含 Pin id、地址和账号信息。
 
 ### 7.7 设置反馈
 

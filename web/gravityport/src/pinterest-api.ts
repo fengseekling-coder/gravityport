@@ -57,6 +57,8 @@ export type PinterestPin = {
   /** Playable address of the Pin's video, when Pinterest provides one. */
   video: PinterestPinVideo | null;
   video_cover_url: string;
+  /** The Pin this one was saved from; "" for an original. */
+  source_pin_id: string;
 };
 
 export type PinterestPage<T> = {
@@ -530,5 +532,6 @@ function normalizePin(item: unknown): PinterestPin {
       : null,
     video: normalizePinVideo(obj.video),
     video_cover_url: String(obj.video_cover_url || ""),
+    source_pin_id: String(obj.source_pin_id || ""),
   };
 }

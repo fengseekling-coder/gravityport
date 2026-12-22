@@ -9,7 +9,7 @@
 // video badge in the grid; in the viewer a Pin with a video address plays it
 // (native controls, loop, autoplay, the cover as poster), paging to it from an
 // image Pin lets the decoded poster take over before the first frame, one
-// without an address on this private board shows its cover and the note that it
+// without an address, on this private board and not saved from another Pin, shows its cover and the note that it
 // plays only on Pinterest (no embedded player; fit only: any zoom hides the note), and a failing address says so
 // without an empty button, the library's "file not found" wording or its HEAD
 // probe. The playable address is a same-origin fixture imported into the
@@ -117,7 +117,7 @@ function pinterestBrowseSource({ videoAssetId, videoUrl }) {
     const videoPins = [
       videoPin('v0', 'Video plays', 'video', { url: videoUrl, kind: 'mp4', width: 1080, height: 1542, duration_ms: 1000 }),
       { ...videoPin('v1', 'Image between', 'image', null), lead_media_type: 'image', video_cover_url: '' },
-      // A real-looking id: on a public board it would get Pinterest's player (pinterest-embed flow).
+      // Not saved from another Pin (no source_pin_id), so this private board has no player for it (see pinterest-embed).
       videoPin('9000000000002', 'Video elsewhere', 'video', null),
       videoPin('v3', 'Video gone', 'multiple_videos', { url: missingVideoUrl, kind: 'mp4', width: 1080, height: 1542, duration_ms: 1000 }),
     ];

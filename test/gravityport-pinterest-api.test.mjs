@@ -355,7 +355,7 @@ describe("canCopyPinterestImage — 复制图片 in the Pin menu", () => {
   const still = { url: "https://i.pinimg.com/1200x/a.jpg", width: 1200, height: 900 };
   const pin = (media_type, lead_media_type, overrides = {}) => ({
     id: media_type + "-" + lead_media_type, title: "", description: "", link: "", pin_url: "", board_id: "", created_at: "",
-    media_type, lead_media_type, image: still, thumbnail: still, video: null, video_cover_url: "", ...overrides,
+    media_type, lead_media_type, image: still, thumbnail: still, video: null, video_cover_url: "", source_pin_id: "", ...overrides,
   });
 
   it("offers it for Pins that show an image first, with the desktop clipboard", () => {

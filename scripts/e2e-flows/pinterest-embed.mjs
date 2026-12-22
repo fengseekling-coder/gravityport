@@ -4,7 +4,8 @@
 // paging past), lies exactly over the cover with its caption below, clear of
 // the zoom bar at every window size, stays aligned at 1:1, holds no stored
 // credentials and sends no referrer, gives the keyboard back after a click, and
-// leaves with the Pin.
+// leaves with the Pin. On a private board, whose own Pins the player cannot show,
+// it plays the Pin that one was saved from.
 // The Pinterest API is faked inside the page and the driver answers
 // assets.pinterest.com itself (pinterestPlayer): no real Pinterest call.
 import { PAGE_WAIT_SOURCE } from "./_shared.mjs";
@@ -52,7 +53,8 @@ const SOURCE = `(async () => {
     const path = new URL(typeof input === 'string' ? input : input.url, location.href).pathname;
     if (!path.startsWith('/api/pinterest/')) return realFetch(input, init);
     const body = path === '/api/pinterest/status' ? { connected: true, username: 'tester' }
-      : path === '/api/pinterest/boards' ? { items: [{ id: '1', name: 'Motion', description: '', privacy: 'PUBLIC', pin_count: 3, cover_url: cover }], bookmark: '' }
+      : path === '/api/pinterest/boards' ? { items: ['PUBLIC', 'SECRET'].map((privacy, i) => ({ id: String(i + 1), name: privacy, description: '', privacy, pin_count: 3, cover_url: cover })), bookmark: '' }
+      : path.includes('/boards/2/') ? { items: [{ ...pin('9000000000004', 1200, 675, 'video'), source_pin_id: '9000000000005' }], bookmark: '' }
       : { items: pins, bookmark: '' };
     return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
   };
@@ -62,7 +64,7 @@ const SOURCE = `(async () => {
   });
 
   qa('.main-nav button').find((button) => button.textContent.includes('Pinterest')).click();
-  await waitFor(() => qa('.pinterest-board-card').length === 1, 'board card');
+  await waitFor(() => qa('.pinterest-board-card').length === 2, 'board cards');
   q('.pinterest-board-card').click();
   await waitFor(() => qa('.pinterest-pin-card').length === 3, 'three Pin cards');
   if (q('iframe')) throw new Error('the grid loads a player');
@@ -129,6 +131,14 @@ const SOURCE = `(async () => {
 
   key('Escape');
   await waitFor(() => !q('.image-viewer') && !q('iframe'), 'viewer closed');
+  q('.toolbar-left button[aria-label="后退"]').click();
+  await waitFor(() => qa('.pinterest-board-card').length === 2, 'board list again');
+  qa('.pinterest-board-card')[1].click();
+  await waitFor(() => qa('.pinterest-pin-card').length === 1, 'private board Pin');
+  q('.pinterest-pin-card').dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }));
+  await waitFor(() => shown() && players.at(-1).search === '?id=9000000000005', 'a private board plays the Pin this one was saved from');
+  if (q('.viewer-notice')) throw new Error('the private board Pin shows the Pinterest-only note over its player');
+
   window.fetch = realFetch;
   return { portrait, actual, landscape, players: players.length };
 })()`;
