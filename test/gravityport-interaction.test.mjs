@@ -149,6 +149,9 @@ describe("stable selection across window replacements", () => {
     assert.deepEqual(model.operationKeys(state, index, "c", new Set()), []);
     assert.deepEqual(model.operationKeys(state, index, "a", new Set()), ["a:a"]);
     assert.deepEqual(model.operationKeys(state, index, "a", new Set(["a"])), []);
+    // The inspector may show the first card with nothing picked: not a target.
+    assert.deepEqual(model.operationKeys({ keys: [], focus: "" }, index, "a", new Set()), []);
+    assert.deepEqual(model.operationKeys({ keys: [], focus: "a:gone" }, index, "a", new Set()), []);
     assert.deepEqual(model.pruneSelection({ keys: [], focus: "a:b" }, cards("b"), index), empty);
     assert.deepEqual(model.pruneSelection({ keys: ["a:b", "a:z"], focus: "a:b" }, cards("b"), index), empty);
   });

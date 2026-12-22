@@ -1788,7 +1788,9 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     setAssets(old => old.map(a => isCardOf(a, requestProject, updated.id) ? mergeAssetField(a, updated, field) : a))
     return true
   }
-  const asset = assets.find(a => a.id === selected)
+  // With nothing picked the inspector shows the first card, so the gallery
+  // keeps its width. That card is only shown, never a target (galleryKeys).
+  const asset = assets.find(a => a.id === selected) ?? (multi ? undefined : assets[0])
   // Gallery cards are card rows (MosaAsset.complete === false: long texts cut
   // to a prefix). Text that is copied, edited or exported comes from a
   // complete row — the card itself when it already is one, else the single
@@ -3074,9 +3076,9 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   const galleryKeys = () => {
     const current = selectionRef.current
     if (!cardsLiveNow()) return []
-    // A single target must be a card this view really holds (`asset`), never a
-    // focus left behind by a list that has moved on. Whether the inspector is
-    // open makes no difference: the ring on the card shows the target too.
+    // A single target must be the focused card itself: neither a focus left
+    // behind by a list that has moved on, nor the first card the inspector
+    // falls back to. An open or closed inspector makes no difference.
     return operationKeys(current, currentIndex(), asset?.id ?? "", heldOutsideRef.current)
   }
   // Every explicit focus switch outside the version fetch (related
