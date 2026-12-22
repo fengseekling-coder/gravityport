@@ -6,6 +6,12 @@ export function wireScope(scope?: GalleryScope) {
   return wire
 }
 
+// Only a filter makes the shown member the one that keeps the stack in view.
+function filtersMembers({ request }: GalleryScope) {
+  return (request.scope && request.scope !== "all") || request.recent || request.mediaKind
+    || request.createdAfter || request.createdBefore || Object.values(request.facets ?? {}).some(Boolean)
+}
+
 // Keep each stack together. A split must leave two members for the final
 // transaction, including the row that made a filtered stack visible.
 export function selectionBatches(ids: string[], limit: number, scope?: GalleryScope) {
@@ -19,7 +25,7 @@ export function selectionBatches(ids: string[], limit: number, scope?: GallerySc
     if (!group) { groups.set(stack, group = []); units.push(group) }
     group.push(id)
   }
-  for (const [stack, group] of groups) {
+  for (const [stack, group] of scope && filtersMembers(scope) ? groups : []) {
     const cover = scope?.coverOf?.[stack]
     if (!cover || group.length <= limit) continue
     const at = group.indexOf(cover)

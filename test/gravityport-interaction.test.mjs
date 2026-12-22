@@ -200,6 +200,26 @@ describe("stable selection across window replacements", () => {
     assert.deepEqual(model.pruneSelection({ keys: ["a:a", "a:b", "a:z"], focus: "a:a" }, index, index, held),
       { keys: ["a:b", "a:z"], focus: "a:b" });
   });
+  it("keeps the viewer's picture what it was when opened, and never takes a newer selection away", () => {
+    const loose = cards("a", "b");
+    const merged = model.indexCards([{ id: "a", stack: { id: "s" } }], false);
+    const calm = { held: false, picked: false };
+    const own = { id: "a", key: "a:a" };
+    // A plain picture that became a stack's cover stays only itself, sync after sync.
+    assert.deepEqual(model.viewerPicture("a", null, loose, merged, calm), { pinned: own });
+    assert.deepEqual(model.viewerPicture("a", own, merged, merged, calm), { pinned: own });
+    assert.deepEqual(model.viewerPicture("a", own, merged, loose, calm), { pinned: null, restore: "a:a" });
+    // An unchanged card, stack or not, needs no pin; one stack never turns into another.
+    assert.deepEqual(model.viewerPicture("a", null, merged, merged, calm), { pinned: null });
+    const other = model.indexCards([{ id: "a", stack: { id: "t" } }], false);
+    assert.deepEqual(model.viewerPicture("a", null, merged, other, calm), { pinned: { id: "a", key: "s:s" } });
+    // Held outside the view, then back: focused again unless the user picked something since.
+    assert.deepEqual(model.viewerPicture("a", null, loose, loose, { held: true, picked: true }), { pinned: own });
+    assert.deepEqual(model.viewerPicture("a", own, loose, loose, calm), { pinned: null, restore: "a:a" });
+    assert.deepEqual(model.viewerPicture("a", own, loose, loose, { held: false, picked: true }), { pinned: own });
+    assert.deepEqual(model.viewerPicture("a", own, loose, cards("b"), calm), { pinned: null });
+  });
+
   it("does not blacklist returned select-all rows, but excludes viewer-only pins and duplicate keys", () => {
     assert.deepEqual(model.selectAllKeys(["a:back", "s:s", "s:s", "a:held"], new Set(["held"])), ["a:back", "s:s"]);
   });

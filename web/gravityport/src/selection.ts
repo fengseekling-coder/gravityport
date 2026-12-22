@@ -100,6 +100,25 @@ export function windowSelection(
     : { selection, automatic: false }
 }
 
+export type PinnedPicture = { id: string; key: SelectionKey }
+
+// The open viewer keeps the picture it shows, and what that picture stood for
+// when it was opened: a card that left the view, or became the cover of a
+// stack, is still only itself. `picked`: the user has selected something since.
+export function viewerPicture(
+  shown: string, pinned: PinnedPicture | null, previous: CardIndex, next: CardIndex,
+  { held, picked }: { held: boolean; picked: boolean },
+): { pinned: PinnedPicture | null; restore?: SelectionKey } {
+  const kept = pinned?.id === shown ? pinned : null
+  const key = kept?.key ?? previous.keyById.get(shown)
+  const now = next.keyById.get(shown)
+  if (!key || !now) return { pinned: null }
+  const stay = { pinned: kept ?? { id: shown, key } }
+  if (held || (kept && picked)) return stay
+  if (now === key) return { pinned: null, ...(kept && { restore: key }) }
+  return parseKey(now).kind === "stack" ? stay : { pinned: null }
+}
+
 export function operationKeys(selection: Selection, index: CardIndex, visibleId: string, excluded: ReadonlySet<string>): SelectionKey[] {
   const keys = logicalSelection(selection).filter(key => !excluded.has(index.idByKey.get(key) || ""))
   if (keys.length > 1) return keys

@@ -79,6 +79,9 @@ function makeOps(store, reorderTracker = { count: 0 }) {
     async dissolveStack(project, stackId) {
       return store.dissolveAssetStack(project, stackId);
     },
+    async removeAssetsFromStack(project, stackId, assetIds) {
+      return store.removeAssetsFromStack(project, stackId, assetIds);
+    },
   };
 }
 
@@ -137,7 +140,7 @@ test("1. undo 9.1 item 1: moving a2 from A to B restores a2 to 2nd position in A
   const stateBefore = await captureState(store);
 
   const dropResult = await store.dropAssetsOnAsset("default", ["a2"], "b1");
-  const plan = undoModule.planStackDropUndo("default", dropResult);
+  const plan = undoModule.planStackDropUndo("default", dropResult, "b1");
   assert.ok(plan);
 
   await undoModule.runStackDropUndo(plan, makeOps(store));
@@ -153,7 +156,7 @@ test("2. undo 9.1 item 3: drop onto loose asset creates stack; undo dissolves it
   const stateBefore = await captureState(store);
 
   const dropResult = await store.dropAssetsOnAsset("default", ["a1"], "p");
-  const plan = undoModule.planStackDropUndo("default", dropResult);
+  const plan = undoModule.planStackDropUndo("default", dropResult, "p");
   assert.ok(plan);
 
   await undoModule.runStackDropUndo(plan, makeOps(store));
@@ -171,7 +174,7 @@ test("3. undo 9.1 item 4: source stack dissolved; undo recreates it with origina
   const stateBefore = await captureState(store);
 
   const dropResult = await store.dropAssetsOnAsset("default", ["c1"], "b1");
-  const plan = undoModule.planStackDropUndo("default", dropResult);
+  const plan = undoModule.planStackDropUndo("default", dropResult, "b1");
   assert.ok(plan);
 
   await undoModule.runStackDropUndo(plan, makeOps(store));
@@ -192,7 +195,7 @@ test("4. multi-drag from two stacks and one loose card restores all to exact pos
 
   // Drag a2 (from A), b2 (from B), and loose p onto t1
   const dropResult = await store.dropAssetsOnAsset("default", ["a2", "b2", "p"], "t1");
-  const plan = undoModule.planStackDropUndo("default", dropResult);
+  const plan = undoModule.planStackDropUndo("default", dropResult, "t1");
   assert.ok(plan);
 
   await undoModule.runStackDropUndo(plan, makeOps(store));
@@ -257,7 +260,7 @@ test("5. unlocked auto stack undo does not invoke reorderStack and preserves ord
   }
 
   const dropResult = await store.dropAssetsOnAsset("default", ["g2"], "b1");
-  const plan = undoModule.planStackDropUndo("default", dropResult);
+  const plan = undoModule.planStackDropUndo("default", dropResult, "b1");
   assert.ok(plan);
 
   const reorderTracker = { count: 0 };
@@ -289,7 +292,7 @@ test("6. undo combination: drop onto loose asset creates stack and dissolves sou
   assert.equal(dropResult.sources[0].dissolved, true);
   assert.equal(dropResult.sources[0].remainingAssetId, "c1");
 
-  const plan = undoModule.planStackDropUndo("default", dropResult);
+  const plan = undoModule.planStackDropUndo("default", dropResult, "x");
   assert.ok(plan);
 
   await undoModule.runStackDropUndo(plan, makeOps(store));
@@ -314,4 +317,31 @@ test("7. planStackDropUndo returns null on noop or empty moves", () => {
     movedAssetIds: [],
     previouslyLooseAssetIds: [],
   }), null);
+});
+
+test("8. undo of a created stack keeps what another window added to it since", async (t) => {
+  const { store } = await createFixtureStore(t, ["a1", "a2", "a3", "p", "x", "y"]);
+  const stackA = await store.createAssetStack("default", ["a1", "a2", "a3"], { coverAssetId: "a1" });
+  const dropResult = await store.dropAssetsOnAsset("default", ["a1"], "p");
+  await store.moveAssetsToStack("default", ["x", "y"], dropResult.stack.id);
+
+  await undoModule.runStackDropUndo(undoModule.planStackDropUndo("default", dropResult, "p"), makeOps(store));
+
+  const members = async (id) => (await store.listAssetStackAssets("default", id)).assets.map((asset) => asset.id);
+  assert.deepEqual(await members(dropResult.stack.id), ["x", "y"]);
+  assert.deepEqual(await members(stackA.id), ["a1", "a2", "a3"]);
+  assert.deepEqual((await captureState(store)).looseAssetIds, ["p"]);
+});
+
+test("9. undo restores the order around members that joined or left the source meanwhile", async (t) => {
+  const { store } = await createFixtureStore(t, ["a1", "a2", "a3", "a4", "b1", "b2", "x"]);
+  const stackA = await store.createAssetStack("default", ["a1", "a2", "a3", "a4"], { coverAssetId: "a1" });
+  await store.createAssetStack("default", ["b1", "b2"], { coverAssetId: "b1" });
+  const dropResult = await store.dropAssetsOnAsset("default", ["a1"], "b1");
+  await store.moveAssetsToStack("default", ["a3"], null);
+  await store.moveAssetsToStack("default", ["x"], stackA.id);
+
+  await undoModule.runStackDropUndo(undoModule.planStackDropUndo("default", dropResult, "b1"), makeOps(store));
+
+  assert.deepEqual((await store.listAssetStackAssets("default", stackA.id)).assets.map((asset) => asset.id), ["a1", "a2", "a4", "x"]);
 });

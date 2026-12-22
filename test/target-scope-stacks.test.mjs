@@ -160,3 +160,16 @@ test("move and drop echo requested spellings for accepted and rejected ids", asy
   assert.deepEqual(dropped.outOfScopeIds, [" b"]);
   assert.deepEqual(await members(dropped.stack.id), ["d", "e"]);
 });
+
+test("a drag sent in several writes is refused once its target sits in another stack", async (t) => {
+  const { request, create, members, reject } = await fixture(t, ["t", "a", "b", "u1", "u2"]);
+  const flat = { request: { view: "gallery", scope: "all", query: "fixture" } };
+  const drop = (assetIds, targetStackId) => ({ assetIds, targetAssetId: "t", targetStackId, scope: flat });
+  const first = await request(`${stacks}/drop`, drop(["a"]));
+  assert.equal(first.mode, "created");
+  const other = await create(["u1", "u2"]);
+  await request(`${stacks}/move`, { assetIds: ["t"], targetStackId: other });
+  await reject(`${stacks}/drop`, drop(["b"], first.stack.id));
+  assert.deepEqual(await members(other), ["u1", "u2", "t"]);
+  assert.equal((await request(`${stacks}/drop`, drop(["b"], other))).stack.id, other);
+});

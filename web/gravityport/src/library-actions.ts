@@ -178,7 +178,7 @@ export async function addAssetsToStack(
 export interface StackDropResult {
   outOfScopeIds?: string[];
   mode: "joined" | "created" | "noop";
-  stack: StackInfo | null;
+  stack: (StackInfo & { origin?: string; order_locked?: boolean }) | null;
   sources: Array<{
     stackId: string;
     name: string;
@@ -197,10 +197,12 @@ export async function dropAssetsOnCard(
   ids: string[],
   targetAssetId: string,
   scope?: GalleryScope,
+  /** The stack the target must still be in, once an earlier write settled it. */
+  targetStackId?: string,
 ): Promise<StackDropResult> {
   return requestJson<StackDropResult>("/api/asset-stacks/drop", {
     method: "POST",
-    body: { projectId: project, assetIds: ids, targetAssetId, scope: wireScope(scope) },
+    body: { projectId: project, assetIds: ids, targetAssetId, targetStackId, scope: wireScope(scope) },
   });
 }
 

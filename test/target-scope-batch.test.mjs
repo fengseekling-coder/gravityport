@@ -157,6 +157,11 @@ test("the recent window and a stack opened from a learning library are valid sco
   const { library } = await send("/api/learning-libraries", { name: "Study" }, 201);
   await send(`/api/learning-libraries/${library.id}/members`, { assetIds: ["a"] });
   await batch("favorite", ["a", "b"], { request: { ...gallery, stackId, learningLibrary: library.id } }, ["b"]);
+  // The list a scope is picked from applies the very same filters.
+  const list = async (params) => (await send(`/api/asset-stacks/${stackId}/assets?project=default${params}`, undefined, 200, "GET")).assets.map((asset) => asset.id);
+  assert.deepEqual(await list(`&learningLibrary=${library.id}`), ["a"]);
+  assert.deepEqual((await list("")).sort(), ["a", "b", "c"]);
+  assert.deepEqual(await list("&createdAfter=2100-01-01"), []);
   assert.deepEqual(["a", "b"].map((id) => [row(id).favorite, row(id).deleted_at]), [[1, null], [0, null]]);
 });
 

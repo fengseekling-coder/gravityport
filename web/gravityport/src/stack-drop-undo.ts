@@ -26,6 +26,8 @@ export interface StackDropUndoPlan {
   project: string;
   mode: "joined" | "created";
   createdStackId?: string;
+  /** What this drop put into the created stack: its target and the moved assets. */
+  createdMemberIds?: string[];
   previouslyLooseAssetIds: string[];
   sources: StackDropSource[];
 }
@@ -37,6 +39,7 @@ export interface StackDropUndoOps {
   reorderStack: (project: string, stackId: string, memberIds: string[]) => Promise<unknown>;
   listStackMemberIds: (project: string, stackId: string) => Promise<string[]>;
   dissolveStack: (project: string, stackId: string) => Promise<unknown>;
+  removeAssetsFromStack: (project: string, stackId: string, assetIds: string[]) => Promise<unknown>;
 }
 
 function checkOutcome(outcome: unknown): void {
@@ -49,7 +52,7 @@ function checkOutcome(outcome: unknown): void {
   }
 }
 
-export function planStackDropUndo(project: string, result: StackDropResult): StackDropUndoPlan | null {
+export function planStackDropUndo(project: string, result: StackDropResult, targetAssetId: string): StackDropUndoPlan | null {
   if (!result || result.mode === "noop" || !result.movedAssetIds.length) {
     return null;
   }
@@ -57,6 +60,7 @@ export function planStackDropUndo(project: string, result: StackDropResult): Sta
     project,
     mode: result.mode,
     createdStackId: result.mode === "created" && result.stack ? result.stack.id : undefined,
+    createdMemberIds: result.mode === "created" ? [targetAssetId, ...result.movedAssetIds] : undefined,
     previouslyLooseAssetIds: [...result.previouslyLooseAssetIds],
     sources: result.sources.map((source) => ({
       ...source,
@@ -67,10 +71,14 @@ export function planStackDropUndo(project: string, result: StackDropResult): Sta
 }
 
 export async function runStackDropUndo(plan: StackDropUndoPlan, ops: StackDropUndoOps): Promise<void> {
-  // 1. created: dissolve the newly created stack so all its members become loose.
+  // 1. created: loosen what this drop stacked. Anything another window has
+  // added since keeps its stack.
   if (plan.mode === "created") {
     if (plan.createdStackId) {
-      await ops.dissolveStack(plan.project, plan.createdStackId);
+      const ours = new Set(plan.createdMemberIds);
+      const members = await ops.listStackMemberIds(plan.project, plan.createdStackId);
+      if (members.every((id) => ours.has(id))) await ops.dissolveStack(plan.project, plan.createdStackId);
+      else checkOutcome(await ops.removeAssetsFromStack(plan.project, plan.createdStackId, members.filter((id) => ours.has(id))));
     }
   }
 
@@ -88,10 +96,13 @@ export async function runStackDropUndo(plan: StackDropUndoPlan, ops: StackDropUn
       const outcome = await ops.moveAssetsToStack(plan.project, source.movedAssetIds, source.stackId);
       checkOutcome(outcome);
       const currentMembers = await ops.listStackMemberIds(plan.project, source.stackId);
-      const sameOrder = currentMembers.length === source.memberIdsBefore.length &&
-        currentMembers.every((id, idx) => id === source.memberIdsBefore[idx]);
-      if (!sameOrder) {
-        await ops.reorderStack(plan.project, source.stackId, source.memberIdsBefore);
+      // Members that joined or left meanwhile stay as they are; the rest
+      // return to the order the drop found them in.
+      const current = new Set(currentMembers);
+      const before = new Set(source.memberIdsBefore);
+      const order = [...source.memberIdsBefore.filter((id) => current.has(id)), ...currentMembers.filter((id) => !before.has(id))];
+      if (currentMembers.some((id, idx) => id !== order[idx])) {
+        await ops.reorderStack(plan.project, source.stackId, order);
       }
     } else {
       if (plan.mode === "joined" && source.movedAssetIds.length > 0) {

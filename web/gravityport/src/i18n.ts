@@ -378,6 +378,7 @@ const english: Record<string, string> = {
   "已解散堆叠，1 个素材已恢复为独立素材": "Dissolved stack. 1 asset is now separate.",
   "已解散堆叠，{count} 个素材已恢复为独立素材": "Dissolved stack. {count} assets are now separate.",
   "堆叠内容已变化，请重新拖动。": "The stack changed. Drag again.",
+  "目标素材已变化，请重新拖动。": "The target item changed. Drag again.",
   "无法将素材拖到其他应用": "Couldn’t drag assets to another app",
   "已拖出前 {limit} 个素材，已达单次上限": "Dragged the first {limit} assets. The per-drag limit was reached.",
 
