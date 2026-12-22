@@ -193,10 +193,9 @@ function cardDragSource(config) {
     }
     // The next multi-select must start from a known empty baseline, otherwise
     // the modifier-clicks toggle against whatever survived from the last step.
-    // An empty selection is not sticky: every gallery reload (a stack drop
-    // refreshes the view) re-lands the implicit selection on the first card,
-    // and on slow runners that reload can finish after the Escape. So press
-    // Escape again whenever a card is marked, until empty holds for 3 reads.
+    // A reload behind a stack drop can finish after the Escape on a slow
+    // runner, so press Escape again whenever a card is marked, until empty
+    // holds for 3 reads.
     async function resetSelection(timeoutMs = 20000) {
       const deadline = Date.now() + timeoutMs;
       let emptyReads = 0;
@@ -221,8 +220,8 @@ function cardDragSource(config) {
         // Click C, ⌘-click D (a ⌘-click adds to the inspected card, task 155).
         cardFor(config.looseIds[2]).click();
         cmdClick(cardFor(config.looseIds[3]));
-        // A reload landing between the reset and the clicks adds the implicit
-        // first card; that is a wrong start, so it counts as a retry too.
+        // A reload landing between the reset and the clicks can drop one of
+        // them; that is a wrong start, so it counts as a retry too.
         try {
           await waitFor(() => JSON.stringify(selectedIds().slice().sort()) === wantSel, 'C+D selected (attempt ' + attempt + ')', 3000);
         } catch (error) { lastError = error; retries.push(label + ' attempt ' + attempt + ' (selection)'); continue; }
@@ -413,8 +412,7 @@ function cardDragSource(config) {
       }, 'rebuilt stack');
       config.finalStackId = stackId;
       if ((await stackCount()) !== 2) throw new Error('rebuild should hold exactly two stacks');
-      // The click the drag swallowed must not have selected the pressed card
-      // (implicit focus selection may mark another card — that is by design).
+      // The click the drag swallowed must not have selected the pressed card.
       if (JSON.stringify(selectedIds()) === JSON.stringify([config.looseIds[0]])) {
         throw new Error('a finished drag left the pressed card selected: ' + JSON.stringify(selectedIds()));
       }

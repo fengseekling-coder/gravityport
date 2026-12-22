@@ -36,10 +36,21 @@ export function logicalSelection({ keys, focus }: Selection): SelectionKey[] {
   return keys.length ? keys : focus ? [focus] : []
 }
 
-export function displaySelection(selection: Selection, index: CardIndex) {
+// The part of a selection the user picked. A focus the app seated by itself is
+// only where the inspector and the arrow keys start: it gets no ring and is no
+// target, so the ring always shows exactly what an operation would act on.
+export function pickedSelection(selection: Selection, implicitFocus: Selection["focus"]): Selection {
+  return focusedByApp(selection, implicitFocus) ? { keys: [], focus: "" } : selection
+}
+
+export function focusedByApp({ keys, focus }: Selection, implicitFocus: Selection["focus"]): boolean {
+  return !keys.length && focus !== "" && focus === implicitFocus
+}
+
+export function displaySelection(selection: Selection, index: CardIndex, implicitFocus: Selection["focus"] = "") {
   return {
     selected: selection.focus && index.idByKey.get(selection.focus) || "",
-    selectedIds: logicalSelection(selection).flatMap(key => index.idByKey.get(key) ?? []),
+    selectedIds: logicalSelection(pickedSelection(selection, implicitFocus)).flatMap(key => index.idByKey.get(key) ?? []),
   }
 }
 
@@ -100,7 +111,8 @@ export function windowSelection(
     : { selection, automatic: false }
 }
 
-export type PinnedPicture = { id: string; key: SelectionKey; intent: number }
+// `byApp`: the app moved the viewer to this picture, the user never picked it.
+export type PinnedPicture = { id: string; key: SelectionKey; intent: number; byApp: boolean }
 
 // The open viewer keeps the picture it shows, and what that picture stood for
 // when it was opened: a card that left the view, or became the cover of a
@@ -109,17 +121,21 @@ export type PinnedPicture = { id: string; key: SelectionKey; intent: number }
 // even when a sync has emptied that newer selection.
 export function viewerPicture(
   shown: string, pinned: PinnedPicture | null, previous: CardIndex, next: CardIndex,
-  { held, busy, selection, intent }: { held: boolean; busy: boolean; selection: Selection; intent: number },
-): { pinned: PinnedPicture | null; restore?: SelectionKey } {
+  { held, busy, selection, intent, implicitFocus = "" }: {
+    held: boolean; busy: boolean; selection: Selection; intent: number; implicitFocus?: Selection["focus"]
+  },
+): { pinned: PinnedPicture | null; restore?: { key: SelectionKey; byApp: boolean } } {
   const kept = pinned?.id === shown ? pinned : null
   const key = kept?.key ?? previous.keyById.get(shown)
   const now = next.keyById.get(shown)
   if (!key || !now) return { pinned: null }
   const picked = busy || selection.keys.length > 0 || selection.focus !== "" || kept?.intent !== intent
   // A batch picked before the viewer opened counts as a pick, too.
-  const stay = { pinned: kept ?? { id: shown, key, intent: selection.keys.length > 1 ? -1 : intent } }
+  const stay = { pinned: kept ?? {
+    id: shown, key, intent: selection.keys.length > 1 ? -1 : intent, byApp: focusedByApp(selection, implicitFocus),
+  } }
   if (held || (kept && picked)) return stay
-  if (now === key) return { pinned: null, ...(kept && { restore: key }) }
+  if (now === key) return { pinned: null, ...(kept && { restore: { key, byApp: kept.byApp } }) }
   return parseKey(now).kind === "stack" ? stay : { pinned: null }
 }
 

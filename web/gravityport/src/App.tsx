@@ -29,7 +29,7 @@ import { useAnnouncements } from "./use-announcements"
 import {
   assetKey, stackKey, keyOfCard, parseKey, indexCards, selectionFromCards, displaySelection, logicalSelection,
   normalizeSelection, sameSelection, operationKeys, coverHints, splitSelectionStacks, selectAllKeys,
-  focusSelection, windowSelection, viewerPicture, replaceSelection, toggleModifierSelection, type PinnedPicture, type Selection, type SelectionKey, type CardIndex,
+  focusSelection, focusedByApp, pickedSelection, windowSelection, viewerPicture, replaceSelection, toggleModifierSelection, type PinnedPicture, type Selection, type SelectionKey, type CardIndex,
 } from "./selection"
 import { confirmedIds } from "./selection-batches"
 import { galleryRequestOf, galleryRowsQueryOf, isTargetOutOfScope, type GalleryScope } from "./mosa-api"
@@ -493,7 +493,13 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   const heldOutsideRef = useRef(new Set<string>())
   const pinnedPictureRef = useRef<PinnedPicture | null>(null)
   const cardIndex = useMemo(() => indexCards(assets, Boolean(stackId)), [assets, stackId])
-  const displayed = useMemo(() => displaySelection(selection, cardIndex), [selection, cardIndex])
+  // The focus the app seated by itself (a view that just opened, a refreshed
+  // list). The inspector shows that card and the arrows start from it, but only
+  // what the user picked is ringed or acted on (pickedSelection). Written by
+  // applySelection alone, together with the selection it describes.
+  const implicitFocusRef = useRef<Selection["focus"]>("")
+  const implicitFocus = implicitFocusRef.current
+  const displayed = useMemo(() => displaySelection(selection, cardIndex, implicitFocus), [selection, cardIndex, implicitFocus])
   const selected = (preview && pinnedPictureRef.current?.id) || displayed.selected
   const selectedIds = displayed.selectedIds
   const multi = selection.keys.length > 1
@@ -823,7 +829,8 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   const pendingInspectRef = useRef("")
   // The open viewer's picture moving with the next view switch (see
   // exitStackReplace): that view's kept list is reused only if it holds it.
-  const viewerHandoffRef = useRef("")
+  // `byApp`: a picture the app had moved the viewer to stays nobody's pick there.
+  const viewerHandoffRef = useRef<{ id: string; byApp: boolean } | null>(null)
   const cutIdsRef = useRef<string[]>([])
   const cutOriginRef = useRef<{ project: string; scope?: GalleryScope } | null>(null)
   // One-up token per blank-menu open: the async clipboard answer may only
@@ -876,22 +883,6 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   }
 
   const [systemDark, setSystemDark] = useState(false)
-  useEffect(() => {
-    setExpandedPrompt(false)
-    setRecipeHistory(undefined)
-    setRelationDrafts({})
-    setNewRelation(null)
-    setPromptVariant(1)
-    setExpandedIntro(false)
-    setExpandedInstruction(false)
-    setExpandedTags(false)
-    setAddingTag(false)
-    setTagDraft("")
-    setTagError("")
-    // A draft belongs to the asset it was opened for: selecting another asset
-    // discards it instead of letting it drain into the new selection.
-    setPromptEdit(null)
-  }, [selected])
   // Keep ordinary keystrokes debounced, and wait for the IME to commit.
   useEffect(() => {
     if (searchComposing || query === debouncedQuery) return
@@ -914,6 +905,35 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   // 名称排序 stays available. The page request, the view key, the live sync
   // query, import insertion and stack reorder all read this one value.
   const gallerySort: AssetQuery["sort"] = stackId && sortOrder !== "name" ? "manual" : sortOrder as AssetQuery["sort"]
+  // Do the cards on screen belong to the view the user asked for? A switch
+  // that has not returned yet, or one whose read failed, leaves the previous
+  // view's cards in the grid: they stay visible (so the wait does not flash)
+  // but take no gesture, and the loading or error state sits over them.
+  const requestedViewKey = galleryViewKey({ project, active, query: debouncedQuery, sortOrder: gallerySort, assetType, stackId, learnFilterKey })
+  const viewState = galleryViewState({ cardsViewKey, requestedViewKey, loadFailed: !loading && loadError !== null })
+  const cardsStale = viewState !== "live"
+  // The asset whose details the inspector reads. With nothing picked it shows
+  // the first card (see `asset`), and that card's sections are read like a
+  // picked one's: otherwise the version tree under it would stay blank. Not for
+  // the cards of a view being left. Whether the pane is open makes no
+  // difference, as for a picked card: closing it must not drop a draft.
+  const inspected = selected || (!multi && viewState === "live" && assets[0]?.id) || ""
+  useEffect(() => {
+    setExpandedPrompt(false)
+    setRecipeHistory(undefined)
+    setRelationDrafts({})
+    setNewRelation(null)
+    setPromptVariant(1)
+    setExpandedIntro(false)
+    setExpandedInstruction(false)
+    setExpandedTags(false)
+    setAddingTag(false)
+    setTagDraft("")
+    setTagError("")
+    // A draft belongs to the asset it was opened for: showing another asset
+    // discards it instead of letting it drain into that one.
+    setPromptEdit(null)
+  }, [inspected])
   const buildQuery = (cursor?: string): AssetQuery => ({
     project, q: debouncedQuery, scope, mediaKind, sort: gallerySort,
     ...(source ? { source } : {}), ...(group ? { group } : {}),
@@ -982,7 +1002,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     const rememberedKey = isViewSwitch && !revealId ? scrollMemoryRef.current.get(viewKey)?.focusKey : ""
     const revealMember = stackId ? revealId : ""
     // Set below when the open viewer's picture is handed to this view.
-    let handoffTarget = ""
+    let handoff: { id: string; byApp: boolean } | null = null
     if (isViewSwitch) {
       const leavingKey = committedViewKeyRef.current
       // Return cache — before reset(), while the baseline still belongs to
@@ -1045,13 +1065,13 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       // Task 152: a view remembered with a focused card re-inspects it instead
       // of falling back to the first card; "show in library" still wins.
       pendingInspectRef.current = ""
-      handoffTarget = viewerHandoffRef.current
-      viewerHandoffRef.current = ""
+      handoff = viewerHandoffRef.current
+      viewerHandoffRef.current = null
       // A select-all started in the old view is stale now: drop it so the
       // post-load prune below can seat the new view's implicit single card.
       selectAllAbortRef.current?.abort()
       pendingSelectAllRef.current = null
-      if (!handoffTarget) selectIds([], "")
+      if (!handoff) selectIds([], "")
       heldOutsideRef.current.clear()
       pinnedPictureRef.current = null
       anchorKeyRef.current = ""
@@ -1077,7 +1097,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         // when the list holds that picture; otherwise it reads its page (a
         // member taken out of a dissolved stack is not in the kept list).
         const cachedView = isViewSwitch ? viewReturnCacheRef.current.get(viewKey) : undefined
-        const returning = cachedView && (!handoffTarget || cachedView.assets.some(item => item.id === handoffTarget))
+        const returning = cachedView && (!handoff || cachedView.assets.some(item => item.id === handoff?.id))
           ? cachedView : undefined
         const reuse = returning && returning.revision !== null && baselineAtStart !== null
           && returning.revision <= baselineAtStart
@@ -1196,7 +1216,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         const restore = revealId ? next.keyById.get(revealId) : rememberedKey
         const suppress = Boolean(learnFilterKey) || suppressLearnAutoFocusRef.current
         suppressLearnAutoFocusRef.current = false
-        reconcileSelection(next, suppress ? "" : collected[0]?.id, restore ? { keys: [], focus: restore } : undefined)
+        reconcileSelection(next, suppress ? "" : collected[0]?.id, restore ? { key: restore, byApp: Boolean(revealId && handoff?.byApp) } : undefined)
         lastGoodProjectRef.current = project
         if (!firstPageOkRef.current) {
           firstPageOkRef.current = true
@@ -1601,13 +1621,13 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     void tracked.then(() => { if (detailInFlightRef.current.get(key) === tracked) detailInFlightRef.current.delete(key) })
   }
   useEffect(() => {
-    if (!selected) return
+    if (!inspected) return
     const controller = new AbortController()
     const epoch = textEpochRef.current
-    trackDetailRequest(project, selected, fetchAssetDetail(project, selected, controller.signal).then(({ asset: full, recipes }) => {
+    trackDetailRequest(project, inspected, fetchAssetDetail(project, inspected, controller.signal).then(({ asset: full, recipes }) => {
       if (controller.signal.aborted || epoch !== textEpochRef.current) return null
       if (recipes) {
-        detailRecipesRef.current = { key: `${project}\u0000${selected}`, epoch: detailEpoch, recipes }
+        detailRecipesRef.current = { key: `${project}\u0000${inspected}`, epoch: detailEpoch, recipes }
         // Stamped with its owner (resolveReferences), so it shows for this
         // asset only; the references need no second request.
         setRecipeHistory(recipes)
@@ -1621,26 +1641,32 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     return () => controller.abort()
     // detailEpoch: the library changed under the inspector (reloadWithFreshTexts).
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [project, selected, detailEpoch])
+  }, [project, inspected, detailEpoch])
   // The sections under the details (version family, generation history,
   // recipe references) are secondary: they wait until the selection has held
   // still for INSPECTOR_SECONDARY_DELAY_MS, so a pass-through selection never
   // asks for them and the click's own work (the page, its images) goes first.
   // An asset read a moment ago answers from the cache and sends nothing.
   useEffect(() => {
-    if (!selected) { setHistoryPending(false); return }
+    if (!inspected) {
+      // Cut off before the history answered: coming back is a first read, not
+      // a re-read that would show "no history" for one nobody has seen yet.
+      if (historyPending) detailTargetRef.current = ""
+      setHistoryPending(false)
+      return
+    }
     // A new text epoch reads the same selection again (detailEpoch), and so
     // does a selection that was cleared for a moment and comes back (a stack
     // opened over its own cover): the sections keep what they show until the
     // new answers arrive and a failed re-read leaves them as they are. The
     // wait is the same as for a new selection: nothing on screen is missing.
-    const target = `${project}\u0000${selected}`
+    const target = `${project}\u0000${inspected}`
     const reread = detailTargetRef.current === target
     detailTargetRef.current = target
-    const updatedAt = assetsRef.current.find(item => item.id === selected)?.updated_at
+    const updatedAt = assetsRef.current.find(item => item.id === inspected)?.updated_at
     if (!reread) {
       setSectionsOwner(target)
-      const cached = inspectorSecondaryCache.get(project, selected, updatedAt)
+      const cached = inspectorSecondaryCache.get(project, inspected, updatedAt)
       if (cached) {
         setVersions(cached.versions)
         setGenerationHistory(cached.history)
@@ -1658,14 +1684,14 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     const loadEpoch = detailEpoch
     // A card the view picked by itself is nobody's click: its sections wait
     // for the first screen to settle (see inspector-secondary.ts).
-    const implicit = implicitFocusRef.current === selection.focus
+    const implicit = Boolean(selection.focus) && implicitFocusRef.current === selection.focus
     const load = startInspectorSecondaryLoad({
       delayMs: INSPECTOR_SECONDARY_DELAY_MS,
       idle: implicit ? { minMs: INSPECTOR_SECONDARY_IMPLICIT_MIN_MS, timeoutMs: INSPECTOR_SECONDARY_IMPLICIT_IDLE_TIMEOUT_MS } : undefined,
       reread,
       fetchers: {
-        versions: signal => fetchAssetVersions(project, selected, signal),
-        history: signal => fetchAssetGenerationHistory(project, selected, signal),
+        versions: signal => fetchAssetVersions(project, inspected, signal),
+        history: signal => fetchAssetGenerationHistory(project, inspected, signal),
         recipes: async signal => {
           // The detail row carries the recipe snapshots: wait for the detail
           // request still on its way and take them from it. Only a detail that
@@ -1673,7 +1699,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
           await detailInFlightRef.current.get(target)
           const carried = detailRecipesRef.current
           if (carried && carried.key === target && carried.epoch === loadEpoch) return carried.recipes
-          return fetchAssetRecipes(project, selected, signal)
+          return fetchAssetRecipes(project, inspected, signal)
         },
       },
       hooks: {
@@ -1682,7 +1708,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         recipes: setRecipeHistory,
         failed: section => setInspectorFetchError(old => ({ ...old, [section]: true })),
         historySettled: () => setHistoryPending(false),
-        complete: value => inspectorSecondaryCache.put(project, selected, updatedAt, value, readAtEpoch),
+        complete: value => inspectorSecondaryCache.put(project, inspected, updatedAt, value, readAtEpoch),
       },
     })
     secondaryLoadRef.current = { key: target, load }
@@ -1692,7 +1718,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     }
     // detailEpoch: the library changed under the inspector (reloadWithFreshTexts).
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [project, selected, detailEpoch])
+  }, [project, inspected, detailEpoch])
   // History/round switching: an in-flight response is invalidated by a newer
   // history click, any explicit focus switch, a selection takeover, or a view
   // change — the guards below discard it, so a late response can neither
@@ -1702,16 +1728,16 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   const historySelectAbortRef = useRef<AbortController | null>(null)
   const historyIntentRef = useRef(0)
   const relationSelectionRef = useRef("")
-  relationSelectionRef.current = `${project}\u0000${selected}`
+  relationSelectionRef.current = `${project}\u0000${inspected}`
   const mutateRelation = async (action: () => Promise<unknown>) => {
-    if (relationBusy || !selected) return
+    if (relationBusy || !inspected) return
     const identity = relationSelectionRef.current
     setRelationBusy(true)
     try {
       await action()
       inspectorSecondaryCache.invalidate()
       if (identity !== relationSelectionRef.current) return
-      const history = await fetchAssetGenerationHistory(project, selected)
+      const history = await fetchAssetGenerationHistory(project, inspected)
       if (identity === relationSelectionRef.current) {
         setGenerationHistory(history)
         setRelationDrafts({})
@@ -1729,7 +1755,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     historyIntentRef.current += 1
     historySelectAbortRef.current?.abort()
     historySelectAbortRef.current = null
-    if (id === selected) return
+    if (id === inspected) return
     const requestViewKey = viewKeyRef.current
     const requestIntent = historyIntentRef.current
     const requestRevision = selectionRevisionRef.current
@@ -1760,13 +1786,6 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   nextCursorRef.current = nextCursor
   const pageTotalRef = useRef<number | null>(null)
   pageTotalRef.current = pageTotal
-  // Do the cards on screen belong to the view the user asked for? A switch
-  // that has not returned yet, or one whose read failed, leaves the previous
-  // view's cards in the grid: they stay visible (so the wait does not flash)
-  // but take no gesture, and the loading or error state sits over them.
-  const requestedViewKey = galleryViewKey({ project, active, query: debouncedQuery, sortOrder: gallerySort, assetType, stackId, learnFilterKey })
-  const viewState = galleryViewState({ cardsViewKey, requestedViewKey, loadFailed: !loading && loadError !== null })
-  const cardsStale = viewState !== "live"
   // A wait that ends within a beat should not flash anything: the dimming and
   // the loading line show up only after 350 ms, and once up they stay for at
   // least 300 ms, also when the view arrives sooner (view-pending.ts). A
@@ -2976,7 +2995,10 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     // the view change does not reset the selection off it.
     if (keepViewer && selectionRef.current.selected) {
       pendingInspectRef.current = selectionRef.current.selected
-      viewerHandoffRef.current = selectionRef.current.selected
+      viewerHandoffRef.current = {
+        id: selectionRef.current.selected,
+        byApp: pinnedPictureRef.current?.byApp ?? focusedByApp(selectionRef.current, implicitFocusRef.current),
+      }
     }
     goTo({ stackId: "", stackName: "" }, { replace: true, keepViewer })
   }
@@ -3047,8 +3069,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   // Counts the user's own picks only: a sync that prunes the selection does not.
   const selectionIntentRef = useRef(0)
   selectionRef.current = { ...selection, selected }
-  // An automatic focus can be inspected, but must never arm Delete or a modifier click.
-  const implicitFocusRef = useRef<Selection["focus"]>("")
+  const pickedNow = () => pickedSelection(selectionRef.current, implicitFocusRef.current)
   const windowIndexRef = useRef(cardIndex)
   const currentIndex = () => assetsRef.current === assets ? cardIndex : indexCards(assetsRef.current, Boolean(stackId))
   const applySelection = (input: Selection, implicit = false, index = currentIndex(), background = false) => {
@@ -3080,24 +3101,24 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     const intent = selectionIntentRef.current
     return () => clearSelectionFrom(intent, clearSelection)
   }
-  const reconcileSelection = (next: CardIndex, fallback = "", restore?: Selection) => {
+  const reconcileSelection = (next: CardIndex, fallback = "", restore?: { key: SelectionKey; byApp: boolean }) => {
     const previous = windowIndexRef.current
     const old = selectionRef.current
     const busy = selectAllInFlightRef.current || pendingSelectAllRef.current !== null
     const viewed = previewRef.current ? viewerPicture(old.selected, pinnedPictureRef.current, previous, next, {
-      held: heldOutsideRef.current.has(old.selected), busy, selection: old, intent: selectionIntentRef.current,
+      held: heldOutsideRef.current.has(old.selected), busy, selection: old, intent: selectionIntentRef.current, implicitFocus: implicitFocusRef.current,
     }) : { pinned: null }
     pinnedPictureRef.current = viewed.pinned
-    if (viewed.restore && !restore) restore = { keys: [], focus: viewed.restore }
+    restore ??= viewed.restore
     const { selection: result, automatic } = windowSelection(old, previous, next, {
-      restore, excluded: heldOutsideRef.current, fallback: busy || pinnedPictureRef.current ? "" : fallback,
+      restore: restore && { keys: [], focus: restore.key }, excluded: heldOutsideRef.current, fallback: busy || pinnedPictureRef.current ? "" : fallback,
     })
     windowIndexRef.current = next
     const unchanged = sameSelection(old, result)
     const shown = pinnedPictureRef.current?.id || (result.focus && next.idByKey.get(result.focus))
     if (!unchanged || restore || old.selected !== shown) {
       const intent = selectionIntentRef.current
-      applySelection(result, automatic || (!restore && result.focus === implicitFocusRef.current), next, busy || unchanged)
+      applySelection(result, automatic || (restore ? restore.byApp : result.focus === implicitFocusRef.current), next, busy || unchanged)
       selectionIntentRef.current = intent
     }
   }
@@ -3108,12 +3129,12 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     reconcileSelection(cardIndex)
   }, [cardIndex, selection, preview, cardsViewKey, requestedViewKey])
   const galleryKeys = () => {
-    const current = selectionRef.current
     if (!cardsLiveNow()) return []
     // A single target must be the focused card itself: neither a focus left
-    // behind by a list that has moved on, nor the first card the inspector
-    // falls back to. An open or closed inspector makes no difference.
-    return operationKeys(current, currentIndex(), asset?.id ?? "", heldOutsideRef.current)
+    // behind by a list that has moved on, nor the first card the app focused
+    // or the inspector falls back to. An open or closed inspector makes no
+    // difference: what has no ring is no target.
+    return operationKeys(pickedNow(), currentIndex(), asset?.id ?? "", heldOutsideRef.current)
   }
   // Every explicit focus switch outside the version fetch (related
   // recommendation, double-click preview, viewer arrows, right-click refocus)
@@ -3122,8 +3143,9 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   // also covers a re-click of the current focus (right-clicking the
   // inspected card keeps its menu's batch target honest): the latest intent
   // is "stay here", so a late version response can never retake the focus or
-  // collapse the batch afterwards.
-  const focusAsset = (id: string, list = assetsRef.current) => {
+  // collapse the batch afterwards. A card the app had focused by itself becomes
+  // the user's pick here; one a sync moved the viewer to (`byApp`) does not.
+  const focusAsset = (id: string, list = assetsRef.current, byApp = false) => {
     if (!id) return
     historyIntentRef.current += 1
     historySelectAbortRef.current?.abort()
@@ -3133,9 +3155,10 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     if (pinnedPictureRef.current?.id === id) return
     const index = list === assets ? cardIndex : indexCards(list, Boolean(stackId))
     const key = index.keyById.get(id)
-    if (!key || (id === selectionRef.current.selected && key === selectionRef.current.focus)) return
+    if (!key) return
+    if (id === selectionRef.current.selected && key === selectionRef.current.focus && (byApp || key !== implicitFocusRef.current)) return
     pinnedPictureRef.current = null
-    applySelection(focusSelection(selectionRef.current.keys, key), false, index)
+    applySelection(focusSelection(selectionRef.current.keys, key), byApp, index)
   }
   // Keyboard focus and the selection ring are one thing. A card that Tab (or
   // Shift+Tab) lands on becomes the focused card, so Enter, Delete and the
@@ -3160,9 +3183,6 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   }, [])
   const focusAssetFromKeyboard = (id: string) => {
     anchorKeyRef.current = cardIndex.keyById.get(id) ?? ""
-    // Tabbing onto the card the app had focused on its own makes it the user's
-    // pick: the ring was already there, but Delete ignored it until now.
-    if (id === selectionRef.current.selected && implicitFocusRef.current === selectionRef.current.focus) { selectIds([], id); return }
     focusAsset(id)
   }
   // When the viewer, a card menu or the delete confirmation closes, keyboard
@@ -3318,7 +3338,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     // Viewer: step off a card that really left the library, keep showing (and
     // pin) one that merely left this view.
     if (commit.viewer.action === "close") setPreview(false)
-    else if (commit.viewer.action === "move" && previewRef.current) focusAsset(commit.viewer.id, commit.cards)
+    else if (commit.viewer.action === "move" && previewRef.current) focusAsset(commit.viewer.id, commit.cards, true)
     // The inspected card was among the touched ids (favorites, metadata,
     // derivatives): re-fetch its detail instead of waiting for a re-selection.
     if (commit.inspectorRefreshNeeded) {
@@ -3440,10 +3460,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     selectIds([], id)
     setDetail(true)
   }
-  const modifierBase = () => {
-    const current = selectionRef.current
-    return !current.keys.length && current.focus === implicitFocusRef.current ? [] : selectAllKeys(logicalSelection(current), heldOutsideRef.current)
-  }
+  const modifierBase = () => selectAllKeys(logicalSelection(pickedNow()), heldOutsideRef.current)
   const selectKeys = (keys: SelectionKey[]) => {
     const kept = selectAllKeys(keys, heldOutsideRef.current)
     applySelection(replaceSelection(kept, selectionRef.current.focus))
@@ -3561,7 +3578,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   const marqueeRef = useRef<{ pointerId: number } | null>(null)
   const cardIsSelected = (id: string) => {
     const key = currentIndex().keyById.get(id)
-    return Boolean(key && !heldOutsideRef.current.has(id) && logicalSelection(selectionRef.current).includes(key))
+    return Boolean(key && !heldOutsideRef.current.has(id) && logicalSelection(pickedNow()).includes(key))
   }
   const onGridPointerDown = (event: React.PointerEvent) => {
     const grid = gridRef.current
@@ -4362,7 +4379,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         // A user selection clears first. Inside a stack without one, Esc
         // leaves the stack — a plain goTo, so 后退 can come back to it. Only
         // the app's implicit focus falls through to being cleared.
-        else if (selection.keys.length || (selection.focus && selection.focus !== implicitFocusRef.current)) selectIds([], "")
+        else if (logicalSelection(pickedNow()).length) selectIds([], "")
         else if (stackId && !isEditableTarget(e.target)) goTo({ stackId: "", stackName: "" })
         else selectIds([], "")
       }
@@ -4509,7 +4526,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       if (
         (e.key === "Delete" || e.key === "Backspace") &&
         !modalUp && active !== "回收站"
-        && (preview || (galleryKeys().length && (selectionRef.current.keys.length || selectionRef.current.focus !== implicitFocusRef.current)))
+        && (preview || galleryKeys().length)
       )
         // Same entry as the menu's 移至回收站: 不再提醒 skips the dialog.
         requestDelete()
@@ -7266,14 +7283,14 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
           >
           <VersionSection
             asset={asset}
-            selected={selected}
+            selected={inspected}
             project={project}
             language={language}
             tr={tr}
             fillNamed={fillNamed}
             versions={versions}
             generationHistory={generationHistory}
-            historyPending={historyPending || sectionsOwner !== `${project}\u0000${selected}`}
+            historyPending={historyPending || sectionsOwner !== `${project}\u0000${inspected}`}
             versionRounds={versionRounds}
             inspectorFetchError={inspectorFetchError}
             relationBusy={relationBusy}
