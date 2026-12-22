@@ -96,7 +96,18 @@ function flowSource() {
     const navSmall = (label) => Array.from(document.querySelectorAll('.main-nav button'))
       .find((button) => Array.from(button.querySelectorAll(':scope > span')).some((span) => span.textContent.trim() === label))
       ?.querySelector('small')?.textContent || '0';
+    // The view on its way keeps the old view's cards on screen, inert, and
+    // here both views hold the same number of them: only the grid's own state
+    // tells that the requested list has landed.
+    const viewLive = () => document.querySelector('.asset-grid')?.dataset.viewState === 'live';
     const pressSelectAll = () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', ctrlKey: true, bubbles: true }));
+    // The previous select-all's toast has the same text and may still be up:
+    // it counts only once this press has sent its own selection request.
+    const selectAllResult = async (label) => {
+      const before = window.__selectionRequests;
+      pressSelectAll();
+      await waitFor(() => window.__selectionRequests > before && toastText() === '已选择 ' + TOTAL + ' 项', label);
+    };
     const groupRow = () => Array.from(document.querySelectorAll('.sidebar .group-row'))
       .find((button) => button.getAttribute('aria-label') === GROUP_NAME) || null;
     const openContextMenu = async (label) => {
@@ -136,8 +147,7 @@ function flowSource() {
     };
 
     // ── 1) Cross-page select-all picks up the whole 1001-asset result ──
-    pressSelectAll();
-    await waitFor(() => toastText() === '已选择 ' + TOTAL + ' 项', 'select-all announces the full result');
+    await selectAllResult('select-all announces the full result');
     const selectAll = window.__selectionRequests === 1 && loadedCount() === PAGE_SIZE
       && mountedCards().every(card => card.classList.contains('asset-selected'));
 
@@ -148,10 +158,9 @@ function flowSource() {
 
     // ── 3) Group removal: two chunks over the same selection ──
     groupRow()?.click();
-    await waitFor(() => groupRow()?.getAttribute('aria-current') === 'page' && loadedCount() === PAGE_SIZE,
+    await waitFor(() => groupRow()?.getAttribute('aria-current') === 'page' && viewLive() && loadedCount() === PAGE_SIZE,
       'the group view loads');
-    pressSelectAll();
-    await waitFor(() => toastText() === '已选择 ' + TOTAL + ' 项', 'select-all inside the group view');
+    await selectAllResult('select-all inside the group view');
     await openContextMenu('移出分组');
     await waitFor(() => groupRow()?.querySelector('small')?.textContent === '0', 'group drains to zero');
     const groupChunked = window.__batchPosts === 4;
@@ -159,9 +168,8 @@ function flowSource() {
     // ── 4) Trash with a failing second chunk: partial truth, never fake success ──
     Array.from(document.querySelectorAll('.main-nav button'))
       .find((button) => (button.textContent || '').includes('所有素材'))?.click();
-    await waitFor(() => loadedCount() === PAGE_SIZE, 'back on the all-assets view');
-    pressSelectAll();
-    await waitFor(() => toastText() === '已选择 ' + TOTAL + ' 项', 'select-all before the partial trash');
+    await waitFor(() => viewLive() && loadedCount() === PAGE_SIZE, 'back on the all-assets view');
+    await selectAllResult('select-all before the partial trash');
     window.__batchPosts = 0;
     window.__batchFailAt = 2;
     await openContextMenu('移到回收站');
@@ -181,6 +189,7 @@ function flowSource() {
     window.__batchFailAt = -1;
 
     // ── 5) Retry on the survivor: one chunk, the job finishes ──
+    await waitFor(() => viewLive() && loadedCount() === 1, 'only the survivor is left');
     pressSelectAll();
     await sleep(300);
     await openContextMenu('移到回收站');
