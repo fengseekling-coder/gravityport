@@ -41,6 +41,16 @@
   top: 50%;
   border-radius: var(--radius-control);
   pointer-events: none;
+}.app .viewer-embed {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  max-width: none;
+  border: 0;
+  transform-origin: 0 0;
+  /* The page is light only. In a dark app a frame of the other scheme gets an
+     opaque canvas, which would hide the cover underneath. */
+  color-scheme: light;
 }.app video.viewer-image {
   background: #000;
   /* Native controls need real pointer events (scrubber, volume, play). Images

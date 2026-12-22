@@ -420,7 +420,8 @@ function createFlowContext(flowName, { runTag = `flow-${flowName}` } = {}) {
     // E2E-only capability: `{ windowSize: [width, height] }` sizes the renderer
     // window (via MOSA_E2E_WEB_WINDOW_SIZE) for narrow-viewport flows; omitted
     // keeps the historical 1280x800.
-    async runInPage(server, source, { windowSize } = {}) {
+    // `pinterestPlayer` is the HTML the driver answers https://assets.pinterest.com with.
+    async runInPage(server, source, { windowSize, pinterestPlayer } = {}) {
       const sourceFile = join(root, `${runTag}-${++sourceCounter}.js`);
       await writeFile(sourceFile, source, "utf8");
       const env = {
@@ -429,6 +430,7 @@ function createFlowContext(flowName, { runTag = `flow-${flowName}` } = {}) {
         MOSA_E2E_WEB_USER_DATA: dirs.userDataDir,
         MOSA_E2E_WEB_SOURCE_FILE: sourceFile,
       };
+      if (pinterestPlayer !== undefined) env.MOSA_E2E_WEB_PINTEREST_PLAYER = pinterestPlayer;
       if (windowSize !== undefined) {
         if (!Array.isArray(windowSize) || windowSize.length !== 2
           || !windowSize.every((value) => Number.isInteger(value) && value > 0)) {

@@ -1,6 +1,6 @@
 #!/usr/bin/env electron
 
-import { app, BrowserWindow } from "electron";
+import { app, BrowserWindow, net } from "electron";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { createCriticalUiFlowSource, createStackUiFlowSource, createTrashUiFlowSource, E2E_DROP_GROUP_NAME } from "./e2e-ui-flow.mjs";
@@ -123,6 +123,13 @@ app.whenReady().then(async () => {
     item.setSavePath(savePath);
     item.once("done", (_doneEvent, state) => firstDownload.resolve(state));
   });
+  // E2E only: a stand-in for Pinterest's official player page, so no flow reaches Pinterest.
+  const pinterestPlayer = process.env.MOSA_E2E_WEB_PINTEREST_PLAYER;
+  if (pinterestPlayer) {
+    win.webContents.session.protocol.handle("https", (request) => new URL(request.url).hostname === "assets.pinterest.com"
+      ? new Response(pinterestPlayer, { headers: { "content-type": "text/html; charset=utf-8" } })
+      : net.fetch(request, { bypassCustomProtocolHandlers: true }));
+  }
   const ciLike = ciLikeConfig(process.env, { platform: process.platform });
   try {
     await win.loadURL(targetUrl);

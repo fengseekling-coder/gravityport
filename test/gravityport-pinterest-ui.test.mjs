@@ -759,6 +759,44 @@ describe("pinViewerMedia — what the viewer shows for a Pin", () => {
     assert.deepEqual(coverOnly, { mode: "video-cover", src: "https://i.pinimg.com/c4.jpg", cover: "", width: 1, height: 1 });
   });
 
+  it("plays a public video Pin without an address in Pinterest's own player, over its cover", () => {
+    const pin = makeVideoPin("9000000000001", { video: null });
+    assert.deepEqual(view.pinViewerMedia(pin), {
+      mode: "video-embed",
+      src: "https://i.pinimg.com/1200x/9000000000001-cover.jpg",
+      embedSrc: "https://assets.pinterest.com/ext/embed.html?id=9000000000001",
+      cover: "https://i.pinimg.com/videos/thumbnails/9000000000001.jpg",
+      width: 1200,
+      height: 2133,
+    });
+    // The player shows nothing for a private board's Pin; an address always wins; an image Pin never embeds.
+    assert.equal(view.pinViewerMedia(pin, true).mode, "video-cover");
+    assert.equal(view.pinViewerMedia(pin, true).embedSrc, undefined);
+    assert.equal(view.pinViewerMedia(makeVideoPin("9000000000001")).mode, "video");
+    assert.equal(view.pinViewerMedia(makePin("9000000000001", 600, 400)).mode, "image");
+    // Only Pinterest's numeric ids reach the address; no cover, no player.
+    for (const id of ["", "1&grid=1", "../x", "12a"]) assert.equal(view.pinViewerMedia(makeVideoPin(id, { video: null })).mode, "video-cover", id);
+    assert.equal(view.pinViewerMedia(makeVideoPin("1", { video: null, image: null, thumbnail: null, video_cover_url: "" })).mode, "video-cover");
+  });
+
+  it("fits the player's card, caption included, into the space the viewer has", async () => {
+    const { embedFitScale, embedLayout, EMBED_MAX_WIDTH, EMBED_CAPTION_HEIGHT } = await import(join(compileRoot, "viewer-embed.js"));
+    for (const [w, h] of [[1200, 2133], [1200, 675], [1200, 1200], [320, 568]]) {
+      for (const [aw, ah] of [[800, 700], [1500, 1000], [500, 900], [2400, 1400], [200, 120]]) {
+        const scale = embedFitScale(w, h, aw, ah);
+        const card = embedLayout(w * scale, h * scale);
+        const at = `${w}x${h} in ${aw}x${ah}`;
+        assert.ok(scale > 0 && scale <= 1, at);
+        if (scale === .01) continue;
+        const cardHeight = h * scale + card.caption;
+        assert.ok(w * scale <= aw + .01 && cardHeight <= ah + .01, at);
+        assert.ok(scale === 1 || aw - w * scale < .01 || ah - cardHeight < .01, `${at}: fills one side`);
+        assert.ok(card.width <= EMBED_MAX_WIDTH && Math.abs(card.height * card.zoom - cardHeight) < .01, at);
+      }
+    }
+    assert.deepEqual(embedLayout(1200, 675), { width: 600, height: 337.5 + EMBED_CAPTION_HEIGHT, zoom: 2, caption: 196 });
+  });
+
   it("shows an image Pin at 1200x over the card's thumbnail", () => {
     const pin = makePin("p5", 600, 900, { image: { url: "https://i.pinimg.com/1200x/p5.jpg", width: 1200, height: 1800 } });
     assert.deepEqual(view.pinViewerMedia(pin), {
@@ -820,7 +858,7 @@ describe("ViewerMissing — the viewer's failure state", () => {
   });
 
   it("has English for the Pin viewer's own wording", () => {
-    for (const text of ["无法播放此视频。", "无法显示此图片。", "此视频只能在 Pinterest 中播放。"]) {
+    for (const text of ["无法播放此视频。", "无法显示此图片。", "此视频只能在 Pinterest 中播放。", "Pinterest 视频播放器"]) {
       assert.notEqual(strings.pinterestText(text, en), text);
       assert.doesNotMatch(strings.pinterestText(text, en), /[\u4e00-\u9fff]/);
     }

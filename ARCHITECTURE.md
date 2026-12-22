@@ -512,7 +512,8 @@ gravityport thumbnails <rebuild|repair> [--library <path>]
 只有在 origin 位于显式允许列表时才放行，且必须提供 ingest Token；`/api/web-capture/pair`
 和扩展 origin 发来的 `/api/health` 只接受允许列表中的扩展 origin。响应统一设置 CSP
 （`img-src` 额外放行 `https://i.pinimg.com` 以显示 Pinterest 图片，`media-src` 额外放行
-`https://v1.pinimg.com` 以播放 Pinterest 视频，`connect-src` 只允许同源）、`Referrer-Policy:
+`https://v1.pinimg.com` 以播放 Pinterest 视频，`frame-src` 只放行 Pinterest 官方播放页
+`https://assets.pinterest.com/ext/embed.html`，`connect-src` 只允许同源）、`Referrer-Policy:
 no-referrer`（页面发往 Pinterest CDN 的请求不带本机地址和端口）、`nosniff` 和同源资源
 策略等安全头。判定逻辑在 `lib/server-security.ts`。
 
@@ -663,7 +664,12 @@ token 以 0600 权限原子写入 `userData`。画板与 Pin 通过 Pinterest AP
 `lead_media_type` 标出首个条目是图片还是视频；`video` 取第一个视频条目的可播放地址，
 `video_url`（720p MP4）优先、其次 `video_url_hls`，只认 `https://v1.pinimg.com`（地址规则与
 「复制图片」共用 `lib/remote-media-url.mjs`）。这两个字段属于 Pinterest 的受限字段，多数
-应用拿不到，此时 `video` 为 null，查看器显示封面并注明只能在 Pinterest 中播放；有地址时用原生
+应用拿不到，此时 `video` 为 null，查看器在封面上叠放 Pinterest 官方播放页
+`https://assets.pinterest.com/ext/embed.html?id=<Pin id>`（沙箱 iframe，`credentialless`，不带
+referrer；封面停留 300 毫秒后才加载，翻页经过不加载）。官方页不显示私密画板的 Pin，这类 Pin
+只显示封面并注明只能在 Pinterest 中播放。桌面版主窗口的子框架只能停在这一页
+（`desktop/pinterest-embed.mjs`，`will-frame-navigate`）；页内链接（Pin、作者、Save）一律不开
+应用内窗口，只把 Pinterest 自己的地址交给系统浏览器。有地址时用原生
 `<video>` 直接播放（pinimg 不发 CORS 头，所以不走 fetch，也不放开 `connect-src`），播放前以
 卡片封面作海报，海报解码后即算已显示。每取到一页含视频的 Pin，服务端打一行诊断日志：视频 Pin 总数、可播放数
 和被丢弃地址的主机名，不含 Pin id、地址和账号信息。

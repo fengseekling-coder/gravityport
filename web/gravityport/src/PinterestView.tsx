@@ -225,22 +225,32 @@ function pinCardImage(pin: PinterestPin): string {
  * What the viewer shows for a Pin:
  * - "video": the Pin's video, played from the address Pinterest supplied,
  *   with the card's picture as the poster;
- * - "video-cover": a video Pin without a playable address — its cover, with
- *   a note that the video plays only on Pinterest;
+ * - "video-embed": a video Pin without a playable address — Pinterest's
+ *   official player (`embedSrc`) over its cover;
+ * - "video-cover": the same Pin on a private board, which the official player
+ *   does not show — its cover, with a note that the video plays only on
+ *   Pinterest;
  * - "image": the 1200x image over the card's thumbnail.
  * Sizes come from the video, then the still; 1 means unknown (the viewer
  * reads the size from the loaded media).
  */
 export type PinViewerMedia = {
-  mode: "video" | "video-cover" | "image";
+  mode: "video" | "video-embed" | "video-cover" | "image";
   src: string;
+  /** "video-embed" only: the official player's page for this Pin. */
+  embedSrc?: string;
   /** "video": the poster. Otherwise the underlay drawn until `src` has decoded ("" when it would be `src` itself). */
   cover: string;
   width: number;
   height: number;
 };
 
-export function pinViewerMedia(pin: PinterestPin): PinViewerMedia {
+/** Pinterest's official player page for a Pin; "" for an id that is not Pinterest's (digits only). */
+export function pinEmbedSrc(pin: PinterestPin): string {
+  return /^\d+$/.test(pin.id) ? `https://assets.pinterest.com/ext/embed.html?id=${pin.id}` : "";
+}
+
+export function pinViewerMedia(pin: PinterestPin, privateBoard = false): PinViewerMedia {
   const card = pinCardImage(pin);
   const sized = [pin.image, pin.thumbnail, pin.video].find((dims) => dims && dims.width > 0 && dims.height > 0) ?? null;
   const stillSize = { width: sized?.width || 1, height: sized?.height || 1 };
@@ -250,9 +260,11 @@ export function pinViewerMedia(pin: PinterestPin): PinViewerMedia {
     return { mode: "video", src: video.url, cover: card, ...size };
   }
   const src = pin.image?.url || card;
+  const embedSrc = isPinterestVideoPin(pin) && !privateBoard && src ? pinEmbedSrc(pin) : "";
   return {
-    mode: isPinterestVideoPin(pin) ? "video-cover" : "image",
+    mode: embedSrc ? "video-embed" : isPinterestVideoPin(pin) ? "video-cover" : "image",
     src,
+    ...(embedSrc ? { embedSrc } : {}),
     cover: card && card !== src ? card : "",
     ...stillSize,
   };
@@ -919,7 +931,7 @@ export const PinterestView = forwardRef<PinterestViewHandle, PinterestViewProps>
   // what could not be shown and offers no button: the Pin's own page is one
   // click away in the right column and the context menu.
   if (board && viewing && selectedPin) {
-    const media = pinViewerMedia(selectedPin);
+    const media = pinViewerMedia(selectedPin, isSecretBoard(board));
     const isVideo = media.mode === "video";
     return (
       <ImageViewer
@@ -932,6 +944,7 @@ export const PinterestView = forwardRef<PinterestViewHandle, PinterestViewProps>
         thumbSrc={isVideo ? undefined : media.cover || undefined}
         prefetchSrcs={pinViewerPrefetchSrcs(pins, selectedIndex)}
         failure={{ text: t(isVideo ? "无法播放此视频。" : "无法显示此图片。") }}
+        embed={media.embedSrc ? { src: media.embedSrc, label: t("Pinterest 视频播放器") } : undefined}
         notice={media.mode === "video-cover" ? { text: t("此视频只能在 Pinterest 中播放。") } : undefined}
         language={language}
         disabled={suspended}

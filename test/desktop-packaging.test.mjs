@@ -817,7 +817,10 @@ test("keeps the desktop window single-instance and sandboxed", async () => {
   assert.match(source, /contextIsolation: true/);
   assert.match(source, /nodeIntegration: false/);
   assert.match(source, /sandbox: true/);
-  assert.match(source, /setWindowOpenHandler\(\(\) => \(\{ action: "deny" \}\)\)/);
+  const openHandler = source.match(/setWindowOpenHandler\(\(\{ url \}\) => \{([\s\S]*?)\n  \}\);/)?.[1] || "";
+  assert.deepEqual(openHandler.match(/action: "\w+"/g), ['action: "deny"'], "no page ever gets a window");
+  assert.match(openHandler, /pinterestEmbedLink\(url, frameUrls\)/, "only the Pinterest player's own links leave for the browser");
+  assert.match(source, /on\("will-frame-navigate", \(event\) => \{\s*if \(!event\.isMainFrame && !isPinterestEmbedUrl\(event\.url\)\) event\.preventDefault\(\);/);
   assert.match(source, /webContents\.on\("will-navigate", blockForeignNavigation\)/);
   assert.match(source, /webContents\.on\("will-redirect", blockForeignNavigation\)/);
   assert.match(source, /setPermissionCheckHandler\(\(\) => false\)/);

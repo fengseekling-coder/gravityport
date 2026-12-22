@@ -5,11 +5,17 @@ import { translate, type Language } from "./i18n"
 import { shouldSwapViewerOriginal } from "./original-display"
 import { warmViewerPreviews, type ViewerWarmItem } from "./viewer-preload"
 import { captureCardFrame, drawCardFrame } from "./viewer-card-frame"
+import { EMBED_CORNER_RADIUS, EMBED_EDGE, embedFitScale, embedLayout } from "./viewer-embed"
 
 // Long edge of the provisional box for an asset whose size is not known yet.
 const PROVISIONAL_EDGE = 4096
 const LOADING_HINT_MS = 150
 const CONTROLS_IDLE_MS = 2000
+// An embedded player loads once its cover has stayed on screen this long, so a run
+// of arrow-key flips does not load a page for every Pin on the way.
+const EMBED_DELAY_MS = 300
+// Focus that reaches the player this soon after a Tab key came from the keyboard.
+const TAB_PASS_MS = 250
 // Vertical breathing room around the fitted media: 16px top (the top half of
 // the old flat 32px margin) and the floating zoom bar plus this gap at the
 // bottom, so fit never tucks the picture under the bar.
@@ -51,7 +57,7 @@ export function ViewerMissing({ text, actionLabel, onAction }: ViewerFailure) {
   </div>
 }
 
-function ImageViewerInner({ viewerKey, holding, onDisplayed, onHoldable, onGone, width, height, src, originalSrc, isVideo, animated, language, disabled, fullscreen, onNavigate, onToggleFullscreen, onContextMenu, onOpenLocation, message, openLocationLabel, thumbSrc, thumbSrcSet, thumbSizes, prefetchSrcs, posterSrc, failure, notice }: {
+function ImageViewerInner({ viewerKey, holding, onDisplayed, onHoldable, onGone, width, height, src, originalSrc, isVideo, animated, language, disabled, fullscreen, onNavigate, onToggleFullscreen, onContextMenu, onOpenLocation, message, openLocationLabel, thumbSrc, thumbSrcSet, thumbSizes, prefetchSrcs, posterSrc, embed, failure, notice }: {
   /** The previous asset's last frame, drawn over this viewer until its own picture has painted. */
   viewerKey: string | undefined
   /** A previous picture is being held over this viewer: no placeholder or loading hint is drawn under it. */
@@ -89,6 +95,10 @@ function ImageViewerInner({ viewerKey, holding, onDisplayed, onHoldable, onGone,
    * picture). Once decoded it counts as on screen: the previous asset's held
    * frame goes, so a stalled video never leaves the last asset's picture up. */
   posterSrc?: string
+  /** An official web player for this item (Pinterest), drawn over the picture,
+   * which stays underneath as its cover: a player that shows nothing leaves
+   * the cover. `label` names the frame for assistive technology. */
+  embed?: { src: string; label: string }
   /** Failure wording for a source that is not a library file (see ViewerFailure). */
   failure?: ViewerFailure
   /** A standing note about what is shown, drawn above the zoom bar and outside
@@ -332,8 +342,13 @@ function ImageViewerInner({ viewerKey, holding, onDisplayed, onHoldable, onGone,
   }, [])
   const tr = (text: string) => translate(text, language)
   const fitHeight = fitBox ? fitBox.height : size.height - FIT_PAD_TOP * 2
-  const fitScale = Math.max(.01, Math.min((size.width - 48) / usedWidth, fitHeight / usedHeight, 1))
+  const fitScale = embed
+    ? embedFitScale(usedWidth, usedHeight, size.width - 48, fitHeight)
+    : Math.max(.01, Math.min((size.width - 48) / usedWidth, fitHeight / usedHeight, 1))
   const scale = manualScale ?? fitScale
+  // The player's card is the media box plus its caption; the two are placed as one.
+  const player = embed ? embedLayout(usedWidth * scale, usedHeight * scale) : null
+  const caption = player?.caption ?? 0
   // A sliver (2px or less on a side) is shown like any picture but is not worth handing on (see onGone).
   const boxHoldable = usedWidth * scale > 2 && usedHeight * scale > 2
   // Zooming a shown sliver in (or a picture out) changes whether it is worth
@@ -371,13 +386,14 @@ function ImageViewerInner({ viewerKey, holding, onDisplayed, onHoldable, onGone,
   const fitLift = manualScale === null ? fitBox?.lift ?? 0 : 0
   const clampPan = (x: number, y: number, zoom = scale) => {
     const maxX = Math.max(0, (usedWidth * zoom - size.width) / 2)
-    const maxY = Math.max(0, (usedHeight * zoom - size.height) / 2)
+    const extra = embed ? embedLayout(usedWidth * zoom, usedHeight * zoom).caption : 0
+    const maxY = Math.max(0, (usedHeight * zoom + extra - size.height) / 2)
     return { x: Math.max(-maxX, Math.min(maxX, x)), y: Math.max(-maxY, Math.min(maxY, y)) }
   }
   const renderedPan = clampPan(pan.x, pan.y)
   // fitLift is a signed y-offset (negative = up): add it after the -50%
   // centering so fit mode rests 16px from the top and reserve from the bottom.
-  const mediaTransform = `translate(-50%, calc(-50% + ${fitLift}px)) translate(${renderedPan.x}px, ${renderedPan.y}px)`
+  const mediaTransform = `translate(-50%, calc(-50% + ${fitLift - caption / 2}px)) translate(${renderedPan.x}px, ${renderedPan.y}px)`
   const fit = () => { setManualScale(null); setPan({ x: 0, y: 0 }) }
   const zoomTo = (next: number, point = { x: 0, y: 0 }) => {
     const zoom = Math.min(4, Math.max(.05, next))
@@ -489,7 +505,44 @@ function ImageViewerInner({ viewerKey, holding, onDisplayed, onHoldable, onGone,
     if (originalLoader.current) originalLoader.current.src = ""
     originalLoader.current = null
   }, [])
-  const pannable = usedWidth * scale > size.width || usedHeight * scale > size.height
+  const pannable = usedWidth * scale > size.width || usedHeight * scale + caption > size.height
+  const embedRef = useRef<HTMLIFrameElement>(null)
+  const embedSrc = embed?.src || ""
+  const coverShown = layer === "image"
+  const [embedDue, setEmbedDue] = useState(false)
+  const [embedLoaded, setEmbedLoaded] = useState(false)
+  useEffect(() => {
+    if (!embedSrc || !coverShown) return
+    const timer = window.setTimeout(() => setEmbedDue(true), EMBED_DELAY_MS)
+    return () => window.clearTimeout(timer)
+  }, [embedSrc, coverShown])
+  // A click in the player moves the keyboard into its page, where the viewer's
+  // keys (arrows, zoom, Esc) are not heard: take it back. Tab only passes
+  // through the page on its way to the next control and is left alone. (What
+  // happens in the page never reaches this document, not even as :hover.)
+  useEffect(() => {
+    if (!embedDue) return
+    let tabAt = -Infinity
+    const onKey = (event: KeyboardEvent) => { if (event.key === "Tab") tabAt = event.timeStamp }
+    const onBlur = (event: FocusEvent) => {
+      if (event.timeStamp - tabAt < TAB_PASS_MS) return
+      window.setTimeout(() => {
+        const frame = embedRef.current
+        if (!frame || document.activeElement !== frame) return
+        frame.blur()
+        window.focus()
+      }, 0)
+    }
+    window.addEventListener("keydown", onKey, true)
+    window.addEventListener("blur", onBlur)
+    return () => {
+      window.removeEventListener("keydown", onKey, true)
+      window.removeEventListener("blur", onBlur)
+    }
+  }, [embedDue])
+  // Under the player the cover takes the card's corners and stays inside its
+  // hairline edge, so nothing of it shows around the card.
+  const coverClip = player && embedLoaded ? `inset(${EMBED_EDGE * player.zoom}px round ${EMBED_CORNER_RADIUS * player.zoom}px)` : undefined
   return <div className="viewer-body" onPointerMove={revealControls}>
     <div ref={stage} className={`viewer-stage ${pannable ? "pannable" : ""} ${dragging ? "dragging" : ""}`} aria-label={tr("素材预览")}
       onDoubleClick={event => {
@@ -549,7 +602,15 @@ function ImageViewerInner({ viewerKey, holding, onDisplayed, onHoldable, onGone,
                 const element = event.currentTarget
                 element.decode().then(() => { if (mounted.current && element === thumbRef.current) flushSync(() => setUnderlayDone(true)) }, () => {})
               }} src={thumbSrc} srcSet={thumbSrcSet || undefined} sizes={thumbSizes || undefined} alt="" draggable={false} aria-hidden="true" referrerPolicy="no-referrer" style={{ width: usedWidth * scale, height: usedHeight * scale, transform: mediaTransform, objectFit: "contain", visibility: sizeKnown && underlayDone ? "visible" : "hidden" }} />}
-              <img ref={imageRef} className="viewer-image" src={displaySrc} alt="" draggable={false} referrerPolicy="no-referrer" onLoad={event => onImageLoad(event.currentTarget)} onError={() => setMediaError(true)} style={{ width: usedWidth * scale, height: usedHeight * scale, transform: mediaTransform, objectFit: "contain", visibility: imageShown ? "visible" : "hidden" }} />
+              <img ref={imageRef} className="viewer-image" src={displaySrc} alt="" draggable={false} referrerPolicy="no-referrer" onLoad={event => onImageLoad(event.currentTarget)} onError={() => setMediaError(true)} style={{ width: usedWidth * scale, height: usedHeight * scale, transform: mediaTransform, objectFit: "contain", clipPath: coverClip, visibility: imageShown ? "visible" : "hidden" }} />
+              {embedDue && player && <iframe ref={embedRef} className="viewer-embed" src={embedSrc} aria-label={embed?.label} referrerPolicy="no-referrer" scrolling="no"
+                // Its links open outside; it may not navigate this page. credentialless:
+                // the page starts from empty storage, never from a Pinterest sign-in.
+                // (A boolean for React: "" would drop the attribute.)
+                sandbox="allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox" {...{ credentialless: true }}
+                onLoad={() => setEmbedLoaded(true)}
+                style={{ width: player.width, height: player.height, visibility: embedLoaded ? "visible" : "hidden",
+                  transform: `translate(${renderedPan.x - usedWidth * scale / 2}px, ${renderedPan.y + fitLift - (usedHeight * scale + caption) / 2}px) scale(${player.zoom})` }} />}
             </>
             : <div className="viewer-image" style={{ width: usedWidth * scale, height: usedHeight * scale, transform: mediaTransform }} />}
     </div>

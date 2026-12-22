@@ -9,8 +9,8 @@
 // video badge in the grid; in the viewer a Pin with a video address plays it
 // (native controls, loop, autoplay, the cover as poster), paging to it from an
 // image Pin lets the decoded poster take over before the first frame, one
-// without an address shows its cover and the note that it plays only on
-// Pinterest (fit only: any zoom hides the note), and a failing address says so
+// without an address on this private board shows its cover and the note that it
+// plays only on Pinterest (no embedded player; fit only: any zoom hides the note), and a failing address says so
 // without an empty button, the library's "file not found" wording or its HEAD
 // probe. The playable address is a same-origin fixture imported into the
 // temporary library (CSP media-src 'self').
@@ -117,7 +117,8 @@ function pinterestBrowseSource({ videoAssetId, videoUrl }) {
     const videoPins = [
       videoPin('v0', 'Video plays', 'video', { url: videoUrl, kind: 'mp4', width: 1080, height: 1542, duration_ms: 1000 }),
       { ...videoPin('v1', 'Image between', 'image', null), lead_media_type: 'image', video_cover_url: '' },
-      videoPin('v2', 'Video elsewhere', 'video', null),
+      // A real-looking id: on a public board it would get Pinterest's player (pinterest-embed flow).
+      videoPin('9000000000002', 'Video elsewhere', 'video', null),
       videoPin('v3', 'Video gone', 'multiple_videos', { url: missingVideoUrl, kind: 'mp4', width: 1080, height: 1542, duration_ms: 1000 }),
     ];
     const boards = [
@@ -505,6 +506,7 @@ function pinterestBrowseSource({ videoAssetId, videoUrl }) {
     const noticeText = () => q('.image-viewer .viewer-notice')?.textContent.trim() || '';
     await waitFor(() => /3 \\/ 4/.test(toolbarTitle()) && noticeText() === '此视频只能在 Pinterest 中播放。', 'cover Pin shows the note');
     if (stageVideo()) throw new Error('a Pin without a video address got a <video>');
+    if (q('iframe')) throw new Error('a private board\\'s Pin got the public player');
     const cover = q('.image-viewer .viewer-stage img.viewer-image');
     if (!cover || cover.getAttribute('src') !== image) throw new Error('cover Pin does not show its cover: ' + cover?.getAttribute('src'));
     await waitFor(() => getComputedStyle(cover).visibility === 'visible' && cover.getBoundingClientRect().height > 0, 'cover shown');
