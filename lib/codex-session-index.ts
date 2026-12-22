@@ -70,7 +70,9 @@ const UUID_SESSION_RE = /([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\.jsonl$/i
 export const MAX_CODEX_SESSION_EVENT_LINE_BYTES = 192 * 1024 * 1024;
 
 export interface CodexSessionIndex {
-  scan(): Promise<CodexSessionScanResult>;
+  /** `shouldContinue` is read between chunks, so a scan over gigabytes of
+   * sessions stops at once; the next scan resumes where this one stopped. */
+  scan(options?: { shouldContinue?: () => boolean }): Promise<CodexSessionScanResult>;
   /** Warm the thread-history cache for the given tasks (async, yields the
    * event loop between threads); metadataForTask afterwards reads only cache. */
   prefetchThreadHistory(requests: CodexThreadHistoryThreadRequest[]): Promise<void>;
@@ -86,13 +88,14 @@ export function createCodexSessionIndex({ sessionsDir, threadHistory }: { sessio
   const states = new Map<string, SessionState>();
   const pending = new Map<string, CodexSessionImageEvent>();
 
-  async function scan(): Promise<CodexSessionScanResult> {
+  async function scan({ shouldContinue = () => true }: { shouldContinue?: () => boolean } = {}): Promise<CodexSessionScanResult> {
     const files = await walkJsonlFiles(root);
     const live = new Set(files);
     let changedFiles = 0;
     let bytesRead = 0;
 
     for (const filePath of files) {
+      if (!shouldContinue()) break;
       let info: Stats;
       try { info = await stat(filePath); } catch { continue; }
       if (!info.isFile()) continue;
@@ -106,7 +109,7 @@ export function createCodexSessionIndex({ sessionsDir, threadHistory }: { sessio
         states.set(filePath, state);
       }
       if (info.size > state.offset) {
-        const read = await scanSessionAppend(state, info, pending);
+        const read = await scanSessionAppend(state, info, pending, shouldContinue);
         if (read > 0) changedFiles += 1;
         bytesRead += read;
       }
@@ -226,7 +229,7 @@ export function createCodexSessionIndex({ sessionsDir, threadHistory }: { sessio
   return { scan, prefetchThreadHistory, metadataForTask, pendingResults, acknowledgeResult, loadResult, reset };
 }
 
-async function scanSessionAppend(state: SessionState, info: Stats, pending: Map<string, CodexSessionImageEvent>): Promise<number> {
+async function scanSessionAppend(state: SessionState, info: Stats, pending: Map<string, CodexSessionImageEvent>, shouldContinue: () => boolean): Promise<number> {
   const start = state.offset;
   let bytesRead = 0;
   let absoluteOffset = start;
@@ -250,6 +253,10 @@ async function scanSessionAppend(state: SessionState, info: Stats, pending: Map<
       chunkOffset = newline + 1;
     }
     absoluteOffset += bytes.length;
+    // The partial line and the offset always describe the same byte, so a scan
+    // stopped here resumes without re-reading or skipping anything.
+    state.offset = absoluteOffset;
+    if (!shouldContinue()) return bytesRead;
   }
   state.offset = info.size;
   return bytesRead;

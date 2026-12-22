@@ -390,6 +390,57 @@ test("discovery does not report a watcher for a missing sessions root and follow
   assert.equal(discovery.status().watching, false, "a stopped discovery does not re-arm on a direct scan");
 });
 
+// The runtime waits for the first scan before it releases the library, and that
+// scan reads two weeks of Codex sessions: a stop has to reach into the file.
+test("a discovery scan told to stop leaves the file it was reading and keeps no result for it", async () => {
+  const root = await mkdtemp(join(tmpdir(), "mosa-cowart-discovery-cut-"));
+  deferTestPathRemoval(root, { recursive: true, force: true });
+  const sessionsDir = join(root, "sessions");
+  const project = join(root, "project");
+  await Promise.all([writeCanvasMarker(project), mkdir(sessionsDir, { recursive: true })]);
+  const launch = JSON.stringify({ type: "response_item", payload: { type: "mcp_tool_call", name: "mcp__cowart_mcp__render_cowart_canvas_widget", arguments: JSON.stringify({ projectDir: project }) } });
+  await writeFile(join(sessionsDir, "long.jsonl"), `${launch}\n${"{}\n".repeat(5_000)}`);
+
+  const cache = new Map();
+  let checks = 0;
+  const cut = await discoverCowartProjectsFromCodexSessions({ sessionsDir, fullScan: true, cache, shouldContinue: () => (checks += 1) <= 10 });
+  assert.deepEqual(cut, []);
+  assert.equal(cache.size, 0, "a half-read session is read again next time");
+  assert.ok(checks < 20, `the scan went on for ${checks} checks after it was told to stop`);
+
+  const whole = await discoverCowartProjectsFromCodexSessions({ sessionsDir, fullScan: true, cache });
+  assert.deepEqual(whole.map((entry) => entry.projectDir), [await realpath(project)]);
+});
+
+for (const how of ["stop()", "the runtime's signal"]) {
+  test(`${how} during the first scan drops its findings and arms nothing`, async (t) => {
+    const root = await mkdtemp(join(tmpdir(), "mosa-cowart-discovery-abort-"));
+    deferTestPathRemoval(root, { recursive: true, force: true });
+    const sessionsDir = join(root, "sessions");
+    const project = join(root, "project");
+    await Promise.all([writeCanvasMarker(project), mkdir(sessionsDir, { recursive: true })]);
+    await writeSession(join(sessionsDir, "native.jsonl"), project, {
+      type: "mcp_tool_call",
+      name: "mcp__cowart_mcp__render_cowart_canvas_widget",
+      arguments: JSON.stringify({ projectDir: project }),
+    });
+    const abort = new AbortController();
+    const added = [];
+    const discovery = createCowartCanvasDiscovery({ sessionsDir, signal: abort.signal, onDiscover: async ({ projectDir }) => { added.push(projectDir); return {}; }, debounceMs: 10, pollIntervalMs: 60_000 });
+    t.after(() => discovery.stop());
+
+    const starting = discovery.start();
+    if (how === "stop()") discovery.stop();
+    else abort.abort();
+    const status = await starting;
+    assert.deepEqual(added, [], "no project is added while the runtime shuts down");
+    assert.equal(status.enabled, false);
+    assert.equal(status.polling, false);
+    assert.equal(status.watching, false);
+    assert.equal(status.lastError, null, "stopping is not a scan failure");
+  });
+}
+
 test("stopping discovery during its first scan leaves nothing armed", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "mosa-cowart-discovery-stop-"));
   deferTestPathRemoval(root, { recursive: true, force: true });

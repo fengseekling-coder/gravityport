@@ -14,7 +14,7 @@ interface Discovery { start(): Promise<DiscoveryStatus>; stop(): void; reconcile
 export function createCowartCanvasDiscovery(options: {
   onDiscover?: (input: { projectDir: string; discoveredBy: string; discoveredAt: string }) => Promise<unknown>;
   sessionsDir?: string; managerDir?: string; dedicatedCanvasDir?: string;
-  knownProjectDirs?: () => string[]; debounceMs?: number; pollIntervalMs?: number; lookbackDays?: number; watchImpl?: WatchImpl;
+  knownProjectDirs?: () => string[]; debounceMs?: number; pollIntervalMs?: number; lookbackDays?: number; signal?: AbortSignal; watchImpl?: WatchImpl;
 } = {}): Discovery {
   if (typeof options.onDiscover !== "function") throw new Error("Cowart canvas discovery requires an onDiscover callback.");
   const { codexSessionsDir: sessionsDir } = resolveSourceLocations({
@@ -33,17 +33,25 @@ export function createCowartCanvasDiscovery(options: {
   const sessionWatch = createDirectoryWatch(sessionsDir, (_event, fileName) => { const changedPath = fileName == null ? "" : String(fileName); scheduleReconcile(changedPath.endsWith(".jsonl") ? changedPath : undefined); }, { watchImpl: options.watchImpl });
   let poller: ReturnType<typeof setInterval> | null = null; let timer: ReturnType<typeof setTimeout> | null = null;
   let running = false; let reconciling = false; let reconcileAgain = false; let initialScan = true;
+  // stop() ends the scan in flight, not only the next one: the first scan reads
+  // two weeks of Codex sessions, which can be gigabytes, and the runtime waits
+  // for it before it releases the library.
+  let stopCount = 0;
   const state: Omit<DiscoveryStatus, "watching" | "polling"> = { sessionsDir, enabled: false, lastScanAt: null, lastDiscoveredAt: null, lastDiscoveredCount: 0, totalDiscovered: 0, candidateCount: 0, lastError: null, lastErrorCode: null };
 
   async function reconcile(): Promise<DiscoveryResult> {
     if (reconciling) { reconcileAgain = true; return { discovered: [], candidates: [], queued: true }; }
     reconciling = true;
+    const stopCountAtStart = stopCount;
+    const shouldContinue = () => stopCount === stopCountAtStart && !options.signal?.aborted;
     try {
-      const candidates = await discoverCowartProjectsFromCodexSessions({ sessionsDir, lookbackDays, cache, dirtySessionPaths, fullScan: initialScan });
+      const candidates = await discoverCowartProjectsFromCodexSessions({ sessionsDir, lookbackDays, cache, dirtySessionPaths, fullScan: initialScan, shouldContinue });
+      if (!shouldContinue()) { reconcileAgain = false; return { discovered: [], candidates: [], queued: false }; }
       initialScan = false; dirtySessionPaths.clear(); state.candidateCount = candidates.length;
       const known = new Set(knownProjectDirs().filter(Boolean).map((v) => resolve(v)));
       const discovered: unknown[] = []; let discoveryError: { message: string; code: string | null } | null = null;
       for (const candidate of candidates) {
+        if (!shouldContinue()) break;
         if (known.has(candidate.projectDir)) continue;
         if (managerDir && candidate.projectDir === managerDir) continue;
         if (dedicatedCanvasDir && candidate.canvasDir === dedicatedCanvasDir) continue;
@@ -67,11 +75,12 @@ export function createCowartCanvasDiscovery(options: {
     running = true;
     try { await reconcile(); } catch (error) { running = false; sessionWatch.close(); throw error; }
     // stop() during the first scan wins: nothing is armed afterwards.
+    if (options.signal?.aborted) stop();
     if (!running) return status();
     sessionWatch.ensure();
     poller = setInterval(() => reconcile().catch(() => {}), pollIntervalMs); state.enabled = true; return status();
   }
-  function stop(): void { running = false; if (timer) clearTimeout(timer); timer = null; if (poller) clearInterval(poller); poller = null; sessionWatch.close(); state.enabled = false; }
+  function stop(): void { stopCount += 1; running = false; if (timer) clearTimeout(timer); timer = null; if (poller) clearInterval(poller); poller = null; sessionWatch.close(); state.enabled = false; }
   function status(): DiscoveryStatus { return { ...state, watching: sessionWatch.watching, polling: Boolean(poller) }; }
   return { start, stop, reconcile, scheduleReconcile, status };
 }
@@ -79,6 +88,8 @@ export function createCowartCanvasDiscovery(options: {
 export async function discoverCowartProjectsFromCodexSessions(options: {
   sessionsDir?: string; lookbackDays?: number; cache?: Map<string, { mtimeMs: number; size: number; projectDirs: string[] }>;
   dirtySessionPaths?: Set<string> | string[]; fullScan?: boolean;
+  /** Read between lines; once false the scan returns what it has, and the file being read is not cached. */
+  shouldContinue?: () => boolean;
 } = {}): Promise<Candidate[]> {
   const { codexSessionsDir: sessionsDir } = resolveSourceLocations({
     overrides: { codexSessionsDir: options.sessionsDir },
@@ -88,8 +99,10 @@ export async function discoverCowartProjectsFromCodexSessions(options: {
   const dirtyPaths = new Set([...(options.dirtySessionPaths || [])].map((v) => resolve(v)));
   const sessionPaths = new Set(await recentSessionPaths(sessionsDir, lookbackDays, options.fullScan === true));
   for (const filePath of options.dirtySessionPaths || []) { if (isSafeChildPath(sessionsDir, filePath) && String(filePath).endsWith(".jsonl")) sessionPaths.add(resolve(filePath)); }
+  const shouldContinue = options.shouldContinue || (() => true);
   const candidatesByProject = new Map<string, Candidate>();
   for (const sessionPath of sessionPaths) {
+    if (!shouldContinue()) break;
     let details; try { details = await stat(sessionPath); } catch { continue; }
     if (!details.isFile()) continue;
     const cutoff = Date.now() - lookbackDays * 24 * 60 * 60 * 1000;
@@ -100,7 +113,8 @@ export async function discoverCowartProjectsFromCodexSessions(options: {
       // Task 436 C: a session file that cannot be read (mid-write, missing
       // permissions) skips only itself — no cache entry, so the next round
       // retries it while the rest of this round carries on.
-      try { projectDirs = await projectDirsFromSession(sessionPath); } catch { continue; }
+      try { projectDirs = await projectDirsFromSession(sessionPath, shouldContinue); } catch { continue; }
+      if (!shouldContinue()) break;
       cache.set(sessionPath, { mtimeMs: details.mtimeMs, size: details.size, projectDirs });
     }
     for (const requestedProjectDir of projectDirs) {
@@ -113,12 +127,14 @@ export async function discoverCowartProjectsFromCodexSessions(options: {
   return [...candidatesByProject.values()].sort((l, r) => l.lastSeenAt.localeCompare(r.lastSeenAt));
 }
 
-async function projectDirsFromSession(sessionPath: string): Promise<string[]> {
+async function projectDirsFromSession(sessionPath: string, shouldContinue: () => boolean): Promise<string[]> {
   const contextDirs = new Set<string>(); const explicitDirs = new Set<string>(); let openedDefaultCanvas = false;
   // Task 436 C: stream the session line by line instead of loading the whole
   // file into memory; the per-line judgment below is unchanged.
-  const reader = createInterface({ input: createReadStream(sessionPath, "utf8"), crlfDelay: Infinity });
+  const input = createReadStream(sessionPath, "utf8");
+  const reader = createInterface({ input, crlfDelay: Infinity });
   for await (const line of reader) {
+    if (!shouldContinue()) break;
     if (!line.trim()) continue; let event: Record<string, unknown>; try { event = JSON.parse(line); } catch { continue; }
     if (event?.type === "turn_context" && isAbsoluteString((event.payload as Record<string, unknown>)?.cwd)) { contextDirs.add(resolve((event.payload as Record<string, unknown>).cwd as string)); continue; }
     if (event?.type !== "response_item") continue;
@@ -126,6 +142,8 @@ async function projectDirsFromSession(sessionPath: string): Promise<string[]> {
     if (!call.opened) continue; openedDefaultCanvas = true;
     for (const projectDir of call.projectDirs) explicitDirs.add(resolve(projectDir));
   }
+  // Leaving the loop early closes the reader but not the file under it.
+  input.destroy();
   if (!openedDefaultCanvas) return [];
   return explicitDirs.size > 0 ? [...explicitDirs] : [...contextDirs];
 }

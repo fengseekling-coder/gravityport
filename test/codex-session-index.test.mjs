@@ -53,6 +53,42 @@ test("Codex session index reads only appended JSONL bytes after the initial scan
   assert.equal(third.bytesRead, 0);
 });
 
+// Quitting or reopening the App waits for the scan in flight, and the first one
+// reads every Codex session on the machine, which can be gigabytes.
+test("Codex session index stops inside a file and resumes without skipping or repeating a byte", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "mosa-codex-session-stop-"));
+  deferTestPathRemoval(root, { recursive: true, force: true });
+  const sessionsDir = join(root, "sessions");
+  const taskId = "019f776f-f6d5-7692-b9e5-dd280fc09f59";
+  await mkdir(sessionsDir, { recursive: true });
+  // Lines longer than one read chunk, so the scan also stops inside a line.
+  const filler = JSON.stringify({ type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: "x".repeat(100_000) }] } });
+  const prompt = JSON.stringify({ type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: "Generate a paper boat." }] } });
+  const image = JSON.stringify({ type: "response_item", timestamp: "2026-09-12T20:01:00.000Z", payload: { type: "image_generation_call", id: "ig_resumed", status: "generating", revised_prompt: "A paper boat.", result: PNG_1X1.toString("base64") } });
+  const content = [filler, filler, filler, prompt, filler, image].join("\n") + "\n";
+  await writeFile(join(sessionsDir, `rollout-test-${taskId}.jsonl`), content);
+  await writeFile(join(sessionsDir, "rollout-test-019f776f-f6d5-7692-b9e5-dd280fc09f60.jsonl"), `${filler}\n`);
+
+  const index = createCodexSessionIndex({ sessionsDir });
+  let total = 0;
+  let scans = 0;
+  let largest = 0;
+  for (; scans < 100; scans += 1) {
+    let checks = 0;
+    const { bytesRead } = await index.scan({ shouldContinue: () => (checks += 1) <= 2 });
+    if (bytesRead === 0) break;
+    total += bytesRead;
+    largest = Math.max(largest, bytesRead);
+  }
+  const rest = await index.scan();
+  assert.ok(scans > 3, `one scan was cut into ${scans}`);
+  assert.ok(largest < Buffer.byteLength(content) / 2, `a stopped scan still read ${largest} bytes`);
+  assert.equal(total + rest.bytesRead, Buffer.byteLength(content) + Buffer.byteLength(filler) + 1);
+  assert.equal(index.metadataForTask(taskId).fallback.prompt, "Generate a paper boat.");
+  assert.equal(index.pendingResults().length, 1);
+  assert.equal(await index.loadResult(index.pendingResults()[0]), PNG_1X1.toString("base64"));
+});
+
 test("Codex session index merges duplicate call/end surfaces by call id", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "mosa-codex-session-merge-"));
   deferTestPathRemoval(root, { recursive: true, force: true });
