@@ -559,22 +559,32 @@ function scenes(config) {
         const id = await selectCard(pick, "sliver card " + edgeName + " " + from);
         await sleep(1700); /* e2e-sleep: waits out the 1.5s anchor hold so the user takeover is a fresh gesture */
         await takeOver();
-        // Leave 10px of the selected card in view, at the bottom or the top
+        // Leave a sliver of the selected card in view, at the bottom or the top
         // edge; read again after each move (late size changes shift cards).
-        let shown = -1;
-        for (let attempt = 0; attempt < 6; attempt += 1) {
-          const el = realCard(id);
-          if (!el) break;
-          const r = el.getBoundingClientRect();
-          shown = visibleShare(r);
-          if (shown > 4 && shown < 20) break;
-          const g = grid();
-          g.scrollTop += edgeName === "bottom" ? r.top - (gTop() + g.clientHeight - 10) : r.bottom - gTop() - 10;
-          await frames(3);
-          await layoutSettled("sliver scroll");
+        // startGesture() is not for this: its nudges only scroll down, and a
+        // few of them bring a bottom sliver past the 48px that make it a real
+        // share. A pick that is ambiguous here takes the next sliver size, all
+        // of them well under that share.
+        const shownNow = () => { const el = realCard(id); return el ? visibleShare(el.getBoundingClientRect()) : -1; };
+        const showSliver = async (want) => {
+          for (let attempt = 0; attempt < 6 && Math.abs(shownNow() - want) > 2; attempt += 1) {
+            const el = realCard(id);
+            if (!el) break;
+            const r = el.getBoundingClientRect();
+            const g = grid();
+            g.scrollTop += edgeName === "bottom" ? r.top - (gTop() + g.clientHeight - want) : r.bottom - gTop() - want;
+            await frames(3);
+            await layoutSettled("sliver scroll");
+          }
+        };
+        let before = null;
+        for (const want of [10, 14, 18, 22, 26, 30, 34, 38]) {
+          await showSliver(want);
+          before = anchorNow();
+          if (!before.ambiguous && before.kind !== "none") break;
         }
-        check(shown > 4 && shown < 20, "sliver " + edgeName + " " + from + ": the selected card shows " + Math.round(shown) + "px, want a sliver");
-        const before = await startGesture();
+        const shown = shownNow();
+        check(shown > 4 && shown < 44, "sliver " + edgeName + " " + from + ": the selected card shows " + Math.round(shown) + "px, want a sliver");
         check(before.kind === "top-edge" && before.id !== id, "sliver " + edgeName + " " + from + "->" + to + ": a " + before.kind + " anchor " + JSON.stringify(before) + " instead of the top-edge card");
         await setColumns(to);
         log.sliver.push(verifyLanding("sliver " + edgeName + " " + from + "->" + to, before));
