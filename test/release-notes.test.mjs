@@ -57,6 +57,17 @@ describe("readReleaseNotes", () => {
     assert.ok(Array.isArray(data.releases) && data.releases.length > 0);
   });
 
+  it("keeps the newest version within the 3000 characters the update manifest carries", () => {
+    // prepare-desktop-release-manifest.mjs and desktop/update-service.mjs cut the text there without an error.
+    const data = readReleaseNotes(repoNotesPath);
+    const { version } = data.releases[0];
+    const entry = notesForVersion(data, version);
+    for (const lang of ["zh", "en"]) {
+      const { length } = formatManifestNotes(entry[lang], lang).trim();
+      assert.ok(length <= 3000, `${version} ${lang} notes have ${length} characters`);
+    }
+  });
+
   it("accepts a well-formed fixture", async () => {
     const path = await fixturePath(validData);
     const data = readReleaseNotes(path);

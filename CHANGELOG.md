@@ -2,6 +2,25 @@
 
 This file records user-visible changes. Internal deployment notes, local paths, and development handoffs are intentionally not tracked in the public repository.
 
+## 0.3.22 — 2026-12-22 / Preview
+
+### Desktop
+
+- GravityPort is licensed under the Apache License 2.0. NOTICE carries the copyright line, and the README states that the name and logo are not covered by the license.
+- Pinterest: first connections are open. A business account shows its boards and Pins; the Settings page explains that a personal account can be converted for free. Video Pins play in Pinterest's official embedded player inside the viewer, which only plays public Pins: for a Pin on a secret board the public Pin it was saved from is played when Pinterest reports one, otherwise the cover is shown with a note. The embedded frame is limited to that one Pinterest page, and its links open in the browser. Arrow keys select a Pin and Return opens it, the desktop app copies the image, multi-image Pins show their count, and board columns are balanced by image height.
+- Library reads for paging, groups, stacks, version history and generation history run in a resident read-only worker, and the background thumbnail queue no longer scans the whole library, so image loading and other actions no longer stall in large libraries.
+- Stacks are reordered with sparse order keys and a relative move, so a drag works before every page has loaded once the dragged members are loaded. Changes from other windows are merged without moving the reading position, and inside a stack the sort menu shows Custom order.
+- Batch actions carry the identity of each picked asset and the view it was picked in, and the server checks both before writing, so a changed stack cover or a moved asset can no longer redirect an action. The green outline marks only assets the user picked; the first asset is still described in the inspector but is no longer outlined, copied, cut or dragged.
+- Import accepts JFIF, JPE and SVGZ images and MOV files with the legacy QuickTime layout or a compressed index. Audio-only MP4 files are refused, and SVG files with a document type declaration or a long leading comment are recognized. Media types are corrected once in libraries whose path made videos look like images.
+- Small SVGs are rasterized at each target size and the viewer shows the vector original. Videos that cannot be played are labelled Preview unavailable. WebM and MKV files get their dimensions and duration with their poster, and replacing a video discards the previous poster and measurements.
+- Group exports keep Unicode file names and shorten those over the length limit, a cancelled export is reported as cancelled, and an SVGZ original is exported unchanged.
+- Favorites and Inbox no longer count assets that only have a star rating.
+- Show in Library finds the stack an asset is currently in, copying a Pinterest image clears an earlier cut, the latest of several quick copies wins, Shift selection follows its starting asset, and the version tree is shown again after the selection is cleared.
+
+### MCP launcher
+
+- `gravityport-mcp` 0.3.22 is licensed under the Apache License 2.0. The library server labels HEIC, HEIF, TIFF and MKV files correctly in lists and search results.
+
 ## 0.3.21 — 2026-12-12 / Preview
 
 ### Desktop
