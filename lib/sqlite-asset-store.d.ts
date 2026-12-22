@@ -200,10 +200,7 @@ export interface SqliteAssetStore {
     projectId: string,
     assetIds: string[],
     targetAssetId: string,
-    options?: TargetOptions & {
-      targetStackId?: string;
-      placeBefore?: { assetId: string; anchorIds: string[] };
-    },
+    options?: TargetOptions,
   ): Promise<{
     outOfScopeIds?: string[];
     mode: "joined" | "created" | "noop";

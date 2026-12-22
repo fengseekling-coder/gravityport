@@ -198,13 +198,10 @@ export async function dropAssetsOnCard(
   ids: string[],
   targetAssetId: string,
   scope?: GalleryScope,
-  /** `targetStackId`: the stack the target must still be in, once an earlier
-   *  write settled it. `placeBefore`: where a member sent out of order goes. */
-  options: { targetStackId?: string; placeBefore?: { assetId: string; anchorIds: string[] } } = {},
 ): Promise<StackDropResult> {
   return requestJson<StackDropResult>("/api/asset-stacks/drop", {
     method: "POST",
-    body: { projectId: project, assetIds: ids, targetAssetId, ...options, scope: wireScope(scope) },
+    body: { projectId: project, assetIds: ids, targetAssetId, scope: wireScope(scope) },
   });
 }
 

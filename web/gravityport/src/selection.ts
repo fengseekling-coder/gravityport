@@ -117,7 +117,7 @@ export function viewerPicture(
   if (!key || !now) return { pinned: null }
   const picked = busy || selection.keys.length > 0 || selection.focus !== "" || kept?.intent !== intent
   // A batch picked before the viewer opened counts as a pick, too.
-  const stay = { pinned: kept ?? { id: shown, key, intent: selection.keys.length ? -1 : intent } }
+  const stay = { pinned: kept ?? { id: shown, key, intent: selection.keys.length > 1 ? -1 : intent } }
   if (held || (kept && picked)) return stay
   if (now === key) return { pinned: null, ...(kept && { restore: key }) }
   return parseKey(now).kind === "stack" ? stay : { pinned: null }

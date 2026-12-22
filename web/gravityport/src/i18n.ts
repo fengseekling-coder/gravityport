@@ -372,8 +372,6 @@ const english: Record<string, string> = {
   "素材已在此堆叠中": "Assets are already in this stack",
   "已将 {count} 个素材合并到堆叠「{name}」": "Merged {count} assets into stack “{name}”",
   "已将 {count} 个素材合并到堆叠": "Merged {count} assets into stack",
-  "已将 {count} 个素材合并到堆叠，{failed} 个无法合并": "Merged {count} assets into stack. {failed} couldn’t be merged.",
-  "无法合并堆叠": "Couldn’t merge stacks",
   "已重命名堆叠": "Renamed stack",
   "已解散堆叠，1 个素材已恢复为独立素材": "Dissolved stack. 1 asset is now separate.",
   "已解散堆叠，{count} 个素材已恢复为独立素材": "Dissolved stack. {count} assets are now separate.",

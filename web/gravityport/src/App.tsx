@@ -11,8 +11,7 @@ import { pinterestFormat, pinterestText } from "./pinterest-strings"
 import { canCopyPinterestImage, fetchPinterestStatus, type PinterestPin, type PinterestStatus } from "./pinterest-api"
 import { translate, type Language } from "./i18n"
 import { buildContextMenu, buildGroupMenu, buildLearningLibraryMenu, buildPinterestPinMenu, type MenuContext, type MenuEntry } from "./context-menus"
-import { createStack, removeAssetsFromStack, undoStackDrop, moveStackMembers, assignStackToGroup, restoreAssets, permanentlyDeleteAssets, emptyTrash, listStackMemberIds, listStackMemberPaths } from "./library-actions"
-import { dropSelection } from "./selection-drop"
+import { createStack, dropAssetsOnCard, removeAssetsFromStack, undoStackDrop, moveStackMembers, assignStackToGroup, restoreAssets, permanentlyDeleteAssets, emptyTrash, listStackMemberIds, listStackMemberPaths } from "./library-actions"
 import { planStackDropUndo, type StackDropUndoPlan } from "./stack-drop-undo"
 import { describeError, importFailureTail, messageForErrorCode, errorMessage } from "./error-messages"
 import {
@@ -136,6 +135,9 @@ const PROVIDER_LABELS: Record<string, string> = {
 
 // Task 146 card dragging.
 const CARD_DRAG_THRESHOLD_PX = 8
+/** A scroll this soon after a wheel turn is the user scrolling (smooth
+ *  scrolling included), not the list moving under a still pointer. */
+const CARD_DRAG_WHEEL_SCROLL_MS = 300
 const NATIVE_DRAG_MAX_FILES = 512
 
 // A press can end without this window seeing its release (released over
@@ -164,8 +166,8 @@ type CardDragGesture = CardDragFinish & {
    *  selection): the drag still hands off out of the window, but cannot
    *  reorder. Set once the user has been told. */
   reorderBlockedNoted?: boolean
-  /** The wheel moved the list since the pointer last did. */
-  scrolled?: boolean
+  /** When the wheel last turned: a scroll right after it is the user's own. */
+  wheeledAt?: number
   dragging: boolean
   /** True while a hand-off with stacks waits for their member paths. */
   awaitingPaths: boolean
@@ -658,6 +660,15 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     || schemaNoticeOpen
     || groupRename || groupDeleteConfirm || groupMerge || groupStats || stackRename || groupCreateWithSelection
     || stackDissolveConfirm || stackTrashConfirm || authorizationActive,
+  )
+  // A dialog is on screen: no key and no paste reaches what is behind it.
+  // Settings, the context menu and the announcement alert have their own flags.
+  const dialogUp = Boolean(
+    deleting || permanentDeleteIds || emptyTrashConfirm || renameNoticeOpen || schemaNoticeOpen || authorizationActive
+    || groupRename || groupDeleteConfirm || groupMerge || groupStats || stackRename || groupCreateWithSelection
+    || stackDissolveConfirm || stackTrashConfirm
+    || learningLibraryCreate || learningLibraryRename || learningLibraryDeleteConfirm
+    || (activeImportReview && !importReviewBlocked),
   )
   const [versions, setVersions] = useState<MosaVersionRow[] | null>(null)
   const [generationHistory, setGenerationHistory] = useState<MosaGenerationHistory | null>(null)
@@ -3111,12 +3122,12 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   // collapse the batch afterwards.
   const focusAsset = (id: string, list = assetsRef.current) => {
     if (!id) return
-    // The viewer already shows this picture: paging around to it, or opening it
-    // again from the inspector, must not turn it into the stack its card is now.
-    if (pinnedPictureRef.current?.id === id) return
     historyIntentRef.current += 1
     historySelectAbortRef.current?.abort()
     historySelectAbortRef.current = null
+    // The viewer already shows this picture: paging around to it, or opening it
+    // again from the inspector, must not turn it into the stack its card is now.
+    if (pinnedPictureRef.current?.id === id) return
     const index = list === assets ? cardIndex : indexCards(list, Boolean(stackId))
     const key = index.keyById.get(id)
     if (!key || (id === selectionRef.current.selected && key === selectionRef.current.focus)) return
@@ -3771,6 +3782,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
   const dropRef = useRef<CardDropTarget | null>(null)
   const sideDropRef = useRef<CardSideTarget | null>(null)
   const cardDragMoveRef = useRef<(event: PointerEvent) => void>(() => {})
+  const cardDragScrollRef = useRef<() => void>(() => {})
   const cardDragUpRef = useRef<(event: PointerEvent) => void>(() => {})
   const cardDragCancelRef = useRef<(drag: CardDragGesture) => void>(() => {})
   const cardDragFinishRef = useRef<(drop: CardDropTarget | null, side: CardSideTarget | null, gesture: CardDragFinish) => void>(() => {})
@@ -3963,13 +3975,19 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     }
     setCardDrop({ cardId, key: dropKey, placement: "before", mode: "stack-target" })
   }
+  const scheduleCardDragMove = (drag: CardDragGesture) => {
+    if (drag.frame === null) drag.frame = requestAnimationFrame(() => { drag.frame = null; flushCardDragMove(drag) })
+  }
+  cardDragScrollRef.current = () => {
+    const drag = cardDragRef.current
+    if (drag?.wheeledAt !== undefined && performance.now() - drag.wheeledAt < CARD_DRAG_WHEEL_SCROLL_MS) scheduleCardDragMove(drag)
+  }
   cardDragMoveRef.current = (event: PointerEvent) => {
     const drag = cardDragRef.current
     if (!drag || event.pointerId !== drag.pointerId) return
     if (primaryPressEnded(event)) { cancelCardDrag(drag); return }
     drag.lastX = event.clientX
     drag.lastY = event.clientY
-    drag.scrolled = false
     if (!drag.dragging) {
       if (Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) < CARD_DRAG_THRESHOLD_PX) return
       drag.dragging = true
@@ -3983,7 +4001,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     }
     if (handOffToNativeDrag(drag, event)) return
     event.preventDefault()
-    if (drag.frame === null) drag.frame = requestAnimationFrame(() => { drag.frame = null; flushCardDragMove(drag) })
+    scheduleCardDragMove(drag)
   }
   cardDragCancelRef.current = cancelCardDrag
   cardDragUpRef.current = (event: PointerEvent) => {
@@ -3991,7 +4009,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     if (!drag || event.pointerId !== drag.pointerId) return
     // A fast release can land before the coalesced frame runs: resolve the
     // latest pointer position synchronously so the drop target is never lost.
-    const settled = drag.frame === null && !drag.scrolled
+    const settled = drag.frame === null
     const aimed = dropRef.current
     const aimedSide = JSON.stringify(sideDropRef.current)
     if (drag.frame !== null) { cancelAnimationFrame(drag.frame); drag.frame = null }
@@ -3999,9 +4017,9 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     const completed = drag.dragging && !drag.awaitingPaths
     let drop = dropRef.current
     let side = sideDropRef.current
-    // Neither the pointer nor the wheel moved since the target was last
-    // resolved, yet another one sits under it now: the list changed, not the
-    // user's aim.
+    // Neither the pointer nor the user's scrolling has moved since the target
+    // was last resolved, yet another one sits under it now: the list changed,
+    // not the user's aim.
     const slipped = completed && settled && (aimed?.cardId !== drop?.cardId || aimedSide !== JSON.stringify(side))
     if (slipped) { drop = null; side = null }
     const gesture: CardDragFinish = drag
@@ -4022,7 +4040,8 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       const drag = cardDragRef.current
       if (drag) cardDragCancelRef.current(drag)
     }
-    const wheel = () => { if (cardDragRef.current) cardDragRef.current.scrolled = true }
+    const wheel = () => { if (cardDragRef.current) cardDragRef.current.wheeledAt = performance.now() }
+    const scroll = () => cardDragScrollRef.current()
     const click = (event: MouseEvent) => {
       // The browser fires a synthetic click after pointerup; a finished drag
       // must not turn it into "select the pressed card".
@@ -4041,6 +4060,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     window.addEventListener("pointercancel", cancel)
     window.addEventListener("blur", blur)
     window.addEventListener("wheel", wheel, { capture: true, passive: true })
+    window.addEventListener("scroll", scroll, { capture: true, passive: true })
     window.addEventListener("click", click, true)
     return () => {
       window.removeEventListener("pointermove", move)
@@ -4048,6 +4068,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       window.removeEventListener("pointercancel", cancel)
       window.removeEventListener("blur", blur)
       window.removeEventListener("wheel", wheel, true)
+      window.removeEventListener("scroll", scroll, true)
       window.removeEventListener("click", click, true)
       window.removeEventListener("pointerdown", press, true)
     }
@@ -4094,16 +4115,16 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     try {
       const { ids, scope } = await expandSelection(originProject, gesture.keys, gesture.scope)
       if (!scope || !ids.length || ids.includes(drop.cardId)) { notify("所选素材已不在当前视图"); scheduleSync(); return }
-      const result = await dropSelection(originProject, ids, drop.cardId, target.stack?.id, scope)
+      const targetStackId = target.stack?.id
+      const result = await dropAssetsOnCard(originProject, ids, drop.cardId,
+        targetStackId ? { ...scope, stackOf: { ...scope.stackOf, [drop.cardId]: targetStackId } } : scope)
       const skipped = result.outOfScopeIds?.length ?? 0
       if (result.mode === "noop" || !result.movedAssetIds.length) {
-        notify(result.failed ? withSkipped("无法合并堆叠", skipped) : skipped ? "所选素材已不在当前视图" : "素材已在此堆叠中")
+        notify(skipped ? "所选素材已不在当前视图" : "素材已在此堆叠中")
       } else {
         const movedCount = result.movedAssetIds.length
         let message = ""
-        if (result.failed) {
-          message = fillNamed("已将 {count} 个素材合并到堆叠，{failed} 个无法合并", { count: movedCount, failed: result.failed })
-        } else if (result.mode === "joined" && gesture.stackIds.length) {
+        if (result.mode === "joined" && gesture.stackIds.length) {
           message = result.stack?.name
             ? fillNamed("已将 {count} 个素材合并到堆叠「{name}」", { count: movedCount, name: result.stack.name })
             : fillNamed("已将 {count} 个素材合并到堆叠", { count: movedCount })
@@ -4239,23 +4260,18 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       activeIsEditable: isEditableTarget(document.activeElement),
       // The Pinterest view hides the gallery; its keydown ⌘A returns early
       // without preventDefault, so this menu path must refuse it too.
-      galleryIdle: !preview && !settings && !menu && !confirmOpen && !groupRename && !stackRename && !groupMerge && !groupCreateWithSelection && !groupStats
-        && !learningLibraryCreate && !learningLibraryRename && !renameNoticeOpen && !schemaNoticeOpen && !authorizationActive && !pinterestActive && !canvasOpen && !announcementAlertOpen,
+      galleryIdle: !preview && !settings && !menu && !dialogUp && !pinterestActive && !canvasOpen && !announcementAlertOpen,
       msSinceKeySelectAll: keySelectAllAtRef.current ? Date.now() - keySelectAllAtRef.current : null,
     })
     if (target === "text") document.execCommand("selectAll")
     else if (target === "gallery") void selectAllAcrossPages(0)
   }
   useEffect(() => {
-    // Task 384: the small dialogs join the overlay set for copy/cut and
-    // back/forward (the older galleryIdle list below never knew them). The
-    // viewer does not count: copying the image being viewed and back-closing
-    // the viewer stay live.
-    const overlaysUp = Boolean(menu || deleting || renameNoticeOpen || schemaNoticeOpen || authorizationActive || settings
-      || announcementAlertRef.current
-      || groupRename || stackRename || groupMerge || groupCreateWithSelection || groupDeleteConfirm || groupStats
-      || learningLibraryCreate || learningLibraryRename || learningLibraryDeleteConfirm
-      || stackDissolveConfirm || stackTrashConfirm || emptyTrashConfirm || permanentDeleteIds)
+    // The viewer does not count: copying the image being viewed and
+    // back-closing the viewer stay live. An open menu only takes over the keys
+    // it does not show itself (select all, paste and Delete are menu entries).
+    const modalUp = dialogUp || settings || announcementAlertRef.current
+    const overlaysUp = modalUp || Boolean(menu)
     // Back inside Pinterest (⌘[ / Alt+← / mouse side button) mirrors the
     // toolbar ‹ there: viewer → Pin grid → board list; at the board list it
     // falls through to the app history, exactly like that button.
@@ -4482,14 +4498,14 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       }
       if ((e.metaKey || e.ctrlKey) && (e.key === "a" || e.key === "A")) {
         e.preventDefault()
-        if (overlaysUp) return
+        if (modalUp) return
         keySelectAllAtRef.current = Date.now()
         void selectAllAcrossPages()
         return
       }
       if (
         (e.key === "Delete" || e.key === "Backspace") &&
-        (menu || !overlaysUp) && active !== "回收站"
+        !modalUp && active !== "回收站"
         && (preview || (galleryKeys().length && (selectionRef.current.keys.length || selectionRef.current.focus !== implicitFocusRef.current)))
       )
         // Same entry as the menu's 移至回收站: 不再提醒 skips the dialog.
@@ -4510,7 +4526,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
         return
       }
       if ((e.metaKey || e.ctrlKey) && (e.key === "v" || e.key === "V")) {
-        if (overlaysUp || !cutIdsRef.current.length) return
+        if (modalUp || !cutIdsRef.current.length) return
         e.preventDefault()
         // Same entry as the menu paste: inside a stack the cut assets move
         // into it, anywhere else they move back out to loose assets.
@@ -4569,7 +4585,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [settings, deleting, menu, viewerFullscreen, assets, asset, stackId, active, language, selection, selected, detail, learnTab, requestedViewKey, preview, skipConfirm, renameNoticeOpen, schemaNoticeOpen, authorizationActive,
     groupRename, stackRename, groupMerge, groupCreateWithSelection, groupDeleteConfirm, groupStats, stackDissolveConfirm, stackTrashConfirm, emptyTrashConfirm, permanentDeleteIds, canvasOpen,
-    learningLibraryCreate, learningLibraryRename, learningLibraryDeleteConfirm])
+    learningLibraryCreate, learningLibraryRename, learningLibraryDeleteConfirm, dialogUp])
   // Fullscreen belongs to the open viewer, never outlives it: the back button,
   // Esc, a view switch, a project switch or a deleted asset all close the
   // viewer through setPreview(false), and the next viewer opens windowed.
@@ -4971,10 +4987,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
       const dataTransfer = event.clipboardData
       const topFiles = Array.from(dataTransfer?.files || [])
       const targetIsEditable = isEditableTarget(event.target)
-      const hasOverlay = Boolean(announcementAlertRef.current || menu || deleting || renameNoticeOpen || schemaNoticeOpen || permanentDeleteIds || emptyTrashConfirm
-        || groupDeleteConfirm || groupMerge || groupRename || stackRename || stackDissolveConfirm
-        || stackTrashConfirm || groupStats || groupCreateWithSelection || authorizationActive
-        || learningLibraryCreate || learningLibraryRename || learningLibraryDeleteConfirm)
+      const hasOverlay = Boolean(announcementAlertRef.current || menu || dialogUp)
       // Task 384: the desktop menu's 粘贴 (role paste) fires this same event.
       // With a cut pending, move the cut assets first — the same entry as the
       // keydown ⌘V, whose preventDefault keeps it from firing this event too.
@@ -5009,10 +5022,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
     window.addEventListener("paste", paste)
     return () => window.removeEventListener("paste", paste)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [importing, library, active, project, stackId, settings, pinterestActive, menu, deleting, renameNoticeOpen, schemaNoticeOpen,
-    permanentDeleteIds, emptyTrashConfirm, groupDeleteConfirm, groupMerge, groupRename, stackRename,
-    stackDissolveConfirm, stackTrashConfirm, groupStats, groupCreateWithSelection, language, debouncedQuery, assetType, authorizationActive,
-    learningLibraryCreate, learningLibraryRename, learningLibraryDeleteConfirm])
+  }, [importing, library, active, project, stackId, settings, pinterestActive, menu, dialogUp, language, debouncedQuery, assetType])
   const navigateAsset = async (direction: number) => {
     const visible = viewerList
     if (!visible.length) return
@@ -6957,7 +6967,7 @@ type LoadErrorState = { kind: "version-mismatch" } | { kind: "project-switch" } 
           </div>
         </header>
         {preview ? (
-          <ImageViewer assetKey={asset?.id} width={asset?.width || 768} height={asset?.height || 1170} src={asset && asset.id === releasedMediaId ? undefined : asset?.preview_url || asset?.image_url} originalSrc={asset?.mediaKind === "video" ? undefined : asset?.image_url} isVideo={asset?.mediaKind === "video"} animated={asset?.animated} language={language} disabled={settings || deleting || !!menu} fullscreen={viewerFullscreen} onNavigate={navigateAsset} onToggleFullscreen={() => setViewerFullscreen(v => !v)} onShown={viewerPictureShown} onContextMenu={(x, y) => { const shown = viewerShownAsset(); if (shown) void openAssetMenu(shown, x, y) }} onOpenLocation={() => void revealAssetPath()} message={toast && !(toast.overViewer && toast.action) ? toast.text : ""} openLocationLabel={isMacPlatform() ? tr("在访达中显示") : tr("在文件资源管理器中显示")} thumbSrc={viewerUnderlay?.src} thumbSrcSet={viewerUnderlay?.srcSet} thumbSizes={viewerUnderlay?.sizes} prefetchSrcs={viewerPrefetchSrcs} />
+          <ImageViewer assetKey={asset?.id} width={asset?.width || 768} height={asset?.height || 1170} src={asset && asset.id === releasedMediaId ? undefined : asset?.preview_url || asset?.image_url} originalSrc={asset?.mediaKind === "video" ? undefined : asset?.image_url} isVideo={asset?.mediaKind === "video"} animated={asset?.animated} language={language} disabled={settings || dialogUp || !!menu} fullscreen={viewerFullscreen} onNavigate={navigateAsset} onToggleFullscreen={() => setViewerFullscreen(v => !v)} onShown={viewerPictureShown} onContextMenu={(x, y) => { const shown = viewerShownAsset(); if (shown) void openAssetMenu(shown, x, y) }} onOpenLocation={() => void revealAssetPath()} message={toast && !(toast.overViewer && toast.action) ? toast.text : ""} openLocationLabel={isMacPlatform() ? tr("在访达中显示") : tr("在文件资源管理器中显示")} thumbSrc={viewerUnderlay?.src} thumbSrcSet={viewerUnderlay?.srcSet} thumbSizes={viewerUnderlay?.sizes} prefetchSrcs={viewerPrefetchSrcs} />
         ) : pinterestActive ? (
           <PinterestView
             key={pinterestViewKey}

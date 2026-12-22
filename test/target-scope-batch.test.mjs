@@ -243,6 +243,32 @@ test("a 1001-member filtered stack stays selectable across 999 + 2 trash batches
   }
 });
 
+test("a scoped drop of more than 2000 cards is one write, in order, and one undo", async (t) => {
+  const ids = Array.from({ length: 2003 }, (_, i) => `m${i}`);
+  const { db, send, changes, stack } = await fixture(t, ["t", "u", ...ids]);
+  const source = await stack(ids.slice(0, 2000));
+  await send(`/api/asset-stacks/${source}/assets`, { assetIds: ids.slice(2000) });
+  const target = await stack(["t", "u"]);
+  const members = (id) => db.prepare("SELECT asset_id FROM asset_stack_members WHERE stack_id = ? ORDER BY position, asset_id").pluck().all(id);
+  const drop = "/api/asset-stacks/drop";
+  // Without a scope a request keeps its size limit.
+  assert.equal((await send(drop, { assetIds: ids, targetAssetId: "t" }, 400)).code, "STACK_MOVE_BATCH_SIZE_INVALID");
+  const before = (await changes()).currentRevision;
+  const stackOf = { ...Object.fromEntries(ids.map((id) => [id, source])), t: target };
+  const result = await send(drop, { assetIds: ids, targetAssetId: "t", scope: { request: gallery, stackOf } });
+  assert.deepEqual(result.outOfScopeIds, []);
+  assert.equal((await changes()).currentRevision, before + 1);
+  assert.deepEqual(members(target), ["t", "u", ...ids]);
+  await send("/api/asset-stacks/undo-drop", {
+    projectId: "default", stackId: target, created: false, targetAssetId: "t", looseAssetIds: [],
+    sources: result.sources.map(({ memberIdsBefore, ...entry }) => ({ ...entry, memberIds: memberIdsBefore })),
+  });
+  assert.equal((await changes()).currentRevision, before + 2);
+  assert.deepEqual(members(target), ["t", "u"]);
+  const rebuilt = db.prepare("SELECT stack_id FROM asset_stack_members WHERE asset_id = 'm0'").pluck().get();
+  assert.deepEqual(members(rebuilt), ids);
+});
+
 test("invalid scopes cannot fall through to legacy writes", async (t) => {
   const { send, changes, row } = await fixture(t);
   const before = (await changes()).currentRevision;

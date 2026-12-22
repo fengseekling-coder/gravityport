@@ -488,6 +488,15 @@ export async function run(ctx) {
       await fresh({ expectCards: 3 });
       await clickCenter(cdp, cardSelector(members[0].id), { button: "right", label: "right-click the stack" });
       await waitForValue(`Boolean(${menuItemExpression("移到回收站")})`, "the stack menu");
+      // ⌘A is an entry of menus: it works while one is open.
+      await keyDown({ key: "a", code: "KeyA", windowsVirtualKeyCode: 65 }, { modifiers: MOD_CTRL_OR_META });
+      await keyUp({ key: "a", code: "KeyA", windowsVirtualKeyCode: 65 });
+      const all = await waitUntil("window.__mosaLibrarySync.selection().keys.length === 3", 3000);
+      check("dialog-keys: select all works while a menu is open", all, JSON.stringify(await evaluate("window.__mosaLibrarySync.selection()")));
+      await press(KEY_ESCAPE);
+      await press(KEY_ESCAPE);
+      await clickCenter(cdp, cardSelector(members[0].id), { button: "right", label: "right-click the stack again" });
+      await waitForValue(`Boolean(${menuItemExpression("移到回收站")})`, "the stack menu again");
       await clickCenter(cdp, menuItemExpression("移到回收站"), { label: "trash the stack" });
       await waitForValue(`Boolean(document.querySelector('[role="alertdialog"]'))`, "the stack confirmation");
       const before = await evaluate("window.__mosaLibrarySync.selection()");
