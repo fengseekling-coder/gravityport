@@ -386,28 +386,6 @@ describe("removeAssetsFromStack — mock fetch", () => {
   });
 });
 
-describe("reorderStack — mock fetch", () => {
-  it("PATCH /api/asset-stacks/{id}/order with projectId and assetIds", async () => {
-    let captured;
-    globalThis.fetch = function (url, opts) {
-      captured = { url, method: opts.method, body: opts.body };
-      return Promise.resolve(
-        new Response(JSON.stringify({ stack: { id: "s1", name: "S", count: 3 } }), { status: 200 }),
-      );
-    };
-    try {
-      await la.reorderStack("p", "s1", ["z", "y", "x"]);
-      assert.equal(captured.url, "/api/asset-stacks/s1/order");
-      assert.equal(captured.method, "PATCH");
-      const parsed = JSON.parse(captured.body);
-      assert.equal(parsed.projectId, "p");
-      assert.deepEqual(parsed.assetIds, ["z", "y", "x"]);
-    } finally {
-      globalThis.fetch = ORIGINAL_FETCH;
-    }
-  });
-});
-
 describe("assignStackToGroup — mock fetch", () => {
   it("POST /api/asset-stacks/{id}/group with projectId and group", async () => {
     let captured;

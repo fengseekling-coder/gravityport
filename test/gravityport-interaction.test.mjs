@@ -203,21 +203,26 @@ describe("stable selection across window replacements", () => {
   it("keeps the viewer's picture what it was when opened, and never takes a newer selection away", () => {
     const loose = cards("a", "b");
     const merged = model.indexCards([{ id: "a", stack: { id: "s" } }], false);
-    const calm = { held: false, picked: false };
-    const own = { id: "a", key: "a:a" };
+    const calm = { held: false, busy: false, selection: empty, intent: 1 };
+    const own = { id: "a", key: "a:a", intent: 1 };
+    const view = (pinned, previous, next, options) => model.viewerPicture("a", pinned, previous, next, { ...calm, ...options });
     // A plain picture that became a stack's cover stays only itself, sync after sync.
-    assert.deepEqual(model.viewerPicture("a", null, loose, merged, calm), { pinned: own });
-    assert.deepEqual(model.viewerPicture("a", own, merged, merged, calm), { pinned: own });
-    assert.deepEqual(model.viewerPicture("a", own, merged, loose, calm), { pinned: null, restore: "a:a" });
+    assert.deepEqual(view(null, loose, merged), { pinned: own });
+    assert.deepEqual(view(own, merged, merged), { pinned: own });
+    assert.deepEqual(view(own, merged, loose), { pinned: null, restore: "a:a" });
     // An unchanged card, stack or not, needs no pin; one stack never turns into another.
-    assert.deepEqual(model.viewerPicture("a", null, merged, merged, calm), { pinned: null });
+    assert.deepEqual(view(null, merged, merged), { pinned: null });
     const other = model.indexCards([{ id: "a", stack: { id: "t" } }], false);
-    assert.deepEqual(model.viewerPicture("a", null, merged, other, calm), { pinned: { id: "a", key: "s:s" } });
+    assert.deepEqual(view(null, merged, other), { pinned: { id: "a", key: "s:s", intent: 1 } });
     // Held outside the view, then back: focused again unless the user picked something since.
-    assert.deepEqual(model.viewerPicture("a", null, loose, loose, { held: true, picked: true }), { pinned: own });
-    assert.deepEqual(model.viewerPicture("a", own, loose, loose, calm), { pinned: null, restore: "a:a" });
-    assert.deepEqual(model.viewerPicture("a", own, loose, loose, { held: false, picked: true }), { pinned: own });
-    assert.deepEqual(model.viewerPicture("a", own, loose, cards("b"), calm), { pinned: null });
+    const batch = { keys: ["a:a", "a:b"], focus: "a:a" };
+    assert.deepEqual(view(null, loose, loose, { held: true }), { pinned: own });
+    assert.deepEqual(view(null, loose, loose, { held: true, selection: batch }), { pinned: { ...own, intent: -1 } });
+    assert.deepEqual(view(own, loose, loose), { pinned: null, restore: "a:a" });
+    for (const since of [{ selection: { keys: [], focus: "a:b" } }, { busy: true }, { intent: 2 }]) {
+      assert.deepEqual(view(own, loose, loose, since), { pinned: own });
+    }
+    assert.deepEqual(view(own, loose, cards("b")), { pinned: null });
   });
 
   it("does not blacklist returned select-all rows, but excludes viewer-only pins and duplicate keys", () => {

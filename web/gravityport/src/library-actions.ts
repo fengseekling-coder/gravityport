@@ -22,6 +22,7 @@ import {
   type BatchOutcome,
   type GalleryScope,
 } from "./mosa-api.js";
+import type { StackDropUndoPlan } from "./stack-drop-undo.js";
 import { wireScope } from "./selection-batches.js";
 
 const e = encodeURIComponent;
@@ -178,7 +179,7 @@ export async function addAssetsToStack(
 export interface StackDropResult {
   outOfScopeIds?: string[];
   mode: "joined" | "created" | "noop";
-  stack: (StackInfo & { origin?: string; order_locked?: boolean }) | null;
+  stack: StackInfo | null;
   sources: Array<{
     stackId: string;
     name: string;
@@ -197,13 +198,19 @@ export async function dropAssetsOnCard(
   ids: string[],
   targetAssetId: string,
   scope?: GalleryScope,
-  /** The stack the target must still be in, once an earlier write settled it. */
-  targetStackId?: string,
+  /** `targetStackId`: the stack the target must still be in, once an earlier
+   *  write settled it. `placeBefore`: where a member sent out of order goes. */
+  options: { targetStackId?: string; placeBefore?: { assetId: string; anchorIds: string[] } } = {},
 ): Promise<StackDropResult> {
   return requestJson<StackDropResult>("/api/asset-stacks/drop", {
     method: "POST",
-    body: { projectId: project, assetIds: ids, targetAssetId, targetStackId, scope: wireScope(scope) },
+    body: { projectId: project, assetIds: ids, targetAssetId, ...options, scope: wireScope(scope) },
   });
+}
+
+/** Take one drop back, in one server transaction. */
+export async function undoStackDrop(plan: StackDropUndoPlan): Promise<void> {
+  await requestJson("/api/asset-stacks/undo-drop", { method: "POST", body: plan });
 }
 
 /** Remove assets from a stack. */
@@ -264,25 +271,6 @@ export async function moveStackMembers(
       ? result.afterCursorIds.filter((id): id is string => typeof id === "string")
       : [],
     nextCursor: typeof result.nextCursor === "string" && result.nextCursor ? result.nextCursor : null,
-  };
-}
-
-/** Reorder the members of a stack. The full member list must be supplied. */
-export async function reorderStack(
-  project: string,
-  stackId: string,
-  orderedIds: string[],
-): Promise<StackInfo> {
-  const result = await requestJson<{ stack?: Record<string, unknown> }>(
-    `/api/asset-stacks/${e(stackId)}/order`,
-    { method: "PATCH", body: { projectId: project, assetIds: orderedIds } },
-  );
-  const stack = result.stack;
-  if (!stack || typeof stack !== "object") throw new Error("Server returned no stack");
-  return {
-    id: String(stack.id ?? ""),
-    name: String(stack.name ?? ""),
-    count: Number(stack.count ?? 0),
   };
 }
 

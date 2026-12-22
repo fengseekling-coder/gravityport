@@ -100,20 +100,24 @@ export function windowSelection(
     : { selection, automatic: false }
 }
 
-export type PinnedPicture = { id: string; key: SelectionKey }
+export type PinnedPicture = { id: string; key: SelectionKey; intent: number }
 
 // The open viewer keeps the picture it shows, and what that picture stood for
 // when it was opened: a card that left the view, or became the cover of a
-// stack, is still only itself. `picked`: the user has selected something since.
+// stack, is still only itself. `intent` counts the user's own picks: once there
+// has been one since the picture was pinned, it never becomes the focus again,
+// even when a sync has emptied that newer selection.
 export function viewerPicture(
   shown: string, pinned: PinnedPicture | null, previous: CardIndex, next: CardIndex,
-  { held, picked }: { held: boolean; picked: boolean },
+  { held, busy, selection, intent }: { held: boolean; busy: boolean; selection: Selection; intent: number },
 ): { pinned: PinnedPicture | null; restore?: SelectionKey } {
   const kept = pinned?.id === shown ? pinned : null
   const key = kept?.key ?? previous.keyById.get(shown)
   const now = next.keyById.get(shown)
   if (!key || !now) return { pinned: null }
-  const stay = { pinned: kept ?? { id: shown, key } }
+  const picked = busy || selection.keys.length > 0 || selection.focus !== "" || kept?.intent !== intent
+  // A batch picked before the viewer opened counts as a pick, too.
+  const stay = { pinned: kept ?? { id: shown, key, intent: selection.keys.length ? -1 : intent } }
   if (held || (kept && picked)) return stay
   if (now === key) return { pinned: null, ...(kept && { restore: key }) }
   return parseKey(now).kind === "stack" ? stay : { pinned: null }

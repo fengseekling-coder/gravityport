@@ -173,3 +173,29 @@ test("a drag sent in several writes is refused once its target sits in another s
   assert.deepEqual(await members(other), ["u1", "u2", "t"]);
   assert.equal((await request(`${stacks}/drop`, drop(["b"], other))).stack.id, other);
 });
+
+test("a member sent late lands before the first of its followers still in the target, in the same write", async (t) => {
+  const { request, create, members } = await fixture(t, ["t", "u", "a", "b", "c", "d"]);
+  const target = await create(["t", "u"]);
+  const drop = (assetIds, placeBefore) => request(`${stacks}/drop`, {
+    assetIds, targetAssetId: "t", placeBefore, scope: { ...gallery, stackOf: { t: target } },
+  });
+  await drop(["b", "c", "d"]);
+  await request(`${stacks}/move`, { assetIds: ["b"], targetStackId: null });
+  await drop(["a"], { assetId: "a", anchorIds: ["b", "c", "d"] });
+  assert.deepEqual(await members(target), ["t", "u", "a", "c", "d"]);
+});
+
+test("undo-drop takes a drop back over HTTP and refuses a malformed plan", async (t) => {
+  const { request, create, members } = await fixture(t, ["t", "a", "b", "c"]);
+  const source = await create(["a", "b", "c"]);
+  const result = await request(`${stacks}/drop`, { assetIds: ["a"], targetAssetId: "t", scope: { request: { ...gallery.request, query: "fixture" } } });
+  const plan = {
+    projectId: "default", stackId: result.stack.id, created: true, targetAssetId: "t", looseAssetIds: [],
+    sources: result.sources.map(({ memberIdsBefore, ...entry }) => ({ ...entry, memberIds: memberIdsBefore })),
+  };
+  await request(`${stacks}/undo-drop`, { ...plan, sources: [{ stackId: source }] }, 400);
+  await request(`${stacks}/undo-drop`, plan);
+  assert.deepEqual(await members(source), ["a", "b", "c"]);
+  await request(`${stacks}/${result.stack.id}/assets`, undefined, 404, "GET");
+});

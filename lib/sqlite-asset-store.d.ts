@@ -200,7 +200,10 @@ export interface SqliteAssetStore {
     projectId: string,
     assetIds: string[],
     targetAssetId: string,
-    options?: TargetOptions,
+    options?: TargetOptions & {
+      targetStackId?: string;
+      placeBefore?: { assetId: string; anchorIds: string[] };
+    },
   ): Promise<{
     outOfScopeIds?: string[];
     mode: "joined" | "created" | "noop";
@@ -216,6 +219,20 @@ export interface SqliteAssetStore {
     movedAssetIds: string[];
     previouslyLooseAssetIds: string[];
   }>;
+  undoStackDrop(projectId: string, plan: {
+    stackId: string;
+    created: boolean;
+    targetAssetId: string;
+    looseAssetIds: string[];
+    sources: Array<{
+      stackId: string;
+      name: string;
+      memberIds: string[];
+      movedAssetIds: string[];
+      dissolved: boolean;
+      remainingAssetId: string | null;
+    }>;
+  }): Promise<{ undone: true }>;
   assignAssetStackToGroup(projectId: string, stackId: string, groupName: string, options?: TargetOptions): Promise<{
     id: string; group: string; assetIds: string[]; partial: boolean;
   }>;

@@ -18,7 +18,7 @@ const ORIGINAL_FETCH = globalThis.fetch;
 let la, api;
 let batches;
 let dropSelection;
-let planStackDropUndo, runStackDropUndo;
+let planStackDropUndo;
 
 before(async () => {
   const compileRoot = await mkdtemp(join(tmpdir(), "mosa-gp-la-"));
@@ -40,7 +40,7 @@ before(async () => {
   api = await import(join(compileRoot, "mosa-api.js"));
   batches = await import(join(compileRoot, "selection-batches.js"));
   ({ dropSelection } = await import(join(compileRoot, "selection-drop.js")));
-  ({ planStackDropUndo, runStackDropUndo } = await import(join(compileRoot, "stack-drop-undo.js")));
+  ({ planStackDropUndo } = await import(join(compileRoot, "stack-drop-undo.js")));
   after(async () => {
     await rm(compileRoot, { recursive: true, force: true });
   });
@@ -169,12 +169,12 @@ describe("dropSelection — mock fetch", () => {
       assert.deepEqual(outcome.outOfScopeIds, ["m0"]);
       assert.deepEqual(outcome.movedAssetIds, ids.slice(1));
       const undo = planStackDropUndo("p", outcome, "target");
-      assert.equal(undo.mode, "created");
-      assert.equal(undo.createdStackId, "dest");
-      assert.deepEqual(undo.createdMemberIds, ["target", ...ids.slice(1)]);
-      assert.deepEqual(undo.previouslyLooseAssetIds, []);
+      assert.equal(undo.created, true);
+      assert.equal(undo.stackId, "dest");
+      assert.equal(undo.targetAssetId, "target");
+      assert.deepEqual(undo.looseAssetIds, []);
       assert.deepEqual(undo.sources, [{
-        stackId: "src", name: "Original", memberIdsBefore: ids.slice(1),
+        stackId: "src", name: "Original", memberIds: ids,
         movedAssetIds: ids.slice(1), dissolved: true, remainingAssetId: null,
       }]);
     } finally {
@@ -200,7 +200,7 @@ describe("dropSelection — mock fetch", () => {
       assert.equal(outcome.failed, 0);
       assert.deepEqual(outcome.outOfScopeIds, ids.slice(2000, 4000));
       assert.deepEqual(outcome.movedAssetIds, [...ids.slice(0, 2000), "m4000"]);
-      assert.deepEqual(planStackDropUndo("p", outcome, "target").previouslyLooseAssetIds, outcome.movedAssetIds);
+      assert.deepEqual(planStackDropUndo("p", outcome, "target").looseAssetIds, outcome.movedAssetIds);
     } finally {
       globalThis.fetch = ORIGINAL_FETCH;
     }
@@ -247,7 +247,6 @@ describe("dropSelection — mock fetch", () => {
       assert.deepEqual(calls.map(c => c.targetStackId), [undefined, "dest", "dest"]);
       assert.deepEqual(result.movedAssetIds, ids.slice(0, 2000));
       assert.deepEqual(result.outOfScopeIds, ids.slice(2000));
-      assert.equal(result.undoUnsafe, undefined);
     } finally {
       globalThis.fetch = ORIGINAL_FETCH;
     }
@@ -271,87 +270,24 @@ describe("dropSelection — mock fetch", () => {
     }
   });
 
-  it("rebuilds a dissolved source with the refused card it left loose", async () => {
-    const drop = { mode: "created", stack, movedAssetIds: ["a"], previouslyLooseAssetIds: [], outOfScopeIds: ["b"], sources: [{
-      stackId: "src", name: "Original", memberIdsBefore: ["a", "b"], movedAssetIds: ["a"], dissolved: true, remainingAssetId: "b",
-    }] };
-    globalThis.fetch = async () => Response.json(drop);
-    try {
-      const result = await dropSelection("p", ["a", "b"], "target", undefined, { request: { ...request, query: "flat" } });
-      assert.deepEqual(result.outOfScopeIds, ["b"]);
-      const plan = planStackDropUndo("p", result, "target");
-      assert.deepEqual(plan.sources[0].memberIdsBefore, ["a", "b"]);
-      const log = [];
-      const op = name => async (...args) => { log.push([name, ...args.slice(1)]); return { id: "new" }; };
-      await runStackDropUndo(plan, {
-        dissolveStack: op("dissolve"), createStack: op("create"), renameStack: op("rename"),
-        listStackMemberIds: async () => ["target", "a"],
-      });
-      assert.deepEqual(log, [["dissolve", "dest"], ["create", ["a", "b"], "a"], ["rename", "new", "Original"]]);
-    } finally {
-      globalThis.fetch = ORIGINAL_FETCH;
-    }
-  });
-
-  it("offers no undo when the surviving source is too large to put back in order", async () => {
-    const before = makeIds(2001);
-    globalThis.fetch = async () => Response.json({
-      mode: "created", stack, movedAssetIds: ["m0"], previouslyLooseAssetIds: [],
-      sources: [{ stackId: "src", name: "", memberIdsBefore: before, movedAssetIds: ["m0"], dissolved: false, remainingAssetId: null }],
-    });
-    try {
-      const result = await dropSelection("p", ["m0"], "target", undefined, { request: { ...request, query: "flat" } });
-      assert.equal(result.undoUnsafe, true);
-    } finally {
-      globalThis.fetch = ORIGINAL_FETCH;
-    }
-  });
-
-  it("puts a cover that had to be sent last back in front, except in a stack that sorts itself", async () => {
+  it("tells the last write where a cover that had to be sent late belongs", async () => {
     const ids = makeIds(2001);
     const scope = {
       request: { ...request, scope: "favorite" },
       stackOf: Object.fromEntries(ids.map(id => [id, "src"])), coverOf: { src: "m0" },
     };
-    for (const auto of [false, true]) {
-      const moves = [];
-      const sent = [];
-      globalThis.fetch = async (url, opts) => {
-        const body = JSON.parse(opts.body);
-        if (url.endsWith("/move")) { moves.push(body); return Response.json({ revision: 1 }); }
-        sent.push(...body.assetIds);
-        return Response.json({
-          mode: "joined", stack: { ...stack, origin: auto ? "auto" : "manual", order_locked: false },
-          movedAssetIds: body.assetIds, previouslyLooseAssetIds: [], sources: [],
-        });
-      };
-      try {
-        await dropSelection("p", ids, "target", "dest", scope);
-        assert.equal(sent.at(-1), "m0");
-        assert.deepEqual(moves.map(m => [m.assetIds, m.anchorId, m.placement]), auto ? [] : [[["m0"], "m1", "before"]]);
-      } finally {
-        globalThis.fetch = ORIGINAL_FETCH;
-      }
-    }
-  });
-
-  it("does not offer to rebuild a dissolved source larger than the create limit", async () => {
-    const ids = makeIds(2001);
-    const scope = { request, stackOf: Object.fromEntries(ids.map(id => [id, "src"])) };
+    const calls = [];
     globalThis.fetch = async (_, opts) => {
-      const { assetIds } = JSON.parse(opts.body);
-      return Response.json({
-        mode: "joined", stack, movedAssetIds: assetIds, previouslyLooseAssetIds: [],
-        sources: [{
-          stackId: "src", memberIdsBefore: ids, movedAssetIds: assetIds, dissolved: assetIds.length === 2,
-        }],
-      });
+      const body = JSON.parse(opts.body);
+      calls.push(body);
+      return Response.json({ mode: "joined", stack, movedAssetIds: body.assetIds, previouslyLooseAssetIds: [], sources: [] });
     };
     try {
-      const result = await dropSelection("p", ids, "target", "dest", scope);
-      assert.equal(result.undoUnsafe, true);
-      assert.deepEqual(result.movedAssetIds, ids);
-      assert.equal(result.failed, 0);
+      await dropSelection("p", ids, "target", "dest", scope);
+      assert.deepEqual(calls.map(c => c.assetIds.length), [1999, 2]);
+      assert.equal(calls[0].placeBefore, undefined);
+      assert.deepEqual(calls[1].assetIds, ["m2000", "m0"]);
+      assert.deepEqual(calls[1].placeBefore, { assetId: "m0", anchorIds: ids.slice(1) });
     } finally {
       globalThis.fetch = ORIGINAL_FETCH;
     }

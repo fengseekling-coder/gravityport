@@ -25,13 +25,17 @@ export function selectionBatches(ids: string[], limit: number, scope?: GallerySc
     if (!group) { groups.set(stack, group = []); units.push(group) }
     group.push(id)
   }
+  // A member sent last belongs before the ones that followed it.
+  const late = new Map<string, string[]>()
   for (const [stack, group] of scope && filtersMembers(scope) ? groups : []) {
     const cover = scope?.coverOf?.[stack]
     if (!cover || group.length <= limit) continue
     const at = group.indexOf(cover)
-    if (at >= 0) group.push(...group.splice(at, 1))
+    if (at < 0) continue
+    if (at < group.length - 1) late.set(cover, group.slice(at + 1, at + 1 + limit))
+    group.push(...group.splice(at, 1))
   }
-  const batches: { ids: string[]; scope?: GalleryScope }[] = []
+  const batches: { ids: string[]; scope?: GalleryScope; placeBefore?: { assetId: string; anchorIds: string[] } }[] = []
   let pending: string[] = []
   const flush = () => {
     if (!pending.length) return
@@ -40,7 +44,8 @@ export function selectionBatches(ids: string[], limit: number, scope?: GallerySc
       const membership = wire.stackOf
       wire.stackOf = Object.fromEntries(pending.filter(id => Object.hasOwn(membership, id)).map(id => [id, membership[id]]))
     }
-    batches.push({ ids: pending, ...(wire && { scope: wire }) })
+    const moved = late.size ? pending.find(id => late.has(id)) : undefined
+    batches.push({ ids: pending, ...(wire && { scope: wire }), ...(moved && { placeBefore: { assetId: moved, anchorIds: late.get(moved)! } }) })
     pending = []
   }
   for (const group of units) {

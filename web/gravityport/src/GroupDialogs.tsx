@@ -47,7 +47,7 @@ export type GroupDialogsProps = {
   sourceDisplayLabel: (code: string) => string
   setAssets: React.Dispatch<React.SetStateAction<MosaAsset[]>>
   setStackName: React.Dispatch<React.SetStateAction<string>>
-  clearSelection: () => void
+  selectionClearer: () => () => void
   assignBatchToGroup: (targetProject: string, keys: SelectionKey[], name: string, scope?: GalleryScope) => Promise<{ succeeded: number; failed: number; outOfScopeIds: string[] }>
 }
 
@@ -58,7 +58,7 @@ export function GroupDialogs(props: GroupDialogsProps) {
     stackTrashConfirm, setStackTrashConfirm, groupCreateWithSelection, setGroupCreateWithSelection,
     groupCreateError, setGroupCreateError, project, active, stackId, language, navigation,
     tr, fillNamed, notify, errorMessage, goTo, scheduleSync, sourceDisplayLabel, setAssets, setStackName,
-    clearSelection, assignBatchToGroup, trashConfirmed, withSkipped,
+    selectionClearer, assignBatchToGroup, trashConfirmed, withSkipped,
   } = props
   return (
     <>
@@ -214,6 +214,7 @@ export function GroupDialogs(props: GroupDialogsProps) {
                 if (!name) return
                 const target = groupCreateWithSelection
                 let moveFailedTo = ""
+                const clearSelection = selectionClearer()
                 createGroup(project, name)
                   .then(async () => {
                     const result = await assignBatchToGroup(project, target.keys, name, target.scope)
