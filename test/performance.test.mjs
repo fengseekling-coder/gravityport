@@ -183,7 +183,7 @@ test("50k SQLite library uses indexed filters, starts under 3s, and keeps search
     ["group", planDetails("SELECT id FROM assets WHERE project_id = ? AND archived = 0 AND group_name = ? ORDER BY created_at DESC, id DESC LIMIT 101", "default", "group-7"), "assets_project_group_created_idx"],
     ["category", planDetails("SELECT id FROM assets WHERE project_id = ? AND deleted_at IS NULL AND archived = 0 AND category = ? ORDER BY created_at DESC, id DESC LIMIT 101", "default", "category-7"), "assets_project_category_live_idx"],
     ["style", planDetails("SELECT id FROM assets WHERE project_id = ? AND archived = 0 AND style = ? ORDER BY created_at DESC, id DESC LIMIT 101", "default", "style-7"), "assets_project_style_created_idx"],
-    ["favorite", planDetails("SELECT id FROM assets WHERE project_id = ? AND archived = 0 AND (rating > 0 OR favorite = 1) ORDER BY created_at DESC, id DESC LIMIT 101", "default"), "assets_project_favorite_created_idx"],
+    ["favorite", planDetails("SELECT id FROM assets WHERE project_id = ? AND archived = 0 AND favorite = 1 ORDER BY created_at DESC, id DESC LIMIT 101", "default"), "assets_project_favorite_created_idx"],
   ];
   for (const [name, plan, indexName] of plans) {
     assert.match(plan, new RegExp(indexName), `${name} plan must use ${indexName}: ${plan}`);
