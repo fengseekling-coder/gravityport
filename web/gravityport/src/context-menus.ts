@@ -15,6 +15,7 @@ export type MenuEntry =
 
 export type MenuContext = {
   target: "asset" | "stack" | "stack-blank" | "gallery-blank"
+  inViewer: boolean
   scope: "all" | "trash"
   selectionCount: number
   selectionHasStacks: boolean
@@ -95,12 +96,14 @@ const learningLibrarySubmenu = (prefix: string, libraries: MenuContext["learning
   return entries
 }
 
+const commandShortcut = (ctx: MenuContext, key: string) => (ctx.isMac ? "⌘" : "Ctrl+") + key
+
 const selectAllEntry = (ctx: MenuContext): MenuEntry => ({
   kind: "item",
   id: "select-all",
   label: "全选",
   icon: "grid",
-  shortcut: ctx.isMac ? "⌘A" : "Ctrl+A",
+  shortcut: commandShortcut(ctx, "A"),
   disabled: ctx.pageTotal === 0,
 })
 
@@ -124,7 +127,7 @@ export function buildContextMenu(ctx: MenuContext): MenuEntry[] {
     return buildSectionedMenu([
       headingSection,
       [
-        ...(isMultiple ? [] : [{ kind: "item" as const, id: "open-viewer", label: "在查看器中打开", icon: "external" }]),
+        ...(isMultiple || ctx.inViewer ? [] : [{ kind: "item" as const, id: "open-viewer", label: "在查看器中打开", icon: "external" }]),
         { kind: "item" as const, id: "copy-path", label: "复制路径", enLabel: isMultiple ? "Copy paths" : undefined, icon: "link" },
       ],
       [
@@ -163,7 +166,7 @@ function buildAssetMenu(ctx: MenuContext): MenuEntry[] {
   // target === "asset" 调用（堆叠卡走 buildStackMenu，回收站走专属菜单），
   // 所以这里天然不会出现在多选、堆叠卡和回收站里。
   const openSection = isMultiple ? null : [
-    { kind: "item" as const, id: "open-viewer", label: "在查看器中打开", icon: "external" },
+    ...(ctx.inViewer ? [] : [{ kind: "item" as const, id: "open-viewer", label: "在查看器中打开", icon: "external" }]),
     ...(ctx.versionCanvas ? [{ kind: "item" as const, id: "open-version-canvas", label: "查看版本树", icon: "tree" }] : []),
     { kind: "item" as const, id: "show-in-library", label: "在素材库中显示", icon: "folder" },
     { kind: "item" as const, id: "reveal-in-folder", label: ctx.isMac ? "在访达中显示" : "在文件资源管理器中显示", icon: "folder" },
@@ -171,17 +174,19 @@ function buildAssetMenu(ctx: MenuContext): MenuEntry[] {
 
   // Multi-selection copies files and paths (stack cards expand to their
   // members); the prompt copy stays single-only.
+  const cut = { kind: "item" as const, id: "cut", label: "剪切", icon: "scissors",
+    shortcut: hasStacks ? undefined : commandShortcut(ctx, "X"), disabled: hasStacks }
   const copySection = isMultiple
     ? [
-        ...(ctx.canCopyFiles ? [{ kind: "item" as const, id: "copy-image", label: "复制文件", enLabel: "Copy files", icon: "image" }] : []),
-        { kind: "item" as const, id: "cut", label: "剪切", icon: "scissors", disabled: hasStacks },
+        ...(ctx.canCopyFiles ? [{ kind: "item" as const, id: "copy-image", label: "复制文件", enLabel: "Copy files", icon: "image", shortcut: commandShortcut(ctx, "C") }] : []),
+        cut,
         { kind: "item" as const, id: "copy-path", label: "复制路径", enLabel: "Copy paths", icon: "link" },
       ]
     : [
         // UI 审查 11-16（用户定）：有文件剪贴板时叫「复制文件」，单张也复制成文件
         // （同多选和 ⌘C）；浏览器里没有文件剪贴板，仍复制图片画面、叫「复制图片」。
-        { kind: "item" as const, id: "copy-image", label: ctx.canCopyFiles ? "复制文件" : "复制图片", icon: "image" },
-        { kind: "item" as const, id: "cut", label: "剪切", icon: "scissors" },
+        { kind: "item" as const, id: "copy-image", label: ctx.canCopyFiles ? "复制文件" : "复制图片", icon: "image", shortcut: ctx.canCopyFiles ? commandShortcut(ctx, "C") : undefined },
+        cut,
         { kind: "item" as const, id: "copy-prompt", label: "复制提示词", icon: "copy" },
         { kind: "item" as const, id: "copy-path", label: "复制路径", icon: "link" },
       ]
@@ -215,7 +220,7 @@ function buildAssetMenu(ctx: MenuContext): MenuEntry[] {
   }
 
   const dangerSection = [
-    { kind: "item" as const, id: "move-to-trash", label: "移到回收站", icon: "trash", danger: true },
+    { kind: "item" as const, id: "move-to-trash", label: "移到回收站", icon: "trash", shortcut: "Delete", danger: true },
   ]
 
   return buildSectionedMenu([
@@ -240,7 +245,7 @@ function buildStackMenu(ctx: MenuContext): MenuEntry[] {
       { kind: "item" as const, id: "open-stack", label: "打开堆叠", icon: "layers" },
     ],
     [
-      ...(ctx.canCopyFiles ? [{ kind: "item" as const, id: "stack-copy-images", label: "复制全部文件", icon: "image" }] : []),
+      ...(ctx.canCopyFiles ? [{ kind: "item" as const, id: "stack-copy-images", label: "复制全部文件", icon: "image", shortcut: commandShortcut(ctx, "C") }] : []),
       { kind: "item" as const, id: "stack-copy-paths", label: "复制全部路径", icon: "link" },
     ],
     [
@@ -254,7 +259,7 @@ function buildStackMenu(ctx: MenuContext): MenuEntry[] {
       { kind: "item" as const, id: "dissolve-stack", label: "解散堆叠" },
     ],
     [
-      { kind: "item" as const, id: "stack-move-to-trash", label: "移到回收站", icon: "trash", danger: true },
+      { kind: "item" as const, id: "stack-move-to-trash", label: "移到回收站", icon: "trash", shortcut: "Delete", danger: true },
     ],
   ])
 }
@@ -264,9 +269,8 @@ function buildStackMenu(ctx: MenuContext): MenuEntry[] {
  * asks the main process for one webContents.paste() and lands in the shared
  * paste listener. */
 function blankPasteSection(ctx: MenuContext): MenuEntry[] {
-  if (ctx.cutActive) return [{ kind: "item", id: "paste", label: "粘贴", icon: "copy" }]
-  if (ctx.clipboardImportable) return [{ kind: "item", id: "paste-import", label: "粘贴", icon: "copy" }]
-  return []
+  if (!ctx.cutActive && !ctx.clipboardImportable) return []
+  return [{ kind: "item", id: ctx.cutActive ? "paste" : "paste-import", label: "粘贴", icon: "copy", shortcut: commandShortcut(ctx, "V") }]
 }
 
 function buildStackBlankMenu(ctx: MenuContext): MenuEntry[] {

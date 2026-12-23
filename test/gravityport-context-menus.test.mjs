@@ -9,10 +9,12 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { appFragment } from "./helpers/app-fragment.mjs";
 
 const repositoryRoot = resolve(import.meta.dirname, "..");
 const uiRoot = join(repositoryRoot, "web", "gravityport");
 
+let selection, captureMenuTarget;
 let buildContextMenu;
 let buildGroupMenu;
 let buildPinterestPinMenu;
@@ -20,13 +22,15 @@ let buildPinterestPinMenu;
 before(async () => {
   const compileRoot = await mkdtemp(join(tmpdir(), "mosa-gp-cm-"));
   execFileSync(join(repositoryRoot, "node_modules", ".bin", "tsc"), [
-    join(uiRoot, "src", "context-menus.ts"),
+    join(uiRoot, "src", "context-menus.ts"), join(uiRoot, "src", "operation-target.ts"),
     "--outDir", compileRoot,
     "--module", "esnext",
     "--target", "es2022",
     "--moduleResolution", "bundler",
     "--skipLibCheck",
   ], { stdio: "pipe" });
+  selection = await import(join(compileRoot, "selection.js"));
+  ({ captureMenuTarget } = await import(join(compileRoot, "operation-target.js")));
   ({ buildContextMenu, buildGroupMenu, buildPinterestPinMenu } = await import(join(compileRoot, "context-menus.js")));
   after(async () => {
     await rm(compileRoot, { recursive: true, force: true });
@@ -39,6 +43,7 @@ before(async () => {
 
 const baseCtx = (overrides = {}) => ({
   target: "asset",
+  inViewer: false,
   scope: "all",
   selectionCount: 1,
   selectionHasStacks: false,
@@ -86,6 +91,83 @@ function assertNoBadSeparators(entries, label) {
   });
 
 describe("context-menus / asset menu", () => {
+  it("App passes the viewer target to the menu and does not advertise cut for a stack cover", async () => {
+    for (const active of ["所有素材", "回收站"]) {
+      let menu;
+      const open = appFragment("const openAssetMenu =", "const openStackMenu =", {
+        cardsLiveNow: () => true, menuRequestRef: { current: 0 }, previewRef: { current: true },
+        viewerKeyOf: shown => selection.keyOfCard(shown, false), viewerScope: key => key.startsWith("s:") ? { request: {} } : undefined,
+        project: "default", currentMenuMoment: () => ({}), ...selection, captureMenuTarget,
+        selectionRef: { current: { keys: ["a:loose", "s:stack"] } }, VERSION_CANVAS_ENTRY: false,
+        assets: [{ id: "cover" }], active, scope: active === "回收站" ? "trash" : "all",
+        stackId: "", cutIdsRef: { current: [] }, menuGroups: () => [], pageTotal: 2, isMacPlatform: () => false,
+        navigation: null, desktopAPI: () => ({ writeClipboardFiles() {} }), learningLibraryMenuEntries: () => [],
+        learningLibraryId: "", translateMenuEntries: entries => entries, buildContextMenu, setMenu: state => { menu = state; },
+      }, "openAssetMenu");
+      await open({ id: "cover", stack: { id: "stack" } }, 100, 100);
+      // Alone, never the batch picked earlier; a stack cover is its stack.
+      assert.deepEqual(menu.frozen.target.keys, ["s:stack"]);
+      assert.equal(menu.frozen.target.assetId, "cover");
+      assert.equal(menu.frozen.target.inViewer, true);
+      assert.deepEqual(menu.frozen.target.scope, { request: {} });
+      assert.ok(!findItem(menu.entries, "open-viewer"));
+      if (active === "所有素材") {
+        const cut = findItem(menu.entries, "cut");
+        assert.equal(cut.disabled, true);
+        assert.equal(cut.shortcut, undefined);
+      }
+    }
+  });
+
+  it("viewer copy and cut act only on the shown file, even after select-all", async () => {
+    let shown = { id: "loose", image_path: "loose.png" };
+    const cutIdsRef = { current: [] };
+    const copied = [];
+    const cutOriginRef = { current: null };
+    const { copySelection, cutSelection } = appFragment("const copySelection =", "const copyFiles =", {
+      ...selection, viewerKeyOf: shown => selection.keyOfCard(shown, false), galleryKeys: () => ["a:loose", "s:stack"], project: "default", stackId: "", cutOriginRef, preview: true, active: "所有素材", viewerShownAsset: () => shown, cutIdsRef,
+      desktopAPI: () => ({ writeClipboardFiles() {} }),
+      copyFiles: collect => { copied.push(collect(100)); },
+      batchFilePaths: ids => ({ paths: ids.flatMap(id => id === "cover" ? ["cover.png", "member.png"] : [id + ".png"]) }),
+      stackFilePaths: units => ({ paths: units.map(unit => unit.path) }),
+      tr: text => text, notify() {},
+    }, "({ copySelection, cutSelection })");
+    copySelection();
+    assert.deepEqual((await copied[0]).paths, ["loose.png"]);
+    const onCut = appFragment("const onCut = (event: ClipboardEvent)", 'window.addEventListener("mousedown", onMouseDown)', {
+      cutSelection, overlaysUp: false, cardDragRef: { current: null }, pinterestActive: false,
+      canvasOpen: false, cardsLiveNow: () => true, isEditableTarget: () => false, active: "所有素材",
+    }, "onCut");
+    const cut = () => {
+      const event = new Event("cut", { cancelable: true });
+      onCut(event);
+      return event.defaultPrevented;
+    };
+    assert.equal(cut(), true);
+    assert.deepEqual(cutIdsRef.current, ["loose"]);
+    assert.deepEqual(cutOriginRef.current, { project: "default", scope: undefined });
+    shown = { id: "cover", image_path: "cover.png", stack: { id: "stack" } };
+    copySelection();
+    assert.deepEqual((await copied[1]).paths, ["cover.png"]);
+    assert.equal(cut(), false);
+    assert.deepEqual(cutIdsRef.current, []);
+    shown = null;
+    copySelection();
+    assert.equal(copied.length, 2, "no fallback to the batch while the picture is loading");
+    assert.equal(cut(), false);
+  });
+
+  it("the viewer omits only the open-viewer action in both the library and trash", () => {
+    for (const scope of ["all", "trash"]) {
+      const ctx = baseCtx({ scope, versionCanvas: true });
+      const card = idList(buildContextMenu(ctx));
+      const viewer = buildContextMenu({ ...ctx, inViewer: true });
+      assert.ok(card.includes("open-viewer"));
+      assert.deepEqual(idList(viewer), card.filter(id => id !== "open-viewer"));
+      assertNoBadSeparators(viewer, scope);
+    }
+  });
+
   it("single asset: exact entry order and separator positions", () => {
     const entries = buildContextMenu(baseCtx());
     assert.deepEqual(idList(entries), [
@@ -226,6 +308,28 @@ describe("context-menus / asset menu", () => {
     const withoutGroups = findItem(buildContextMenu(baseCtx()), "add-to-group");
     assert.deepEqual(idList(withoutGroups.submenu), ["add-to-group:create"]);
     assert.equal(withoutGroups.submenu[0].label, "用所选素材新建分组…");
+  });
+
+  it("file, cut, paste and trash shortcuts follow the platform and target", () => {
+    for (const [isMac, prefix] of [[true, "⌘"], [false, "Ctrl+"]]) {
+      const menu = overrides => buildContextMenu(baseCtx({ isMac, ...overrides }));
+      for (const selectionCount of [1, 3]) {
+        const assets = menu({ selectionCount });
+        assert.equal(findItem(assets, "copy-image").shortcut, prefix + "C");
+        assert.equal(findItem(assets, "cut").shortcut, prefix + "X");
+        assert.equal(findItem(assets, "move-to-trash").shortcut, "Delete");
+      }
+      const stack = menu({ target: "stack", cutActive: true });
+      assert.equal(findItem(stack, "stack-copy-images").shortcut, prefix + "C");
+      assert.equal(findItem(stack, "stack-move-to-trash").shortcut, "Delete");
+      assert.equal(findItem(stack, "paste-into-stack").shortcut, undefined);
+      assert.equal(findItem(menu({ canCopyFiles: false }), "copy-image").shortcut, undefined);
+      for (const target of ["gallery-blank", "stack-blank"]) {
+        const blank = { target, clipboardImportable: true };
+        assert.equal(findItem(menu(blank), "paste-import").shortcut, prefix + "V");
+        assert.equal(findItem(menu({ ...blank, cutActive: true }), "paste").shortcut, prefix + "V");
+      }
+    }
   });
 
   it("select-all shortcut follows the platform and greys out on an empty page", () => {

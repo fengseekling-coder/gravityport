@@ -7,8 +7,11 @@
  * it on the clipboard: nothing is written to disk. The gate is deliberately
  * narrow — https on Pinterest's image CDN only, before and after redirects,
  * bounded in size and time — so the renderer cannot turn it into a general
- * fetch-anything bridge.
+ * fetch-anything bridge. The address rule itself is the shared one in
+ * lib/remote-media-url.mjs.
  */
+
+import { remoteMediaUrl } from "../lib/remote-media-url.mjs";
 
 export const REMOTE_IMAGE_MAX_BYTES = 30 * 1024 * 1024;
 export const REMOTE_IMAGE_TIMEOUT_MS = 15_000;
@@ -16,16 +19,7 @@ const ALLOWED_HOSTS = new Set(["i.pinimg.com"]);
 
 /** { ok: true, href } for an allowed Pin image URL, else { ok: false }. */
 export function remoteClipboardImageUrl(value) {
-  if (typeof value !== "string" || value.length === 0 || value.length > 2048) return { ok: false };
-  let parsed;
-  try {
-    parsed = new URL(value);
-  } catch {
-    return { ok: false };
-  }
-  if (parsed.protocol !== "https:" || parsed.username || parsed.password || parsed.port) return { ok: false };
-  if (!ALLOWED_HOSTS.has(parsed.hostname)) return { ok: false };
-  return { ok: true, href: parsed.href };
+  return remoteMediaUrl(value, ALLOWED_HOSTS);
 }
 
 /**
@@ -34,6 +28,7 @@ export function remoteClipboardImageUrl(value) {
  */
 export async function fetchRemoteImageBytes(url, {
   fetch,
+  signal,
   maxBytes = REMOTE_IMAGE_MAX_BYTES,
   timeoutMs = REMOTE_IMAGE_TIMEOUT_MS,
 } = {}) {
@@ -42,10 +37,11 @@ export async function fetchRemoteImageBytes(url, {
   if (!target.ok) throw fail("invalid");
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const requestSignal = signal ? AbortSignal.any([controller.signal, signal]) : controller.signal;
   try {
     let response;
     try {
-      response = await fetch(target.href, { signal: controller.signal, credentials: "omit", cache: "no-store" });
+      response = await fetch(target.href, { signal: requestSignal, credentials: "omit", cache: "no-store" });
     } catch {
       throw fail(controller.signal.aborted ? "timeout" : "network");
     }

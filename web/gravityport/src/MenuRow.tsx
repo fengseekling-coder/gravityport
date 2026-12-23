@@ -61,12 +61,12 @@ export function MenuRow({ entry, onAction }: { entry: Extract<MenuEntry, { kind:
           if (!event.currentTarget.parentElement?.contains(event.relatedTarget as Node | null)) setOpen(false)
         }}
         aria-label={entry.label}
+        aria-keyshortcuts={entry.shortcut?.replace("⌘", "Meta+").replace("Ctrl+", "Control+")}
       >
         {iconFor(entry)}
         <span>{entry.label}</span>
-        {entry.shortcut && <small>{entry.shortcut}</small>}
+        {entry.shortcut && <small aria-hidden="true" data-shortcut={entry.shortcut} />}
         {!entry.shortcut && entry.id === "open-viewer" && <small><Icon name="enter" size={12} /></small>}
-        {entry.id === "move-to-trash" && <small><Icon name="backspace" size={12} /></small>}
         {entry.submenu && <small><Icon name="right" size={12} /></small>}
       </button>
       {open && entry.submenu && (

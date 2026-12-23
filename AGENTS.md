@@ -22,9 +22,9 @@
 
 ## Licensing
 
-- GravityPort is source-available under the root `LICENSE` using `PolyForm-Shield-1.0.0`; do not describe it as OSI-approved open-source software.
-- Preserve the root `LICENSE`, its `Required Notice` and `Licensor Line of Business` lines, the README license summary, `COMMERCIAL-LICENSE.md`, and the root package license metadata when changing public files.
-- Do not grant, imply, or document permission to use GravityPort's code for a competing product, or any other permission beyond the license text, without the copyright holder's separate written authorization.
+- GravityPort is open source under the Apache License 2.0 (`Apache-2.0`). The root `LICENSE` holds the unmodified license text and `NOTICE` holds the copyright notice; keep both, including in the desktop package and in `packages/gravityport-mcp`.
+- Keep the README license and trademark sections and the license metadata of the root package and `packages/gravityport-mcp` consistent with `LICENSE`.
+- The license does not cover the GravityPort name or logo. Do not grant, imply, or document trademark permissions beyond the README trademark section.
 - Keep third-party dependency licenses unchanged; project licensing metadata and dependency licensing metadata are separate scopes.
 
 ## Safety

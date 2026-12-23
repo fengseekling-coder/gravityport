@@ -1,6 +1,6 @@
 {
   "name": "gravityport-mcp",
-  "version": "0.3.21",
+  "version": "0.3.22",
   "type": "module",
   "bin": {
     "gravityport-mcp": "bin/gravityport-mcp.mjs"
@@ -8,14 +8,15 @@
   "engines": {
     "node": ">=18"
   },
-  "license": "PolyForm-Shield-1.0.0",
+  "license": "Apache-2.0",
   "mcpName": "io.github.fengseekling-coder/gravityport",
   "files": [
     "bin",
     "lib",
     "tools.json",
     "README.md",
-    "LICENSE"
+    "LICENSE",
+    "NOTICE"
   ],
   "homepage": "https://gravityport.azhuilab.com/en/",
   "repository": {

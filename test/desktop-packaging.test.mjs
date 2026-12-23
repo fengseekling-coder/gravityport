@@ -556,7 +556,7 @@ test("desktop package excludes every non-runtime project surface", () => {
     "/assets/default/images/library-image.png",
     "/bin/mosa.mjs",
     "/CHANGELOG.md",
-    "/COMMERCIAL-LICENSE.md",
+    "/CONTRIBUTING.md",
     "/desktop/assets/mosa-app-icon.svg",
     "/desktop/licenses/GPL-3.0.txt",
     "/desktop/licenses/LGPL-3.0.txt",
@@ -592,6 +592,7 @@ test("desktop package excludes every non-runtime project surface", () => {
 test("desktop package keeps every required runtime surface", () => {
   for (const path of [
     "/LICENSE",
+    "/NOTICE",
     "/package.json",
     "/web/gravityport/dist/index.html",
     "/web/gravityport/dist/build-identity.json",
@@ -816,7 +817,10 @@ test("keeps the desktop window single-instance and sandboxed", async () => {
   assert.match(source, /contextIsolation: true/);
   assert.match(source, /nodeIntegration: false/);
   assert.match(source, /sandbox: true/);
-  assert.match(source, /setWindowOpenHandler\(\(\) => \(\{ action: "deny" \}\)\)/);
+  const openHandler = source.match(/setWindowOpenHandler\(\(\{ url \}\) => \{([\s\S]*?)\n  \}\);/)?.[1] || "";
+  assert.deepEqual(openHandler.match(/action: "\w+"/g), ['action: "deny"'], "no page ever gets a window");
+  assert.match(openHandler, /pinterestEmbedLink\(url, frameUrls\)/, "only the Pinterest player's own links leave for the browser");
+  assert.match(source, /on\("will-frame-navigate", \(event\) => \{\s*if \(!event\.isMainFrame && !isPinterestEmbedUrl\(event\.url\)\) event\.preventDefault\(\);/);
   assert.match(source, /webContents\.on\("will-navigate", blockForeignNavigation\)/);
   assert.match(source, /webContents\.on\("will-redirect", blockForeignNavigation\)/);
   assert.match(source, /setPermissionCheckHandler\(\(\) => false\)/);
@@ -836,7 +840,8 @@ test("keeps the desktop window single-instance and sandboxed", async () => {
   // inside .viewer-stage as .viewer-image elements instead of external windows.
   const viewerSource = await readFile(resolve(import.meta.dirname, "..", "web", "gravityport", "src", "ImageViewer.tsx"), "utf8");
   assert.match(viewerSource, /<img\b[^>]*className="viewer-image"/);
-  assert.match(viewerSource, /<video\b[^>]*className="viewer-image"/);
+  // The video may add "over-poster" while a poster covers it; it is always a .viewer-image.
+  assert.match(viewerSource, /<video\b[^>]*className=(?:"viewer-image"|\{[^}]*"viewer-image[" ])/);
   const appSource = (await Promise.all([
     readFile(resolve(import.meta.dirname, "..", "web", "gravityport", "src", "App.tsx"), "utf8"),
     readFile(resolve(import.meta.dirname, "..", "web", "gravityport", "src", "InspectorDetails.tsx"), "utf8"),

@@ -10,12 +10,16 @@
  * column by App) and opened in the shared ImageViewer. Right-clicking a Pin
  * (card or viewer) hands it to App's context menu, which only opens and links
  * (buildPinterestPinMenu): Pinterest's API terms forbid storing its content.
+ * A video Pin plays in the viewer straight from Pinterest's CDN when the API
+ * supplied a playable address (pinViewerMedia); otherwise the viewer shows its
+ * cover and says the video plays only on Pinterest.
  */
 
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   createPinterestPager,
   fetchPinterestStatus,
+  isPinterestVideoPin,
   listPinterestBoardPins,
   listPinterestBoards,
   pinterestErrorMessage,
@@ -24,13 +28,15 @@ import {
   type PinterestPin,
   type PinterestStatus,
 } from "./pinterest-api.js";
-import { desktopAPI } from "./desktop.js";
-import { layoutPinColumns, visiblePinterestBoards } from "./pinterest-layout.js";
+import { layoutPinColumns, pinCardDimensions, pinImageCount, visiblePinterestBoards } from "./pinterest-layout.js";
+import { neighbourAssetId } from "./gallery-keys.js";
 import { pinterestFormat, pinterestText } from "./pinterest-strings.js";
-import { pinterestConnectAvailable, usePinterestConnection } from "./use-pinterest-connection.js";
+import { usePinterestConnection } from "./use-pinterest-connection.js";
+import { PinterestBusinessNote, PinterestConvertLink } from "./pinterest-links.js";
 import type { Language } from "./i18n.js";
 import Icon from "./Icon";
 import ImageViewer from "./ImageViewer";
+import { clearWarmedViewerPreviews } from "./viewer-preload.js";
 import "./pinterest.css";
 
 type BoardsPager = ReturnType<typeof createPinterestPager<PinterestBoard>>;
@@ -48,8 +54,6 @@ function errorCode(error: unknown): string {
 export type PinterestGuideProps = {
   language: Language;
   needsReconnect: boolean;
-  /** False while first connections are closed: 即将上线 replaces the button. */
-  connectAvailable: boolean;
   connecting: boolean;
   error: string;
   onConnect: () => void;
@@ -60,7 +64,6 @@ export type PinterestGuideProps = {
 export function PinterestGuide({
   language,
   needsReconnect,
-  connectAvailable,
   connecting,
   error,
   onConnect,
@@ -68,12 +71,19 @@ export function PinterestGuide({
   onOpenSettings,
 }: PinterestGuideProps) {
   const t = (text: string) => pinterestText(text, language);
-  const closed = !connectAvailable && !connecting;
   return (
     <div className="pinterest-guide">
       {/* 任务 359（MAIN-32d）：引导页标题用名词短语，错误行另用带指令的整句。 */}
-      <h2>{needsReconnect ? t("Pinterest 授权已失效") : closed ? "Pinterest" : t("连接 Pinterest")}</h2>
-      <p>{t("连接后可在此浏览 Pinterest 账号里的画板和 Pin。内容直接从 Pinterest 加载。")}</p>
+      <h2>{needsReconnect ? t("Pinterest 授权已失效") : t("连接 Pinterest")}</h2>
+      <p>
+        {t("浏览 Pinterest 企业账号里的画板和 Pin。")}
+        {needsReconnect ? null : (
+          <>
+            <br />
+            <PinterestBusinessNote language={language} />
+          </>
+        )}
+      </p>
       {error ? <p className="pinterest-error-text">{error}</p> : null}
       <div className="pinterest-guide-actions">
         {connecting ? (
@@ -81,17 +91,26 @@ export function PinterestGuide({
             <button type="button" className="pinterest-primary" disabled>{t("正在等待浏览器授权…")}</button>
             <button type="button" className="pinterest-secondary" onClick={onCancel}>{t("取消")}</button>
           </>
-        ) : closed ? (
-          <span className="pinterest-status-badge">{t("即将上线")}</span>
         ) : (
           <button type="button" className="pinterest-primary" onClick={onConnect}>
             {needsReconnect ? t("重新连接") : t("连接 Pinterest")}
           </button>
         )}
       </div>
-      {onOpenSettings ? (
+      {needsReconnect && onOpenSettings ? (
         <button type="button" className="pinterest-link" onClick={onOpenSettings}>{t("打开设置")}</button>
       ) : null}
+    </div>
+  );
+}
+
+/** 重试, plus the conversion steps when Pinterest refused the account (a personal one). */
+function PinterestErrorActions({ language, code, onRetry }: { language: Language; code: string; onRetry: () => void }) {
+  const t = (text: string) => pinterestText(text, language);
+  return (
+    <div className="pinterest-error-actions">
+      <button type="button" className="pinterest-secondary" onClick={onRetry}>{t("重试")}</button>
+      {code === "PINTEREST_ACCESS_DENIED" ? <PinterestConvertLink language={language} /> : null}
     </div>
   );
 }
@@ -102,6 +121,8 @@ export type PinterestBoardGridProps = {
   columns?: number;
   loading: boolean;
   error: string;
+  /** Code of the error behind `error`; an access denial also offers the conversion steps. */
+  errorCode?: string;
   onOpenBoard: (board: PinterestBoard) => void;
   onRetry: () => void;
 };
@@ -117,6 +138,7 @@ export function PinterestBoardGrid({
   columns,
   loading,
   error,
+  errorCode: code = "",
   onOpenBoard,
   onRetry,
 }: PinterestBoardGridProps) {
@@ -129,7 +151,7 @@ export function PinterestBoardGrid({
       return (
         <div className="pinterest-inline-state">
           <p className="pinterest-error-text">{error}</p>
-          <button type="button" className="pinterest-secondary" onClick={onRetry}>{t("重试")}</button>
+          <PinterestErrorActions language={language} code={code} onRetry={onRetry} />
         </div>
       );
     }
@@ -143,7 +165,7 @@ export function PinterestBoardGrid({
       {error ? (
         <div className="pinterest-error-row" role="alert">
           <span>{error}</span>
-          <button type="button" className="pinterest-secondary" onClick={onRetry}>{t("重试")}</button>
+          <PinterestErrorActions language={language} code={code} onRetry={onRetry} />
         </div>
       ) : null}
       {boards.map((board) => (
@@ -181,6 +203,8 @@ export type PinterestPinGridProps = {
   columns: PinterestPin[][];
   loading: boolean;
   error: string;
+  /** Code of the error behind `error`; an access denial also offers the conversion steps. */
+  errorCode?: string;
   /** The selected Pin gets the gallery's selection outline. */
   selectedPinId?: string | null;
   onSelectPin?: (pin: PinterestPin) => void;
@@ -191,13 +215,77 @@ export type PinterestPinGridProps = {
   onRetry: () => void;
 };
 
-function isVideoPin(pin: PinterestPin): boolean {
-  return /video/i.test(pin.media_type);
+/** The picture a Pin card shows (a video Pin's cover), also the viewer's first frame. */
+function pinCardImage(pin: PinterestPin): string {
+  if (isPinterestVideoPin(pin) && pin.video_cover_url) return pin.video_cover_url;
+  return pin.thumbnail?.url || pin.image?.url || "";
 }
 
-function pinCardImage(pin: PinterestPin): string {
-  if (isVideoPin(pin) && pin.video_cover_url) return pin.video_cover_url;
-  return pin.thumbnail?.url || "";
+/**
+ * What the viewer shows for a Pin:
+ * - "video": the Pin's video, played from the address Pinterest supplied,
+ *   with the card's picture as the poster;
+ * - "video-embed": a video Pin without a playable address — Pinterest's
+ *   official player (`embedSrc`) over its cover. The player shows public Pins
+ *   only, so on a private board it plays the Pin this one was saved from;
+ * - "video-cover": a private board's Pin that was not saved from another — its
+ *   cover, with a note that the video plays only on Pinterest;
+ * - "image": the 1200x image over the card's thumbnail.
+ * Sizes come from the video, then the still; 1 means unknown (the viewer
+ * reads the size from the loaded media).
+ */
+export type PinViewerMedia = {
+  mode: "video" | "video-embed" | "video-cover" | "image";
+  src: string;
+  /** "video-embed" only: the official player's page for this Pin. */
+  embedSrc?: string;
+  /** "video": the poster. Otherwise the underlay drawn until `src` has decoded ("" when it would be `src` itself). */
+  cover: string;
+  width: number;
+  height: number;
+};
+
+/** Pinterest's official player page for a Pin id; "" for anything that is not one (digits only). */
+export function pinEmbedSrc(id: string): string {
+  return /^\d+$/.test(id) ? `https://assets.pinterest.com/ext/embed.html?id=${id}` : "";
+}
+
+export function pinViewerMedia(pin: PinterestPin, privateBoard = false): PinViewerMedia {
+  const card = pinCardImage(pin);
+  const sized = [pin.image, pin.thumbnail, pin.video].find((dims) => dims && dims.width > 0 && dims.height > 0) ?? null;
+  const stillSize = { width: sized?.width || 1, height: sized?.height || 1 };
+  if (isPinterestVideoPin(pin) && pin.video) {
+    const video = pin.video;
+    const size = video.width > 0 && video.height > 0 ? { width: video.width, height: video.height } : stillSize;
+    return { mode: "video", src: video.url, cover: card, ...size };
+  }
+  const src = pin.image?.url || card;
+  const embedSrc = isPinterestVideoPin(pin) && src ? pinEmbedSrc(privateBoard ? pin.source_pin_id : pin.id) : "";
+  return {
+    mode: embedSrc ? "video-embed" : isPinterestVideoPin(pin) ? "video-cover" : "image",
+    src,
+    ...(embedSrc ? { embedSrc } : {}),
+    cover: card && card !== src ? card : "",
+    ...stillSize,
+  };
+}
+
+/** Board paging stops at either end. Warm only reachable image Pins, never videos. */
+export function pinViewerPrefetchSrcs(pins: readonly PinterestPin[], index: number): string[] {
+  const urls = new Set<string>();
+  for (const step of [1, -1, 2, -2]) {
+    const pin = pins[index + step];
+    if (!pin || isPinterestVideoPin(pin)) continue;
+    if (Math.abs(step) === 1 && pin.image?.url) urls.add(pin.image.url);
+    const thumb = pinCardImage(pin);
+    if (thumb) urls.add(thumb);
+  }
+  return [...urls];
+}
+
+export function pinImageCountText(pin: PinterestPin, language: Language): string {
+  const count = pinImageCount(pin);
+  return count ? pinterestFormat("共 {count} 张", { count }, language) : "";
 }
 
 function PinterestPinCard({
@@ -217,17 +305,22 @@ function PinterestPinCard({
 }) {
   const t = (text: string) => pinterestText(text, language);
   const src = pinCardImage(pin);
-  const dims = pin.thumbnail;
-  const ratio = dims && dims.width > 0 && dims.height > 0 ? `${dims.width} / ${dims.height}` : "1 / 1";
+  const dims = pinCardDimensions(pin);
+  const ratio = dims ? `${dims.width} / ${dims.height}` : "1 / 1";
+  const countText = pinImageCountText(pin, language);
   // The title lives in the hover tooltip (tooltip.ts picks up `title`), never on the card.
-  return (
+  const card = (
     <button
       type="button"
       className={`asset-card pinterest-pin-card${selected ? " asset-selected" : ""}`}
+      data-asset-id={pin.id}
       style={{ aspectRatio: ratio }}
       title={pin.title || undefined}
-      aria-label={pin.title || undefined}
+      aria-label={[pin.title, countText].filter(Boolean).join(" · ") || undefined}
       aria-pressed={selected}
+      onFocus={(event) => {
+        if (!selected && event.currentTarget.matches(":focus-visible")) onSelectPin?.(pin);
+      }}
       onClick={(event) => {
         if (event.detail > 1) return;
         (onSelectPin ?? onOpenPin)(pin);
@@ -244,11 +337,17 @@ function PinterestPinCard({
       ) : (
         <span className="black-image" aria-hidden="true" />
       )}
-      {isVideoPin(pin) ? (
+      {isPinterestVideoPin(pin) ? (
         <span className="video-mark" title={t("视频")} aria-label={t("视频")}><Icon name="play" size={12} /></span>
       ) : null}
     </button>
   );
+  return countText ? (
+    <div>
+      {card}
+      <span className="pinterest-image-count" aria-hidden="true">{countText}</span>
+    </div>
+  ) : card;
 }
 
 export function PinterestPinGrid({
@@ -256,6 +355,7 @@ export function PinterestPinGrid({
   columns,
   loading,
   error,
+  errorCode: code = "",
   selectedPinId = null,
   onSelectPin,
   onOpenPin,
@@ -272,7 +372,7 @@ export function PinterestPinGrid({
       return (
         <div className="pinterest-inline-state">
           <p className="pinterest-error-text">{error}</p>
-          <button type="button" className="pinterest-secondary" onClick={onRetry}>{t("重试")}</button>
+          <PinterestErrorActions language={language} code={code} onRetry={onRetry} />
         </div>
       );
     }
@@ -283,7 +383,7 @@ export function PinterestPinGrid({
       {error ? (
         <div className="pinterest-error-row" role="alert">
           <span>{error}</span>
-          <button type="button" className="pinterest-secondary" onClick={onRetry}>{t("重试")}</button>
+          <PinterestErrorActions language={language} code={code} onRetry={onRetry} />
         </div>
       ) : null}
       <div className="pinterest-pin-columns">
@@ -335,7 +435,7 @@ function externalLinkHost(url: string): string {
 export function PinterestPinDetail({ language, pin, onOpen, onOpenViewer, viewerOpen = false, onClose }: PinterestPinDetailProps) {
   const [openFailed, setOpenFailed] = useState(false);
   const t = (text: string) => pinterestText(text, language);
-  const thumbUrl = pin.thumbnail?.url || pin.image?.url || pin.video_cover_url;
+  const thumbUrl = pinCardImage(pin);
   const externalHost = pin.link ? externalLinkHost(pin.link) : "";
   const openUrl = async (url: string) => {
     const ok = await onOpen(url);
@@ -357,7 +457,7 @@ export function PinterestPinDetail({ language, pin, onOpen, onOpenViewer, viewer
           {thumbUrl ? (
             <img src={thumbUrl} alt="" draggable={false} referrerPolicy="no-referrer" />
           ) : null}
-          {isVideoPin(pin) ? (
+          {isPinterestVideoPin(pin) ? (
             <span className="video-mark" aria-hidden="true"><Icon name="play" size={12} /></span>
           ) : null}
           <Icon name="expand" />
@@ -403,29 +503,6 @@ export function PinterestPinDetail({ language, pin, onOpen, onOpenViewer, viewer
 }
 
 // ============================================================================
-// External links
-// ============================================================================
-
-/**
- * Open a plain web page: through the desktop bridge when available, falling
- * back to window.open in a browser. Returns false when nothing opened, which
- * the UI reports as "无法打开链接".
- */
-export async function openExternalPinterestLink(url: string): Promise<boolean> {
-  const desktop = desktopAPI();
-  if (desktop?.openExternalLink) {
-    try {
-      const result = await desktop.openExternalLink(url);
-      return Boolean(result?.ok);
-    } catch {
-      return false;
-    }
-  }
-  const opened = window.open(url, "_blank", "noopener,noreferrer");
-  return Boolean(opened);
-}
-
-// ============================================================================
 // Container
 // ============================================================================
 
@@ -458,6 +535,7 @@ export type PinterestViewHandle = {
   /** Viewer → board, board → board list. */
   back: () => void;
   openViewer: () => void;
+  selectNeighbour: (key: Parameters<typeof neighbourAssetId>[2]) => void;
   /** The Pin context menu's 在查看器中打开: open this Pin of the current board. */
   openPin: (pinId: string) => void;
 };
@@ -475,6 +553,8 @@ export type PinterestViewProps = {
   onChrome?: (chrome: PinterestChrome) => void;
   onOpenSettings?: () => void;
   onBoardCountChange?: (count: number, complete: boolean) => void;
+  /** The connection status the view settled on (for the sidebar's Business tag). */
+  onStatusChange?: (status: PinterestStatus) => void;
   /** Right-click on a Pin card (inViewer false) or in the viewer (true). The
    * card's Pin is selected first, like a gallery card's right-click. */
   onPinContextMenu?: (pin: PinterestPin, x: number, y: number, inViewer: boolean) => void;
@@ -494,7 +574,7 @@ const EMPTY_PINS_STATE: PinterestPagerState<PinterestPin> = {
 };
 
 export const PinterestView = forwardRef<PinterestViewHandle, PinterestViewProps>(function PinterestView(
-  { language, columns, fullscreen = false, onToggleFullscreen, suspended = false, onSelectPin, onChrome, onOpenSettings, onBoardCountChange, onPinContextMenu },
+  { language, columns, fullscreen = false, onToggleFullscreen, suspended = false, onSelectPin, onChrome, onOpenSettings, onBoardCountChange, onStatusChange, onPinContextMenu },
   handleRef
 ) {
   const [statusPhase, setStatusPhase] = useState<"loading" | "ready" | "error">("loading");
@@ -519,6 +599,8 @@ export const PinterestView = forwardRef<PinterestViewHandle, PinterestViewProps>
   onChromeRef.current = onChrome;
   const onBoardCountChangeRef = useRef(onBoardCountChange);
   onBoardCountChangeRef.current = onBoardCountChange;
+  const onStatusChangeRef = useRef(onStatusChange);
+  onStatusChangeRef.current = onStatusChange;
 
   const t = (text: string) => pinterestText(text, language);
   const connected = statusPhase === "ready" && status?.connected === true && status.needsReconnect !== true;
@@ -586,6 +668,10 @@ export const PinterestView = forwardRef<PinterestViewHandle, PinterestViewProps>
     setStatus(code === "PINTEREST_RECONNECT_REQUIRED" ? { connected: false, needsReconnect: true } : { connected: false });
   }, [listError]);
 
+  useEffect(() => {
+    if (statusPhase === "ready" && status) onStatusChangeRef.current?.(status);
+  }, [statusPhase, status]);
+
   // Sidebar badge: boards loaded so far, complete once paging is exhausted.
   useEffect(() => {
     if (!connected) return;
@@ -601,8 +687,29 @@ export const PinterestView = forwardRef<PinterestViewHandle, PinterestViewProps>
   }, [board, viewing]);
 
   const pins = pinsState.items;
+  const [columnWidth, setColumnWidth] = useState<number>();
+  const gridVisible = Boolean(board && !viewing && pins.length);
+  useLayoutEffect(() => {
+    if (!gridVisible) return;
+    const column = scrollRef.current?.querySelector(".pinterest-pin-column");
+    if (!column) return;
+    const measure = () => {
+      const width = column.getBoundingClientRect().width;
+      if (width > 0) setColumnWidth(width);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(column);
+    return () => observer.disconnect();
+  }, [gridVisible]);
+  const pinColumns = useMemo(() => layoutPinColumns(pins, columns, columnWidth), [pins, columns, columnWidth]);
   const selectedIndex = selectedPinId ? pins.findIndex((pin) => pin.id === selectedPinId) : -1;
   const selectedPin = selectedIndex >= 0 ? pins[selectedIndex] : null;
+  // Keep neighbours across page turns, but release them on close or unmount.
+  const viewerOpen = Boolean(board && viewing && selectedPin);
+  useEffect(() => {
+    if (viewerOpen) return clearWarmedViewerPreviews;
+  }, [viewerOpen]);
 
   // Like the main gallery, a board always has a focused Pin: the first one once
   // the list loads, so the right column is there from the start and clicking
@@ -656,6 +763,22 @@ export const PinterestView = forwardRef<PinterestViewHandle, PinterestViewProps>
       },
       openViewer: () => {
         if (selectedPin) openViewerFor(selectedPin);
+      },
+      selectNeighbour: (key) => {
+        const grid = scrollRef.current;
+        if (!grid || !selectedPin || viewing) return;
+        // All Pins of the loaded pages are mounted. Read the actual masonry
+        // boxes so differently sized cards follow the gallery's arrow rules.
+        const cards = Array.from(grid.querySelectorAll<HTMLElement>(".pinterest-pin-card")).map((node) => {
+          const { left, top, bottom, width, height } = node.getBoundingClientRect();
+          return { node, id: node.dataset.assetId || "", left, top, bottom, centerX: left + width / 2, centerY: top + height / 2 };
+        });
+        const id = neighbourAssetId(cards, selectedPin.id, key);
+        const next = cards.find((card) => card.id === id);
+        if (!next) return;
+        setSelectedPinId(next.id);
+        next.node.focus({ preventScroll: true });
+        next.node.scrollIntoView({ block: "nearest" });
       },
       openPin: (pinId: string) => {
         const pin = pins.find((entry) => entry.id === pinId);
@@ -745,7 +868,6 @@ export const PinterestView = forwardRef<PinterestViewHandle, PinterestViewProps>
       <PinterestGuide
         language={language}
         needsReconnect={status?.needsReconnect === true}
-        connectAvailable={pinterestConnectAvailable(status)}
         connecting={connection.phase.kind === "connecting"}
         error={connection.phase.kind === "error" ? t(connection.phase.message) : ""}
         onConnect={connection.start}
@@ -758,9 +880,10 @@ export const PinterestView = forwardRef<PinterestViewHandle, PinterestViewProps>
       <>
         <PinterestPinGrid
           language={language}
-          columns={layoutPinColumns(pinsState.items, columns)}
+          columns={pinColumns}
           loading={pinsState.loading && pinsState.items.length === 0}
           error={pinsState.error ? t(pinterestErrorMessage(pinsState.error)) : ""}
+          errorCode={errorCode(pinsState.error)}
           selectedPinId={selectedPinId}
           onSelectPin={(pin) => {
             setSelectedPinId(pin.id);
@@ -790,6 +913,7 @@ export const PinterestView = forwardRef<PinterestViewHandle, PinterestViewProps>
           // state until a visible board arrives or paging ends.
           loading={!boardsState.done && !boardsState.error && visibleBoards.length === 0}
           error={boardsState.error ? t(pinterestErrorMessage(boardsState.error)) : ""}
+          errorCode={errorCode(boardsState.error)}
           onOpenBoard={openBoard}
           onRetry={retryList}
         />
@@ -803,24 +927,32 @@ export const PinterestView = forwardRef<PinterestViewHandle, PinterestViewProps>
 
   // The viewer replaces the Pin grid (as it does the gallery); the grid's
   // scroll position is restored on the way back. Pinterest content is
-  // read-only: no drag; the context menu only opens and links.
+  // read-only: no drag; the context menu only opens and links. A failure says
+  // what could not be shown and offers no button: the Pin's own page is one
+  // click away in the right column and the context menu.
   if (board && viewing && selectedPin) {
-    const src = selectedPin.image?.url || selectedPin.thumbnail?.url || selectedPin.video_cover_url;
+    const media = pinViewerMedia(selectedPin, isSecretBoard(board));
+    const isVideo = media.mode === "video";
     return (
       <ImageViewer
         assetKey={selectedPin.id}
-        width={selectedPin.image?.width || 1}
-        height={selectedPin.image?.height || 1}
-        src={src || undefined}
+        width={media.width}
+        height={media.height}
+        src={media.src || undefined}
+        isVideo={isVideo}
+        posterSrc={isVideo ? media.cover || undefined : undefined}
+        thumbSrc={isVideo ? undefined : media.cover || undefined}
+        prefetchSrcs={pinViewerPrefetchSrcs(pins, selectedIndex)}
+        failure={{ text: t(isVideo ? "无法播放此视频。" : "无法显示此图片。") }}
+        embed={media.embedSrc ? { src: media.embedSrc, label: t("Pinterest 视频播放器") } : undefined}
+        notice={media.mode === "video-cover" ? { text: t("此视频只能在 Pinterest 中播放。") } : undefined}
         language={language}
         disabled={suspended}
         fullscreen={fullscreen}
         onNavigate={navigateViewer}
         onToggleFullscreen={() => onToggleFullscreen?.()}
         onContextMenu={(x, y) => onPinContextMenu?.(selectedPin, x, y, true)}
-        onOpenLocation={() => {}}
         message=""
-        openLocationLabel=""
       />
     );
   }

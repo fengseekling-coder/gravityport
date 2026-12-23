@@ -9,12 +9,13 @@
  * programmatic scrollTop writes) on their side.
  */
 
+import type { SelectionKey } from "./selection"
 import type { MasonryModel } from "./gallery-window"
 
 /** One view's leaving state. anchorId/anchorOffset carry the position,
  * scrollTop is the fallback when the anchor card is gone, loaded is the
- * loaded-window size to re-fetch before restoring, selected is the focused
- * card to re-inspect. */
+ * loaded-window size to re-fetch before restoring, selected records the displayed card id.
+ * Only focusKey can restore a selection across a cover change. */
 export type GalleryScrollRecord = {
   anchorId: string
   /** anchor card top minus scrollTop; negative when the card straddles the top edge. */
@@ -22,6 +23,7 @@ export type GalleryScrollRecord = {
   scrollTop: number
   loaded: number
   selected: string
+  focusKey?: SelectionKey | ""
 }
 
 export type GalleryScrollAnchor = { anchorId: string; anchorOffset: number }
@@ -140,6 +142,12 @@ export function listChangedInPlace(previousIds: readonly string[], ids: readonly
     if (previousIds[index] !== ids[index]) return true
   }
   return false
+}
+
+/** Keys that scroll the gallery on their own (the browser's default
+ * scrolling): pressing one is the user taking the scroll position. */
+export function isGalleryScrollKey(key: string): boolean {
+  return key === "PageUp" || key === "PageDown" || key === "Home" || key === "End" || key === " "
 }
 
 /** True when the same view's list grew by a page appended at the end and

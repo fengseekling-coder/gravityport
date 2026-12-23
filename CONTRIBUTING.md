@@ -2,7 +2,7 @@
 
 GravityPort welcomes focused bug fixes, tests, documentation improvements, and narrowly scoped feature proposals.
 
-GravityPort is source-available under the [PolyForm Shield License 1.0.0](LICENSE), not an OSI-approved open-source project. By submitting a contribution, you confirm that you have the right to provide it and agree that it may be distributed under the repository license.
+GravityPort is open source under the [Apache License 2.0](LICENSE). Contributions are accepted under the same license, as section 5 of the license describes. By submitting a contribution, you confirm that you have the right to provide it under these terms.
 
 ## Before You Start
 

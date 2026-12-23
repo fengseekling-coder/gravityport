@@ -6,6 +6,6 @@ contact_links:
   - name: Security vulnerability
     url: https://github.com/fengseekling-coder/gravityport/security/advisories/new
     about: Report vulnerabilities privately. Do not open a public Issue.
-  - name: Licensing questions
-    url: https://github.com/fengseekling-coder/gravityport/blob/main/COMMERCIAL-LICENSE.md
-    about: Read what the license permits and how to ask about other terms.
+  - name: License and trademarks
+    url: https://github.com/fengseekling-coder/gravityport/blob/main/README.md#license
+    about: Read what the Apache License 2.0 permits and how the GravityPort name and logo may be used.

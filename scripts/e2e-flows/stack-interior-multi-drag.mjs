@@ -4,8 +4,8 @@
 // pressed on one of them drags out of the window as three files — it used to
 // hand over only the pressed card — and the drag ghost shows the selected
 // count. A two-member selection dropped before another member reorders as one
-// block (the PATCH replaces the whole stack order, computed from the view's
-// display order). A single-card drag still hands over exactly one path with
+// block (one relative move naming only the two members; the view shows the
+// stack's manual order). A single-card drag still hands over exactly one path with
 // no count badge, and a stack-card drag inside the stack never merges.
 export const name = "stack-interior-multi-drag";
 export const description = "auto stack of 5: marquee 3 members and drag out hands 3 paths, ghost shows 3 -> 2 members dragged before another member move as one block, server order matches the view-order block move, ghost shows 2 -> single member drag out still hands 1 path, no count badge";
@@ -56,7 +56,7 @@ export async function run(ctx) {
     }
 
     // Block reorder: the two selected members move as one block before the
-    // target; the PATCH basis is the view's display order at drag time.
+    // target, in their order on screen (the stack's manual order).
     const expectedOrder = moveBlockRelative(result.domBefore, result.blockIds, result.targetId, result.placement);
     const orderNow = ((await ctx.api(server.origin, "GET", `/api/asset-stacks/${stackId}/assets?project=default&limit=250`)).assets || [])
       .map((asset) => asset.id);
@@ -162,32 +162,14 @@ function stackInteriorSource(config) {
       buttons: type === 'pointerup' ? 0 : 1, clientX: x, clientY: y, ...extra,
     }));
     // Escape until no card is marked, with the empty state holding for several
-    // reads: every view reload re-lands the implicit selection on the first
-    // card, and a marked card would turn the marquee press into a card drag.
-    async function resetSelection({ clearImplicitFocus = false } = {}) {
+    // reads. Only a marked card gets the key: a ring is always the user's own
+    // selection, and Escape without one leaves the stack (task 384).
+    async function resetSelection() {
       let emptyReads = 0;
       const deadline = Date.now() + 20000;
-      // A lone highlight on the first member may be the app's implicit focus
-      // (a view load re-picks it after a clear). Since task 384, Escape with
-      // only that focus left leaves the stack instead of clearing it. The
-      // later parts select by clicking, which replaces that focus, so it
-      // counts as cleared there. Part A's marquee presses that very card and
-      // needs it gone: click it first (a user selection Escape clears inside
-      // the stack). Only Part A does this — it runs before any drag, and the
-      // app swallows the first synthetic click after a drag.
-      const onlyImplicitFocus = () => {
-        const ids = selectedIds();
-        return ids.length === 1 && ids[0] === visibleIds()[0];
-      };
       while (Date.now() < deadline) {
-        if (selectedIds().length && (clearImplicitFocus || !onlyImplicitFocus())) {
+        if (selectedIds().length) {
           emptyReads = 0;
-          if (onlyImplicitFocus()) {
-            const focusCard = cardFor(selectedIds()[0]);
-            if (!focusCard) throw new Error('reset: focused card missing ' + JSON.stringify({ selected: selectedIds(), visible: visibleIds() }));
-            click(focusCard);
-            await sleep(100);
-          }
           window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
         } else emptyReads += 1;
         if (emptyReads >= 3) return;
@@ -242,7 +224,7 @@ function stackInteriorSource(config) {
     await waitForGalleryStable();
 
     // ── Part A: marquee three members, press one, drag out of the window ──
-    await resetSelection({ clearImplicitFocus: true });
+    await resetSelection();
     const shown = visibleIds();
     const first3 = shown.slice(0, 3);
     const boxes = first3.map((id) => cardFor(id).getBoundingClientRect());
@@ -315,7 +297,7 @@ function stackInteriorSource(config) {
     pointer(window, 'pointerup', dropX, dropY);
     await sleep(80);
     click(pressCard);
-    // The drop PATCHes the whole order computed from the view's display order.
+    // The drop sends one relative move; the server order becomes the block move.
     const expectedNext = (() => {
       const moving = new Set(blockIds);
       const block = domBefore.filter((id) => moving.has(id));

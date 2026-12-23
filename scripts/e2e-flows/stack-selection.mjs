@@ -66,6 +66,9 @@ function stackSelectionSource(total) {
     const cards = () => Array.from(document.querySelectorAll('.asset-card[data-asset-id]:not(.asset-card-virtual-placeholder)'));
     const isStack = (card) => Boolean(card.querySelector('.stack-mark'));
     const selected = () => cards().filter((card) => card.classList.contains('asset-selected'));
+    // The card the app focused by itself: shown in the inspector, not ringed.
+    const appFocusedFirst = () => selected().length === 0
+      && window.__mosaLibrarySync.selection().selected === cards()[0]?.getAttribute('data-asset-id');
     const navSmall = (label) => Array.from(document.querySelectorAll('.main-nav button'))
       .find((button) => Array.from(button.querySelectorAll(':scope > span')).some((span) => span.textContent.trim() === label))
       ?.querySelector('small')?.textContent || '0';
@@ -173,7 +176,7 @@ function stackSelectionSource(total) {
     await waitFor(() => navSmall('回收站') === '0', 'undo restores the plain image');
 
     // 4d. After a trash move the focus falls back to the first card on its
-    // own. That card must not ride along: Delete with nothing picked does
+    // own, without a ring. That card must not ride along: Delete with nothing picked does
     // nothing, and a ⌘-click batch starts from the clicked card alone (it used
     // to sweep the newest card, out of sight at the top, into the trash).
     await escape();
@@ -185,7 +188,7 @@ function stackSelectionSource(total) {
     await waitFor(() => document.querySelector('.context-menu'), 'victim menu');
     menuButton('移到回收站').click();
     await waitFor(() => navSmall('回收站') === '1', 'victim in the trash');
-    const firstId = await waitFor(() => selected().length === 1 && selected()[0] === cards()[0]
+    const firstId = await waitFor(() => appFocusedFirst()
       ? cards()[0].getAttribute('data-asset-id') : '', 'focus falls back to the first card');
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true, cancelable: true }));
     await sleep(600);
@@ -201,7 +204,7 @@ function stackSelectionSource(total) {
     await sleep(300);
     const firstKept = cards()[0]?.getAttribute('data-asset-id') === firstId && navSmall('回收站') === '2';
     // A Shift-marquee adds to the selection, but not to that fallback focus.
-    await waitFor(() => selected().length === 1 && selected()[0] === cards()[0], 'focus falls back to the first card again');
+    await waitFor(appFocusedFirst, 'focus falls back to the first card again');
     const sweepCard = cards().find((card, index) => index > 0 && !isStack(card)) || cards()[1];
     const sweepBox = sweepCard.getBoundingClientRect();
     const sweepPointer = (target, type, x, y) => target.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, shiftKey: true, pointerId: 22, pointerType: 'mouse', button: 0, buttons: type === 'pointerup' ? 0 : 1, clientX: x, clientY: y }));

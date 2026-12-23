@@ -248,7 +248,7 @@ async function reconcileCodexSources(options: {
   const deferredObservations = options.deferredObservations || new Map<string, DeferredObservation>();
   const shouldContinue = options.shouldContinue || (() => true);
   if (!shouldContinue()) return { imported: [], skipped: [], updated: [], candidates: 0 };
-  const sessionScan = await sessionIndex.scan();
+  const sessionScan = await sessionIndex.scan({ shouldContinue });
   if (!shouldContinue()) return { imported: [], skipped: [], updated: [], candidates: 0, sessionBytesRead: sessionScan.bytesRead };
   const { candidates, imagesDirFound } = await readCodexImageCandidates(imagesDir);
   // Warm the thread-history cache for exactly the tasks this scan cares about

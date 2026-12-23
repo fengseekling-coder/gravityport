@@ -2,6 +2,17 @@
 
 import { fetchRemoteImageBytes } from "../remote-image-clipboard.mjs";
 
+// For formats nativeImage cannot decode directly, copy the first frame as PNG.
+async function clipboardImageViaPng(nativeImage, input) {
+  try {
+    const { default: sharp } = await import("sharp");
+    const png = await sharp(input, { animated: false }).rotate().png().toBuffer();
+    return nativeImage.createFromBuffer(png);
+  } catch {
+    return null;
+  }
+}
+
 export function registerClipboardIpc(deps) {
   const {
     ipcMain,
@@ -24,6 +35,39 @@ export function registerClipboardIpc(deps) {
     getLibraryDir,
     remoteImageFetch,
   } = deps;
+  // Take a turn on receipt, before any preparation. Downloads and decoding
+  // can overlap. Only writes to the OS are serialized: once PowerShell has
+  // received permission to write, no newer write can pass it until it exits.
+  let writeTurn = 0;
+  let pendingPin;
+  const beginWrite = () => {
+    const turn = ++writeTurn;
+    pendingPin?.abort();
+    pendingPin = undefined;
+    return turn;
+  };
+  const superseded = { ok: false, reason: "superseded" };
+  let writes = Promise.resolve();
+  const commit = (event, turn, write) => {
+    const current = () => turn === writeTurn && trustedRendererEvent(event);
+    const result = writes.then(async () => {
+      if (!current()) return superseded;
+      const response = await write(current);
+      return current() ? response : superseded;
+    });
+    writes = result.catch(() => {});
+    return result;
+  };
+
+  // Chromium's default copy/cut (also execCommand) runs when dispatch
+  // returns. A fire-and-forget message would let it race the old writer.
+  ipcMain.on("begin-clipboard-write", async (event) => {
+    if (!trustedRendererEvent(event)) { event.returnValue = false; return; }
+    const turn = beginWrite();
+    await writes;
+    event.returnValue = turn === writeTurn;
+  });
+
   ipcMain.handle("paste-image", async (event) => {
     if (!trustedRendererEvent(event)) return null;
     const image = clipboard.readImage();
@@ -67,11 +111,14 @@ export function registerClipboardIpc(deps) {
   // window only, text only, and a bounded payload.
   ipcMain.handle("write-clipboard-text", async (event, text) => {
     if (!trustedRendererEvent(event)) return { ok: false, reason: "unavailable" };
+    const turn = beginWrite();
     if (typeof text !== "string" || text.length > MAX_CLIPBOARD_TEXT_LENGTH) {
       return { ok: false, reason: "invalid" };
     }
-    clipboard.writeText(text);
-    return { ok: true };
+    return commit(event, turn, () => {
+      clipboard.writeText(text);
+      return { ok: true };
+    });
   });
 
   // Copy the stored full-resolution asset, never a gallery thumbnail or preview.
@@ -82,16 +129,22 @@ export function registerClipboardIpc(deps) {
   // longer distinguish「存在」from「不存在」.
   ipcMain.handle("write-clipboard-image", async (event, path) => {
     if (!trustedRendererEvent(event)) return { ok: false, reason: "unavailable" };
+    const turn = beginWrite();
     const target = clipboardImageTarget(path, getLibraryDir());
     if (!target.ok) return { ok: false, reason: target.reason };
     try {
-      const image = nativeImage.createFromPath(target.path);
-      if (image.isEmpty()) return { ok: false, reason: "unsupported" };
-      clipboard.writeImage(image);
-      return { ok: true };
+      let image = nativeImage.createFromPath(target.path);
+      if (image.isEmpty()) image = await clipboardImageViaPng(nativeImage, target.path);
+      return await commitImage(event, turn, image);
     } catch {
-      return { ok: false, reason: "unavailable" };
+      return turn === writeTurn ? { ok: false, reason: "unavailable" } : superseded;
     }
+  });
+
+  const commitImage = (event, turn, image) => commit(event, turn, () => {
+    if (!image || image.isEmpty()) return { ok: false, reason: "unsupported" };
+    clipboard.writeImage(image);
+    return { ok: true };
   });
 
   // 11-28: a Pinterest Pin image (i.pinimg.com only) straight onto the
@@ -100,25 +153,22 @@ export function registerClipboardIpc(deps) {
   // allow giving it to the account owner). See remote-image-clipboard.mjs.
   ipcMain.handle("write-clipboard-remote-image", async (event, url) => {
     if (!trustedRendererEvent(event)) return { ok: false, reason: "unavailable" };
+    const turn = beginWrite();
     if (typeof remoteImageFetch !== "function") return { ok: false, reason: "unavailable" };
+    const request = new AbortController();
+    pendingPin = request;
     let bytes;
     try {
-      bytes = await fetchRemoteImageBytes(url, { fetch: remoteImageFetch });
-    } catch (error) {
-      return { ok: false, reason: error?.code || "unavailable" };
-    }
-    try {
+      bytes = await fetchRemoteImageBytes(url, { fetch: remoteImageFetch, signal: request.signal });
+      if (turn !== writeTurn) return superseded;
       let image = nativeImage.createFromBuffer(bytes);
-      if (image.isEmpty()) {
-        // WebP / GIF / AVIF: nativeImage reads PNG and JPEG only.
-        const { default: sharp } = await import("sharp");
-        image = nativeImage.createFromBuffer(await sharp(bytes, { animated: false }).png().toBuffer());
-      }
-      if (image.isEmpty()) return { ok: false, reason: "unsupported" };
-      clipboard.writeImage(image);
-      return { ok: true };
-    } catch {
-      return { ok: false, reason: "unsupported" };
+      if (image.isEmpty()) image = await clipboardImageViaPng(nativeImage, bytes);
+      return await commitImage(event, turn, image);
+    } catch (error) {
+      if (turn !== writeTurn) return superseded;
+      return { ok: false, reason: bytes ? "unsupported" : error?.code || "unavailable" };
+    } finally {
+      if (pendingPin === request) pendingPin = undefined;
     }
   });
 
@@ -161,12 +211,16 @@ export function registerClipboardIpc(deps) {
 
   ipcMain.handle("write-clipboard-files", async (event, requestedPaths) => {
     if (!trustedRendererEvent(event)) return { ok: false, reason: "unavailable" };
+    const turn = beginWrite();
     const { files, skipped } = allowedLibraryFiles(requestedPaths);
     if (!files.length) return { ok: false, reason: "missing", skipped };
     try {
-      const written = await writeClipboardFiles(files, { clipboard });
-      return written ? { ok: true, count: files.length, skipped } : { ok: false, reason: "unsupported" };
+      return await commit(event, turn, async isCurrent => {
+        const written = await writeClipboardFiles(files, { clipboard, isCurrent });
+        return written ? { ok: true, count: files.length, skipped } : { ok: false, reason: "unsupported" };
+      });
     } catch (error) {
+      if (turn !== writeTurn) return superseded;
       console.error(`[MOSA] write-clipboard-files failed: ${error?.message || error}`);
       return { ok: false, reason: "unavailable" };
     }

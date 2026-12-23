@@ -6,7 +6,7 @@
 // runs against recording fakes; the library and userData directories live
 // under os.tmpdir() and the real system clipboard is never touched.
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -183,6 +183,82 @@ test("write-clipboard-image copies a library file and refuses out-of-library pat
   assert.equal(nativeImage.created.length, 1);
   assert.equal(existsSync(nativeImage.created[0]), true, "the resolved library file is handed to nativeImage");
   assert.equal(clipboard.calls.writeImage.length, 1);
+});
+
+test("write-clipboard-image respects EXIF orientation in the full-size PNG and leaves the clipboard intact on decode failure", async (t) => {
+  const { default: sharp } = await import("sharp");
+  const libraryDir = await makeTempDir(t, "mosa-ipc-handlers-library-");
+  const imagePath = join(libraryDir, "sample.webp");
+  // Orientation 6 turns the blue bottom edge into the left edge.
+  await sharp({ create: { width: 25, height: 16, channels: 3, background: "red" } })
+    .extend({ bottom: 1, background: "blue" })
+    .withMetadata({ orientation: 6 }).webp({ lossless: true }).toFile(imagePath);
+  const ipc = makeFakeIpcMain();
+  const clipboard = fakeClipboard();
+  const nativeImage = fakeNativeImage();
+  nativeImage.createFromPath = () => ({ isEmpty: () => true });
+  registerClipboardIpc({
+    ipcMain: ipc,
+    trustedRendererEvent: trustByMarker,
+    clipboard,
+    nativeImage,
+    clipboardImageTarget,
+    getLibraryDir: () => libraryDir,
+  });
+  const handler = ipc.handlers.get("write-clipboard-image");
+  assert.deepEqual(await handler(trustedEvent, imagePath), { ok: true });
+  const { format, width, height } = await sharp(nativeImage.created[0]).metadata();
+  assert.deepEqual([format, width, height], ["png", 17, 25]);
+  const pixels = await sharp(nativeImage.created[0]).raw().toBuffer();
+  assert.deepEqual([...pixels.subarray(0, 3)], [0, 0, 255]);
+  assert.equal(clipboard.calls.writeImage.length, 1);
+
+  writeFileSync(imagePath, "invalid image");
+  assert.deepEqual(await handler(trustedEvent, imagePath), { ok: false, reason: "unsupported" });
+  assert.equal(clipboard.calls.writeImage.length, 1);
+});
+
+test("a pending PNG conversion cannot overwrite a newer image, text, or file copy", async (t) => {
+  const { default: sharp } = await import("sharp");
+  const libraryDir = await makeTempDir(t, "mosa-ipc-handlers-library-");
+  const slowPath = join(libraryDir, "slow.webp");
+  const fastPath = join(libraryDir, "fast.png");
+  const source = sharp({ create: { width: 25, height: 17, channels: 3, background: "red" } });
+  await source.webp().toFile(slowPath);
+  await source.png().toFile(fastPath);
+
+  const ipcMain = makeFakeIpcMain();
+  const clipboard = fakeClipboard();
+  const fastImage = { isEmpty: () => false };
+  const nativeImage = fakeNativeImage();
+  nativeImage.createFromPath = (path) => path.endsWith(".webp") ? { isEmpty: () => true } : fastImage;
+  registerClipboardIpc({
+    ipcMain,
+    trustedRendererEvent: trustByMarker,
+    clipboard,
+    nativeImage,
+    clipboardImageTarget,
+    getLibraryDir: () => libraryDir,
+    MAX_CLIPBOARD_TEXT_LENGTH: 100,
+    MAX_NATIVE_DRAG_FILES: 1,
+    resolveAllowedFolderPath: (path) => path,
+    existsSync,
+    statSync,
+    writeClipboardFiles: async () => true,
+  });
+  const copyImage = ipcMain.handlers.get("write-clipboard-image");
+  for (const [channel, value] of [
+    ["write-clipboard-image", fastPath],
+    ["write-clipboard-text", "new text"],
+    ["write-clipboard-files", [fastPath]],
+  ]) {
+    // Start the second copy in the same turn, before Sharp can finish.
+    const pending = copyImage(trustedEvent, slowPath);
+    assert.equal((await ipcMain.handlers.get(channel)(trustedEvent, value)).ok, true);
+    const stale = await pending;
+    assert.deepEqual(clipboard.calls.writeImage, [fastImage], channel);
+    assert.deepEqual(stale, { ok: false, reason: "superseded" });
+  }
 });
 
 test("write-clipboard-remote-image copies a Pin image from i.pinimg.com in memory and refuses everything else", async () => {
@@ -489,4 +565,97 @@ test("reveal-managed-extension-folder fails closed when the manifest is missing"
   });
   assert.deepEqual(await ipc.handlers.get("reveal-managed-extension-folder")(trustedEvent), { ok: false });
   assert.deepEqual(shown, []);
+});
+
+// Hold a writer *after* the OS handoff. It can no longer be cancelled.
+// These tests never touch either PowerShell or the system clipboard.
+function racingClipboard() {
+  const ipcMain = makeFakeIpcMain();
+  const writes = [];
+  const started = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  const image = Promise.withResolvers();
+  const signals = [];
+  registerClipboardIpc({
+    ipcMain,
+    trustedRendererEvent: trustByMarker,
+    clipboard: {
+      writeImage: value => writes.push(value.id),
+      writeText: text => writes.push(text),
+    },
+    nativeImage: {
+      createFromBuffer: bytes => ({ id: String(bytes), isEmpty: () => false }),
+      createFromPath: path => ({ id: path, isEmpty: () => false }),
+    },
+    clipboardImageTarget: path => ({ ok: true, path }),
+    remoteImageFetch: (_, { signal }) => {
+      signals.push(signal);
+      return image.promise;
+    },
+    MAX_CLIPBOARD_TEXT_LENGTH: 100,
+    MAX_NATIVE_DRAG_FILES: 2,
+    resolveAllowedFolderPath: path => path,
+    existsSync: () => true,
+    statSync: () => ({ isFile: () => true }),
+    getLibraryDir: () => "fixture",
+    writeClipboardFiles: async paths => {
+      started.resolve();
+      await finish.promise;
+      writes.push(...paths);
+      return true;
+    },
+  });
+  return {
+    invoke: (kind, value) => ipcMain.handlers.get("write-clipboard-" + kind)(trustedEvent, value),
+    native: async (trusted = true) => {
+      const event = { trusted };
+      await ipcMain.listeners?.get("begin-clipboard-write")?.(event);
+      if (trusted && event.returnValue !== false) writes.push("selected text");
+      return event.returnValue;
+    },
+    writes, signals, started, finish,
+    respond: () => image.resolve(new Response("Pin", { headers: { "content-type": "image/jpeg" } })),
+  };
+}
+
+for (const kind of ["text", "image", "remote-image", "files", "native"]) {
+  test("an already running Windows file writer cannot finish after a newer " + kind + " copy", async () => {
+    const { invoke, started, finish, writes, respond, native } = racingClipboard();
+    const old = invoke("files", ["first"]);
+    await started.promise;
+    const latest = kind === "native" ? native()
+      : invoke(kind, kind === "remote-image" ? "https://i.pinimg.com/p.jpg" : kind === "files" ? ["last"] : "last");
+    respond();
+    await new Promise(resolve => setImmediate(resolve));
+    finish.resolve();
+    const [stale, result] = await Promise.all([old, latest]);
+    assert.deepEqual(writes, ["first", kind === "native" ? "selected text" : kind === "remote-image" ? "Pin" : "last"]);
+    assert.deepEqual(stale, { ok: false, reason: "superseded" });
+    assert.equal(kind === "native" ? result : result.ok, true);
+  });
+}
+
+test("native text takes the main-process turn before default copy or cut, even when Pin fetch ignores abort", async () => {
+  const { invoke, native, signals, respond, writes } = racingClipboard();
+  const pin = invoke("remote-image", "https://i.pinimg.com/p.jpg");
+  await native(false);
+  assert.equal(signals[0].aborted, false);
+  await native();
+  respond();
+  const stale = await pin;
+  assert.deepEqual(writes, ["selected text"]);
+  assert.equal(signals[0].aborted, true);
+  assert.deepEqual(stale, { ok: false, reason: "superseded" });
+});
+
+test("a copy waiting on a Windows writer checks its turn again when the writer exits", async () => {
+  const { invoke, started, finish, writes } = racingClipboard();
+  const old = invoke("files", ["first"]);
+  await started.promise;
+  const middle = invoke("text", "skip");
+  const last = invoke("image", "latest");
+  finish.resolve();
+  await Promise.all([old, last]);
+  assert.deepEqual(await middle, { ok: false, reason: "superseded" });
+  assert.deepEqual(writes, ["first", "latest"]);
 });

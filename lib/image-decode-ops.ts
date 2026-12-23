@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import sharp from "./sharp-runtime.js";
+import { svgDecodeInput } from "./svg-input.js";
 import { DEFAULT_PIXEL_HASH_LIMIT } from "./image-pixel-hash.js";
 import { PERCEPTUAL_HASH_ALGORITHM } from "./perceptual-hash.js";
 import type { PaletteColor } from "./image-palette.js";
@@ -38,6 +39,7 @@ export async function pixelDigestOp(
 ): Promise<string> {
   const limitInputPixels = options.limitInputPixels ?? DEFAULT_PIXEL_HASH_LIMIT;
   const sharpOptions = { failOn: "error" as const, limitInputPixels };
+  input = await svgDecodeInput(input);
   const metadata = await sharp(input, sharpOptions).metadata();
   if ((Number(metadata.pages) || 1) > 1) return "";
 
@@ -91,7 +93,7 @@ export async function pixelDigestOp(
 }
 
 export async function perceptualHashOp(input: DecodeInput): Promise<string> {
-  const raw = await sharp(input, { failOn: "error" })
+  const raw = await sharp(await svgDecodeInput(input), { failOn: "error" })
     .removeAlpha()
     .grayscale()
     .resize(9, 8, { fit: "fill" })
@@ -117,7 +119,7 @@ export async function metadataOp(input: DecodeInput, options: MetadataOptions = 
   const sharpOptions: Record<string, unknown> = {};
   if (options.failOn != null) sharpOptions.failOn = options.failOn;
   if (options.limitInputPixels != null) sharpOptions.limitInputPixels = options.limitInputPixels;
-  const metadata = await sharp(input, sharpOptions).metadata();
+  const metadata = await sharp(await svgDecodeInput(input), sharpOptions).metadata();
   return JSON.parse(JSON.stringify(metadata ?? {})) as Record<string, unknown>;
 }
 
@@ -126,7 +128,7 @@ export async function paletteOp(
   options: { limitInputPixels?: number } = {},
 ): Promise<PaletteColor[]> {
   try {
-    const { data, info } = await sharp(input, { animated: false, limitInputPixels: options.limitInputPixels ?? MAX_INPUT_PIXELS })
+    const { data, info } = await sharp(await svgDecodeInput(input), { animated: false, limitInputPixels: options.limitInputPixels ?? MAX_INPUT_PIXELS })
       .rotate()
       .resize({ width: SAMPLE_SIZE, height: SAMPLE_SIZE, fit: "inside", withoutEnlargement: true, kernel: "nearest" })
       .ensureAlpha()

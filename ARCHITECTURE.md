@@ -511,7 +511,10 @@ gravityport thumbnails <rebuild|repair> [--library <path>]
 （健康检查、列表、SSE）不要求 token。Web Capture 路由走另一套边界：预检和跨 origin 请求
 只有在 origin 位于显式允许列表时才放行，且必须提供 ingest Token；`/api/web-capture/pair`
 和扩展 origin 发来的 `/api/health` 只接受允许列表中的扩展 origin。响应统一设置 CSP
-（`img-src` 额外放行 `https://i.pinimg.com` 以显示 Pinterest 图片）、`nosniff` 和同源资源
+（`img-src` 额外放行 `https://i.pinimg.com` 以显示 Pinterest 图片，`media-src` 额外放行
+`https://v1.pinimg.com` 以播放 Pinterest 视频，`frame-src` 只放行 Pinterest 官方播放页
+`https://assets.pinterest.com/ext/embed.html`，`connect-src` 只允许同源）、`Referrer-Policy:
+no-referrer`（页面发往 Pinterest CDN 的请求不带本机地址和端口）、`nosniff` 和同源资源
 策略等安全头。判定逻辑在 `lib/server-security.ts`。
 
 ## 7. 桥接与数据流
@@ -645,15 +648,32 @@ ChatGPT 桌面版（与 Codex 同一个 App）不把聊天中的生成图或聊�
 - 这两条路由属于 Web Capture 路由集合，走 ingest Token 与扩展 origin 边界。数据边界见
   [PRIVACY.md](PRIVACY.md#chatgpt-desktop-app-conversations)。
 
-### 7.6 Pinterest（暂未开放）
+### 7.6 Pinterest
 
 `lib/pinterest/` 与 `lib/api/pinterest-routes.mjs` 实现只读的 Pinterest 画板浏览；侧栏入口
-和设置里的「连接」页在 `App.tsx` 中由常量 `PINTEREST_ENTRY` 关着（默认隐藏），等待 Pinterest 批准正式 API 访问。客户端只在桌面版创建；
+和设置里的「连接」页由 `SettingsDialog.tsx` 的常量 `PINTEREST_ENTRY` 控制。Pinterest 不允许 2026-09-14 以后注册的应用读取个人账号的画板和 Pin
+（403，错误码 6410），所以界面提示需要企业账号，并链接到 Pinterest 的转换说明。客户端只在桌面版创建；
 OAuth 回调地址固定为 `http://localhost:43517/api/pinterest/callback`，运行时不在 43517
 端口时连接返回 `PINTEREST_PORT_MISMATCH`。授权码与 refresh token 经
 `https://gravityport.azhuilab.com/api/pinterest/token` 中转换取 token（app secret 不在客户端），
 token 以 0600 权限原子写入 `userData`。画板与 Pin 通过 Pinterest API 实时读取，只在内存
-缓存最多 5 分钟，不写入素材库；Pin 图片直接从 `i.pinimg.com` 加载。
+缓存最多 5 分钟，不写入素材库；Pin 图片直接从 `i.pinimg.com` 加载（Pin 图片和视频与其他网页
+内容一样可能留在内置浏览器引擎的 HTTP 缓存里，App 不另存）。服务端按 API 的五种
+`media_type`（image、video、multiple_images、multiple_videos、multiple_mixed）归一：`image`
+与 `thumbnail` 取 Pin 首个条目的静图（图片缺一档时用同一张图的另一档，视频才取封面），
+`lead_media_type` 标出首个条目是图片还是视频；`video` 取第一个视频条目的可播放地址，
+`video_url`（720p MP4）优先、其次 `video_url_hls`，只认 `https://v1.pinimg.com`（地址规则与
+「复制图片」共用 `lib/remote-media-url.mjs`）。这两个字段属于 Pinterest 的受限字段，多数
+应用拿不到，此时 `video` 为 null，查看器在封面上叠放 Pinterest 官方播放页
+`https://assets.pinterest.com/ext/embed.html?id=<Pin id>`（沙箱 iframe，`credentialless`，不带
+referrer；封面停留 300 毫秒后才加载，翻页经过不加载）。官方页只显示公开的 Pin，所以私密画板里
+改用它保存自的原 Pin（API 的 `parent_pin_id`，归一为 `source_pin_id`）；没有原 Pin 的只显示封面
+并注明只能在 Pinterest 中播放。桌面版主窗口的子框架只能停在这一页
+（`desktop/pinterest-embed.mjs`，`will-frame-navigate`）；页内链接（Pin、作者、Save）一律不开
+应用内窗口，只把 Pinterest 自己的地址交给系统浏览器。有地址时用原生
+`<video>` 直接播放（pinimg 不发 CORS 头，所以不走 fetch，也不放开 `connect-src`），播放前以
+卡片封面作海报，海报解码后即算已显示。每取到一页含视频的 Pin，服务端打一行诊断日志：视频 Pin 总数、可播放数、
+带原 Pin 的数量和被丢弃地址的主机名，不含 Pin id、地址和账号信息。
 
 ### 7.7 设置反馈
 

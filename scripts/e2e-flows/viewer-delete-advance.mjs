@@ -17,6 +17,16 @@
 //               button and right-click menu each trash the shown one alone
 //   stack       a stack cover shown in the viewer: confirmation counts the
 //               members, the whole stack goes, the viewer steps on
+//   became-cover  another window makes the shown picture a stack's cover:
+//               Delete still takes that picture alone
+//   became-only-card  the same with the stack as the only card: paging around
+//               and the inspector thumbnail do not widen the target either
+//   dialog-keys  arrows, Delete and select-all do not reach the cards behind a
+//               stack's trash confirmation
+//   back-in-view  the shown picture leaves the group and returns: a selection
+//               made in between stands
+//   inspector-open  a picture opened from the inspector with nothing picked
+//               can be deleted
 //   hold        a held Delete key (auto-repeat) and repeated presses while a
 //               delete is in flight delete one picture per displayed picture
 //   trash       restore and permanent delete inside the trash view step on
@@ -354,7 +364,7 @@ export async function run(ctx) {
     const selectAllInViewer = async () => {
       await keyDown({ key: "a", code: "KeyA", windowsVirtualKeyCode: 65 }, { modifiers: MOD_CTRL_OR_META });
       await keyUp({ key: "a", code: "KeyA", windowsVirtualKeyCode: 65 });
-      await sleep(900); /* e2e-sleep: the select-all runs across pages in the background; nothing on screen reports its end */
+      await waitForValue("window.__mosaLibrarySync.selection().keys.length === 6", "all six viewer targets selected");
     };
     for (const entry of ["key", "toolbar", "menu"]) {
       await scenario(`multi-${entry}`, async () => {
@@ -422,8 +432,122 @@ export async function run(ctx) {
       const expectedPosition = Math.min(stackIndex + 1, rest.length);
       check("stack: counter counts the remaining cards", after.counter === `${expectedPosition} / ${rest.length}`, after.counter);
       check("stack: every member is in the trash", sameSet(await trashIds(), members.map((item) => item.id)), JSON.stringify(await trashIds()));
+      const writes = await writesOf("trash");
+      const scope = writes.length === 1 ? JSON.parse(writes[0].body).scope : null;
+      check("stack: one write, every member verified as part of the shown stack", Boolean(scope)
+        && Object.keys(scope.stackOf || {}).length === 3 && new Set(Object.values(scope.stackOf)).size === 1, JSON.stringify(scope));
       const toast = await toastText();
       check("stack: the toast counts three", toast.includes("已将 3 个素材移到回收站"), toast);
+      await closeViewer();
+    });
+
+    // Another window changes what the shown card stands for. The open picture
+    // stays only itself, and never replaces a selection made in the meantime.
+    const syncBaseline = () => evaluate("window.__mosaLibrarySync.baseline()");
+    const syncedPast = (baseline) => waitForValue(`window.__mosaLibrarySync.baseline() > ${baseline}`, "the other window's change has arrived");
+    await scenario("became-cover", async () => {
+      const created = await seed("bcv", 4);
+      await fresh({ expectCards: 4 });
+      const order = await galleryOrder(created);
+      await openViewerOn(order[1]);
+      const baseline = await syncBaseline();
+      await api("POST", "/api/asset-stacks", { projectId: "default", assetIds: [order[1].id, order[3].id], coverAssetId: order[1].id });
+      await syncedPast(baseline);
+      await waitForValue(`document.querySelector('.viewer-title span')?.textContent === '2 / 3'`, "the other member folded into the stack");
+      check("became-cover: the viewer keeps the picture", (await shownStem(order)) === order[1].stem, JSON.stringify(await viewerState()));
+      await press(KEY_DELETE);
+      const advanced = await waitUntil(`!${titleHas(order[1].stem)}`, 4000);
+      check("became-cover: the viewer steps on without asking", advanced, JSON.stringify(await viewerState()));
+      check("became-cover: only the shown picture is in the trash", sameSet(await trashIds(), [order[1].id]), JSON.stringify(await trashIds()));
+      await closeViewer();
+    });
+    await scenario("became-only-card", async () => {
+      // The stack is the one card left, so paging wraps around to its cover:
+      // the picture never changes, and neither does what Delete acts on.
+      const created = await seed("boc", 2);
+      await fresh({ expectCards: 2 });
+      const order = await galleryOrder(created);
+      await openViewerOn(order[0]);
+      const baseline = await syncBaseline();
+      await api("POST", "/api/asset-stacks", { projectId: "default", assetIds: [order[0].id, order[1].id], coverAssetId: order[0].id });
+      await syncedPast(baseline);
+      await waitForValue(`document.querySelector('.viewer-title span')?.textContent === '1 / 1'`, "the stack is the only card");
+      await press(KEY_ARROW_RIGHT);
+      await clickCenter(cdp, `document.querySelector('.details .summary-image')`, { label: "the inspector thumbnail beside the viewer" });
+      check("became-only-card: still the same picture", (await shownStem(order)) === order[0].stem, JSON.stringify(await viewerState()));
+      await press(KEY_DELETE);
+      const moved = await waitUntil(`!${titleHas(order[0].stem)}`, 4000);
+      const asked = await evaluate(`Boolean(document.querySelector('[role="alertdialog"]'))`);
+      check("became-only-card: Delete takes that picture alone, without asking", moved && !asked && sameSet(await trashIds(), [order[0].id]), JSON.stringify({ asked, trash: await trashIds() }));
+      await closeViewer();
+    });
+    await scenario("dialog-keys", async () => {
+      const members = await seed("dks", 2);
+      await seed("dkp", 2);
+      await api("POST", "/api/asset-stacks", { projectId: "default", assetIds: members.map((item) => item.id), coverAssetId: members[0].id });
+      await fresh({ expectCards: 3 });
+      await clickCenter(cdp, cardSelector(members[0].id), { button: "right", label: "right-click the stack" });
+      await waitForValue(`Boolean(${menuItemExpression("移到回收站")})`, "the stack menu");
+      // ⌘A is an entry of menus: it works while one is open.
+      await keyDown({ key: "a", code: "KeyA", windowsVirtualKeyCode: 65 }, { modifiers: MOD_CTRL_OR_META });
+      await keyUp({ key: "a", code: "KeyA", windowsVirtualKeyCode: 65 });
+      const all = await waitUntil("window.__mosaLibrarySync.selection().keys.length === 3", 3000);
+      check("dialog-keys: select all works while a menu is open", all, JSON.stringify(await evaluate("window.__mosaLibrarySync.selection()")));
+      await press(KEY_ESCAPE);
+      await press(KEY_ESCAPE);
+      await clickCenter(cdp, cardSelector(members[0].id), { button: "right", label: "right-click the stack again" });
+      await waitForValue(`Boolean(${menuItemExpression("移到回收站")})`, "the stack menu again");
+      await clickCenter(cdp, menuItemExpression("移到回收站"), { label: "trash the stack" });
+      await waitForValue(`Boolean(document.querySelector('[role="alertdialog"]'))`, "the stack confirmation");
+      const before = await evaluate("window.__mosaLibrarySync.selection()");
+      for (const key of [KEY_ARROW_LEFT, KEY_ARROW_RIGHT, KEY_DELETE]) await press(key);
+      await keyDown({ key: "a", code: "KeyA", windowsVirtualKeyCode: 65 }, { modifiers: MOD_CTRL_OR_META });
+      await keyUp({ key: "a", code: "KeyA", windowsVirtualKeyCode: 65 });
+      const after = await evaluate("window.__mosaLibrarySync.selection()");
+      check("dialog-keys: the cards behind the confirmation do not react", JSON.stringify(after) === JSON.stringify(before), JSON.stringify({ before, after }));
+      await press(KEY_ESCAPE);
+      const closed = await waitUntil(`!document.querySelector('[role="alertdialog"]')`, 3000);
+      check("dialog-keys: nothing was deleted", closed && (await trashIds()).length === 0 && (await writesOf("trash")).length === 0, JSON.stringify(await trashIds()));
+    });
+    await scenario("back-in-view", async () => {
+      const created = await seed("biv", 3);
+      const setGroup = (ids, group) => api("POST", "/api/assets/batch", { action: "group", projectId: "default", assetIds: ids, group });
+      await api("POST", "/api/groups", { projectId: "default", name: "返回视图组" });
+      await setGroup(created.map((item) => item.id), "返回视图组");
+      await fresh({ expectCards: 3 });
+      const order = await galleryOrder(created);
+      await clickCenter(cdp, `document.querySelector('nav[aria-label="我的分组"] [aria-label="返回视图组"]')`, { label: "the group" });
+      await waitForValue(`document.querySelector('.asset-grid')?.dataset.viewState === 'live' && document.querySelectorAll('.asset-card[data-asset-id]').length === 3`, "three grouped cards");
+      await openViewerOn(order[0]);
+      let baseline = await syncBaseline();
+      await setGroup([order[0].id], "");
+      await syncedPast(baseline);
+      await keyDown({ key: "a", code: "KeyA", windowsVirtualKeyCode: 65 }, { modifiers: MOD_CTRL_OR_META });
+      await keyUp({ key: "a", code: "KeyA", windowsVirtualKeyCode: 65 });
+      await waitForValue("window.__mosaLibrarySync.selection().keys.length === 2", "the two pictures still in the group selected");
+      baseline = await syncBaseline();
+      await setGroup([order[0].id], "返回视图组");
+      await syncedPast(baseline);
+      check("back-in-view: the viewer keeps the picture", (await shownStem(order)) === order[0].stem, JSON.stringify(await viewerState()));
+      const keys = await evaluate("window.__mosaLibrarySync.selection().keys");
+      check("back-in-view: the newer selection stands", sameSet(keys, [order[1], order[2]].map((item) => `a:${item.id}`)), JSON.stringify(keys));
+      await closeViewer();
+    });
+    await scenario("inspector-open", async () => {
+      const created = await seed("iop", 3);
+      await fresh({ expectCards: 3 });
+      const order = await galleryOrder(created);
+      await clickCenter(cdp, cardSelector(order[1].id), { label: "the second card" });
+      await press(KEY_ESCAPE);
+      await waitForValue(`(({ keys, focus, selected }) => !keys.length && !focus && !selected)(window.__mosaLibrarySync.selection()) && Boolean(document.querySelector('.details .summary-image'))`, "the inspector with nothing picked");
+      await clickCenter(cdp, `document.querySelector('.details .summary-image')`, { label: "open from the inspector" });
+      await waitForValue(`(() => { const img = document.querySelector('.image-viewer .viewer-image'); return Boolean(img && img.complete && img.naturalWidth > 1); })()`, "a picture in the viewer");
+      const stem = await shownStem(order);
+      const [shown] = order;
+      check("inspector-open: the viewer opens the first card, the one the inspector shows", stem === shown.stem, stem);
+      await press(KEY_DELETE);
+      const advanced = await waitUntil(`!${titleHas(stem)}`, 4000);
+      check("inspector-open: Delete acts on the picture opened from the inspector", advanced && sameSet(await trashIds(), [shown.id]), `${stem} ${JSON.stringify(await trashIds())}`);
       await closeViewer();
     });
 

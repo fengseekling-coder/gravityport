@@ -10,6 +10,8 @@ import { dirname, join, resolve } from "node:path";
 import { after, test } from "node:test";
 import sharp from "sharp";
 
+import { MEDIA_MIME_TYPES } from "../lib/library-location.mjs";
+import { compactAsset } from "../lib/mcp-server/compact-results.mjs";
 import { mimeTypeForFile } from "../lib/asset-store.mjs";
 import { isDerivativeTempFileName } from "../lib/derivative-temp-file.js";
 import { processDerivativeJob } from "../lib/derivative-worker.js";
@@ -22,18 +24,20 @@ import { createSqliteAssetStore } from "../lib/sqlite-asset-store.mjs";
 import { deferTestPathRemoval } from "./test-cleanup.mjs";
 
 // The renderer rule is a real import of the compiled web source (same pattern
-// as animated-frontend.test.mjs — original-display.ts has no imports itself).
+// as animated-frontend.test.mjs).
 const repositoryRoot = resolve(import.meta.dirname, "..");
 const uiRoot = join(repositoryRoot, "web", "gravityport");
 const tempRoot = await mkdtemp(join(tmpdir(), "mosa-413-frontend-"));
 after(() => rm(tempRoot, { recursive: true, force: true }));
-const { browserCanDisplayOriginal, needsImagePlaceholder } = await (async () => {
+const { browserCanDisplayOriginal, isVideoUrl, needsImagePlaceholder, shouldSwapViewerOriginal } = await (async () => {
   execFileSync(join(repositoryRoot, "node_modules", ".bin", "tsc"), [
-    join(uiRoot, "src", "original-display.ts"), "--outDir", tempRoot, "--module", "esnext",
+    join(uiRoot, "src", "mosa-api.ts"), "--outDir", tempRoot, "--module", "esnext",
     "--target", "es2022", "--moduleResolution", "bundler", "--skipLibCheck",
   ], { stdio: "pipe" });
   return import(join(tempRoot, "original-display.js"));
 })();
+
+const { normalizeAsset } = await import(join(tempRoot, "mosa-api.js"));
 
 const delay = (ms) => new Promise((resolveDelay) => setTimeout(resolveDelay, ms));
 
@@ -344,4 +348,56 @@ test("staging the new extensions keeps the set identical to the store's", async 
   for (const extension of [".tif", ".tiff", ".heic", ".heif", ".mkv"]) {
     assert.equal(STAGING_EXTENSIONS.has(extension), true, `${extension} is staged`);
   }
+});
+
+test("the viewer requests even tiny SVG originals after the preview loads", () => {
+  assert.equal(shouldSwapViewerOriginal("/icon.SVG?v=1", false, 24, 1600, 1), true);
+  assert.equal(shouldSwapViewerOriginal("/icon.svg", false, 24, 0, 1), false);
+  assert.equal(shouldSwapViewerOriginal("/icon.svgz#view", false, 24, 1600, 1), true);
+  assert.equal(shouldSwapViewerOriginal("/icon.jpg", false, 24, 1600, 1), false);
+  assert.equal(shouldSwapViewerOriginal("/photo.jpg", false, 3200, 1600, 1), true);
+  assert.equal(shouldSwapViewerOriginal("/photo.tiff", false, 3200, 1600, 1), false);
+  assert.equal(shouldSwapViewerOriginal("/clip.gif", true, 24, 1600, 1), true);
+});
+
+test("renderer, store and compact MCP results agree on every managed extension", async () => {
+  const { mediaMimeTypes } = await import(join(tempRoot, "media-formats.generated.js"));
+  assert.deepEqual(mediaMimeTypes, MEDIA_MIME_TYPES);
+  const videoExtensions = [".m4v", ".mkv", ".mov", ".mp4", ".webm"];
+  const imageExtensions = [".apng", ".avif", ".gif", ".heic", ".heif", ".jpe", ".jpeg", ".jfif", ".jpg", ".png", ".svg", ".svgz", ".tif", ".tiff", ".webp"];
+  assert.deepEqual(Object.keys(mediaMimeTypes).sort(), [...imageExtensions, ...videoExtensions].sort());
+  for (const ext of [...imageExtensions, ...videoExtensions]) {
+    const path = "/images/test" + ext.toUpperCase() + "?v=12#t=1";
+    const kind = videoExtensions.includes(ext) ? "video" : "image";
+    const mime = mimeTypeForFile("test" + ext);
+    assert.equal(mime.split("/")[0], kind, ext);
+    assert.equal(normalizeAsset({ asset: "test" + ext }).mediaKind, kind, ext);
+    assert.equal(isVideoUrl(path), kind === "video", ext);
+    assert.equal(compactAsset({ image_path: path }).media_kind, kind, ext);
+    assert.equal(mediaMimeTypes[ext], mime, ext);
+  }
+  assert.equal(isVideoUrl("/image.png?name=x.mov"), false);
+  assert.equal(compactAsset({ image_path: "test.mkv", source: { media_kind: "image" } }).media_kind, "image");
+});
+
+test("normalizeAsset and compact MCP results classify native paths by the actual file name", () => {
+  const paths = [
+    String.raw`D:\素材#1\images\item.MP4`,
+    String.raw`D:\foo.jpg#1\images\item.MP4`,
+    String.raw`\\?\D:\images\item.MP4`,
+    "/tmp/#demo/images/test.mov",
+    "/tmp/demo.jpg#1.MKV",
+    "/tmp/photo.png?2/shot.webm",
+  ];
+  const classify = (asset) => [normalizeAsset(asset).mediaKind, compactAsset(asset).media_kind];
+  assert.deepEqual(paths.map((image_path) => classify({ image_path })), paths.map(() => ["video", "video"]));
+  assert.deepEqual(classify({ image_path: "/tmp/clip.mp4#1/shot.tiff" }), ["image", "image"]);
+  assert.deepEqual(classify({ image_path: paths[0], source: { media_kind: "image" } }), ["image", "image"]);
+  assert.deepEqual(classify({ image_path: "/tmp/still.png", business_fields: { media_kind: "video" } }), ["video", "video"]);
+  assert.deepEqual(classify({ image_path: "https://example.test/shot.jpg?name=video.mov" }), ["image", "image"]);
+  assert.deepEqual(classify({ image_path: "https://example.test/shot.mp4#t=1" }), ["video", "video"]);
+  assert.deepEqual(classify({ image_url: "/images/file.MOV?x=1#still.png" }), ["video", "video"]);
+  assert.deepEqual(classify({ image_url: "/images/file.png#clip.mov" }), ["image", "image"]);
+  assert.equal(isVideoUrl("/images/file.MOV?x=1#still.png"), true);
+  assert.equal(isVideoUrl("/images/file.png#clip.mov"), false);
 });

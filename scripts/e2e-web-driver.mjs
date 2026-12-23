@@ -1,6 +1,6 @@
 #!/usr/bin/env electron
 
-import { app, BrowserWindow } from "electron";
+import { app, BrowserWindow, net } from "electron";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { createCriticalUiFlowSource, createStackUiFlowSource, createTrashUiFlowSource, E2E_DROP_GROUP_NAME } from "./e2e-ui-flow.mjs";
@@ -111,6 +111,7 @@ app.whenReady().then(async () => {
   // downloads/, with a numeric suffix when the name is already taken. Flows
   // that never download never fire this handler.
   const downloadsDir = join(resolve(userDataDir), "downloads");
+  const firstDownload = Promise.withResolvers();
   win.webContents.session.on("will-download", (_event, item) => {
     mkdirSync(downloadsDir, { recursive: true });
     const filename = item.getFilename();
@@ -120,7 +121,15 @@ app.whenReady().then(async () => {
     let savePath = join(downloadsDir, filename);
     for (let n = 1; existsSync(savePath); n += 1) savePath = join(downloadsDir, `${stem}-${n}${ext}`);
     item.setSavePath(savePath);
+    item.once("done", (_doneEvent, state) => firstDownload.resolve(state));
   });
+  // E2E only: a stand-in for Pinterest's official player page, so no flow reaches Pinterest.
+  const pinterestPlayer = process.env.MOSA_E2E_WEB_PINTEREST_PLAYER;
+  if (pinterestPlayer) {
+    win.webContents.session.protocol.handle("https", (request) => new URL(request.url).hostname === "assets.pinterest.com"
+      ? new Response(pinterestPlayer, { headers: { "content-type": "text/html; charset=utf-8" } })
+      : net.fetch(request, { bypassCustomProtocolHandlers: true }));
+  }
   const ciLike = ciLikeConfig(process.env, { platform: process.platform });
   try {
     await win.loadURL(targetUrl);
@@ -170,6 +179,14 @@ app.whenReady().then(async () => {
     })()`, true);
     if (!shellReady) console.error("[e2e-web-driver] workspace shell never mounted; running the flow anyway");
     let result = await win.webContents.executeJavaScript(source, true);
+    // A click can resolve before Chromium even emits will-download. Keep the
+    // hidden window alive until the requested download actually reaches disk.
+    if (result?.waitForDownload === true) {
+      const timer = setTimeout(() => firstDownload.resolve("timed out"), 15000);
+      const state = await firstDownload.promise;
+      clearTimeout(timer);
+      if (state !== "completed") throw new Error(`E2E download ${state}`);
+    }
     if (timeoutReports.length && result && typeof result === "object" && !Array.isArray(result)) {
       result = { ...result, e2eTimeoutReports: timeoutReports };
     }

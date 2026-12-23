@@ -201,6 +201,45 @@ describe("emptyTrash — mock fetch", () => {
   });
 });
 
+describe("moveStackMembers — mock fetch (A2)", () => {
+  it("sends one POST naming only the dragged members, the anchor and the cursor — whatever the stack size", async () => {
+    const calls = [];
+    globalThis.fetch = function (url, opts) {
+      calls.push({ url, method: opts.method, body: JSON.parse(opts.body) });
+      return Promise.resolve(new Response(JSON.stringify({
+        stack: { id: "s/1", count: 5000 }, revision: 42,
+        positions: [{ id: "a", position: 1536 }, { id: "junk" }], nextCursor: "c2",
+      }), { status: 200 }));
+    };
+    try {
+      const result = await la.moveStackMembers("proj", "s/1", ["a"], "b", "before", "c1");
+      assert.equal(calls.length, 1);
+      assert.equal(calls[0].url, "/api/asset-stacks/s%2F1/move");
+      assert.equal(calls[0].method, "POST");
+      assert.deepEqual(calls[0].body, { projectId: "proj", assetIds: ["a"], anchorId: "b", placement: "before", cursor: "c1" });
+      assert.equal(result.revision, 42);
+      assert.deepEqual(result.positions, [{ id: "a", position: 1536 }]);
+      assert.equal(result.nextCursor, "c2");
+    } finally {
+      globalThis.fetch = ORIGINAL_FETCH;
+    }
+  });
+
+  it("omits the cursor when the view is fully loaded and surfaces STACK_MOVE_STALE", async () => {
+    let body;
+    globalThis.fetch = function (url, opts) {
+      body = JSON.parse(opts.body);
+      return Promise.resolve(new Response(JSON.stringify({ error: "stale", code: "STACK_MOVE_STALE" }), { status: 409 }));
+    };
+    try {
+      await assert.rejects(la.moveStackMembers("proj", "s1", ["a"], "b", "after", null), (error) => error.code === "STACK_MOVE_STALE");
+      assert.equal("cursor" in body, false);
+    } finally {
+      globalThis.fetch = ORIGINAL_FETCH;
+    }
+  });
+});
+
 describe("createStack — mock fetch", () => {
   it("POST /api/asset-stacks with projectId, assetIds, and optional coverAssetId", async () => {
     let captured;
@@ -341,28 +380,6 @@ describe("removeAssetsFromStack — mock fetch", () => {
       const parsed = JSON.parse(captured.body);
       assert.equal(parsed.projectId, "p");
       assert.deepEqual(parsed.assetIds, ["x"]);
-    } finally {
-      globalThis.fetch = ORIGINAL_FETCH;
-    }
-  });
-});
-
-describe("reorderStack — mock fetch", () => {
-  it("PATCH /api/asset-stacks/{id}/order with projectId and assetIds", async () => {
-    let captured;
-    globalThis.fetch = function (url, opts) {
-      captured = { url, method: opts.method, body: opts.body };
-      return Promise.resolve(
-        new Response(JSON.stringify({ stack: { id: "s1", name: "S", count: 3 } }), { status: 200 }),
-      );
-    };
-    try {
-      await la.reorderStack("p", "s1", ["z", "y", "x"]);
-      assert.equal(captured.url, "/api/asset-stacks/s1/order");
-      assert.equal(captured.method, "PATCH");
-      const parsed = JSON.parse(captured.body);
-      assert.equal(parsed.projectId, "p");
-      assert.deepEqual(parsed.assetIds, ["z", "y", "x"]);
     } finally {
       globalThis.fetch = ORIGINAL_FETCH;
     }
@@ -557,56 +574,6 @@ describe("listStackMemberPaths — mock fetch", () => {
       assert.ok(/aborted/i.test(err.message));
     } finally {
       assert.equal(called, 0);
-      globalThis.fetch = ORIGINAL_FETCH;
-    }
-  });
-});
-
-describe("trashStack — mock fetch", () => {
-  it("enumerates members then calls moveAssetsToTrash (/api/assets/batch)", async () => {
-    let callCount = 0;
-    globalThis.fetch = function (url, opts) {
-      callCount++;
-      if (url.includes("/api/asset-stacks/")) {
-        return Promise.resolve(
-          new Response(
-            JSON.stringify({ assets: [{ id: "m1" }, { id: "m2" }], page: { nextCursor: null } }),
-            { status: 200 },
-          ),
-        );
-      }
-      assert.ok(url.includes("/api/assets/batch"));
-      const body = JSON.parse(opts.body);
-      assert.equal(body.action, "trash");
-      assert.deepEqual(body.assetIds, ["m1", "m2"]);
-      return Promise.resolve(
-        new Response(
-          JSON.stringify({ results: [{ id: "m1", ok: true }, { id: "m2", ok: true }] }),
-          { status: 200 },
-        ),
-      );
-    };
-    try {
-      const result = await la.trashStack("p", "s1");
-      assert.equal(callCount, 2);
-      assert.equal(result.total, 2);
-      assert.equal(result.succeeded, 2);
-      assert.equal(result.failed, 0);
-    } finally {
-      globalThis.fetch = ORIGINAL_FETCH;
-    }
-  });
-
-  it("returns empty outcome when stack has no members", async () => {
-    globalThis.fetch = function () {
-      return Promise.resolve(
-        new Response(JSON.stringify({ assets: [], page: { nextCursor: null } }), { status: 200 }),
-      );
-    };
-    try {
-      const result = await la.trashStack("p", "s1");
-      assert.deepEqual(result, { total: 0, succeeded: 0, failed: 0, failedIds: [], firstError: "" });
-    } finally {
       globalThis.fetch = ORIGINAL_FETCH;
     }
   });

@@ -2,10 +2,11 @@
 // in. A search/filter/project change resets it, so hidden selections can
 // never be targeted by Delete or batch actions; a same-view refresh keeps the
 // entries that are still visible and drops the ones that left. After a view
-// change the inspector lands on the view's first card (the design's implicit
-// single selection) — the ring sits on a VISIBLE card, never on a hidden one.
+// change the inspector lands on the view's first card (the app's own focus):
+// it is a VISIBLE card, never a hidden one, and it carries no ring until the
+// user picks it.
 export const name = "selection-scope";
-export const description = "multi-select -> search narrows: the ring lands on the visible needle card (hidden A/B gone) -> Delete+confirm trashes exactly that visible card -> project switch re-lands -> same-view refresh prunes an externally trashed member";
+export const description = "multi-select -> search narrows: the focus lands on the visible needle card without a ring (hidden A/B gone) -> Delete ignores it -> picked, Delete+confirm trashes exactly that visible card -> project switch re-lands -> same-view refresh prunes an externally trashed member";
 
 import { CHOOSE_PROJECT_SOURCE } from "./_shared.mjs";
 
@@ -77,6 +78,11 @@ function selectionScopeSource(config) {
     const plain = () => cards().filter((card) => !card.querySelector('.stack-mark'));
     const selectedIds = () => Array.from(document.querySelectorAll('.asset-card.asset-selected'))
       .map((card) => card.getAttribute('data-asset-id'));
+    // The card the app focused by itself: the inspector shows it, no ring does.
+    const appFocused = (id) => {
+      const state = window.__mosaLibrarySync.selection();
+      return selectedIds().length === 0 && state.keys.length === 0 && state.selected === id;
+    };
     function clickCard(card, modifiers = {}) {
       card.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, ...modifiers }));
     }
@@ -101,15 +107,14 @@ function selectionScopeSource(config) {
     typeSearch('needle');
     await waitFor(() => plain().length === 1
       && plain()[0].getAttribute('data-asset-id') === config.gammaId, 'search narrows to the needle card');
-    // The ring must sit on the one VISIBLE card — A/B stayed behind with the
-    // old view, exactly one implicit selection re-lands on the needle.
-    await waitFor(() => selectedIds().length === 1 && selectedIds()[0] === config.gammaId,
-      'selection re-lands on the visible needle card');
-    const searchLandedOnVisibleCard = selectedIds().length === 1 && selectedIds()[0] === config.gammaId;
+    // The focus must sit on the one VISIBLE card — A/B stayed behind with the
+    // old view — and carry no ring: the user has picked nothing here.
+    await waitFor(() => appFocused(config.gammaId), 'the focus re-lands on the visible needle card without a ring');
+    const searchLandedOnVisibleCard = appFocused(config.gammaId);
 
     // ── 2) Delete acts on the visible card only, never the hidden pair ──
-    // The re-landed ring is the app's own pick: Delete ignores it until the
-    // user picks the card (task 202), and the hidden pair is never touched.
+    // The re-landed focus is the app's own: Delete ignores it until the user
+    // picks the card (task 202), and the hidden pair is never touched.
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true }));
     await sleep(500);
     if (document.querySelector('[role="alertdialog"]') || plain().length !== 1) {
@@ -126,28 +131,23 @@ function selectionScopeSource(config) {
       && plain().length === 0, 'needle left the narrowed view');
     typeSearch('');
     await waitFor(() => plain().length === 2, 'clearing the search shows alpha+beta');
-    await waitFor(() => selectedIds().length === 1
-      && (selectedIds()[0] === config.alphaId || selectedIds()[0] === config.betaId),
-      'the surviving view holds a single visible ring');
-    const deleteHitOnlyTheVisibleCard = selectedIds().length === 1
-      && (selectedIds()[0] === config.alphaId || selectedIds()[0] === config.betaId);
-    const roundTripSingleRing = selectedIds().length === 1;
+    // Coming back restores the card the user had picked last in this view.
+    const betaPicked = () => selectedIds().length === 1 && selectedIds()[0] === config.betaId;
+    await waitFor(betaPicked, 'the surviving view holds the ring the user left there');
+    const deleteHitOnlyTheVisibleCard = Boolean(cardForId(config.alphaId)) && betaPicked();
+    const roundTripSingleRing = betaPicked();
 
     // ── 3) Project switch re-lands the selection on the new view ──
     await chooseProject('other');
     await waitFor(() => plain().length === 1
-      && selectedIds().length === 1
-      && selectedIds()[0] !== config.alphaId
-      && selectedIds()[0] !== config.betaId, 'other project re-lands on its own card');
-    const projectSwitchRelanded = selectedIds().length === 1
-      && selectedIds()[0] !== config.alphaId
-      && selectedIds()[0] !== config.betaId;
+      && appFocused(plain()[0].getAttribute('data-asset-id')), 'other project re-lands on its own card');
+    const projectSwitchRelanded = ![config.alphaId, config.betaId].includes(window.__mosaLibrarySync.selection().selected);
     await chooseProject('default');
     await waitFor(() => plain().length === 2, 'back on the default project');
 
     // ── 4) Same-view refresh: prunes exactly the member that left ──
     // A plain click normalizes the inspector, then a ctrl-click adds beta to
-    // the inspected alpha (the implicit selection, task 155).
+    // the picked alpha (task 155).
     clickCard(cardForId(config.alphaId));
     await waitFor(() => selectedIds().length === 1 && selectedIds()[0] === config.alphaId, 'alpha singly selected');
     clickCard(cardForId(config.betaId), { ctrlKey: true });

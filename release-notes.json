@@ -6,6 +6,82 @@
   },
   "releases": [
     {
+      "version": "0.3.22",
+      "date": "2026-12-22",
+      "zh": {
+        "new": [
+          "开放 Pinterest 连接：用企业账号授权后即可浏览自己的画板和 Pin，个人账号可在 Pinterest 设置中免费转为企业账号。",
+          "支持导入 JFIF、JPE 和 SVGZ 图像，以及以旧式 QuickTime 结构或压缩索引保存的 MOV 视频。",
+          "支持在应用内播放公开的 Pinterest 视频 Pin。",
+          "支持在 Pinterest 画板中用方向键选择 Pin、按回车查看，并在桌面版复制图片。",
+          "在右键菜单中标注复制文件、剪切、粘贴和移到回收站的快捷键。"
+        ],
+        "improved": [
+          "消除大型素材库在翻页、进入分组或堆叠、查看版本和生成历史，以及后台生成缩略图期间，图片加载和其他操作停顿的情况。",
+          "提升小尺寸 SVG 在卡片和预览中的清晰度，查看器直接显示矢量原图。",
+          "无法播放的视频在卡片上显示「无法预览」，不再显示为黑块。",
+          "显示 Pinterest 多图 Pin 的图片总数，画板各列高度更均衡，查看器打开和切换图片更快。",
+          "分组导出的文件名保留中文、表情等合法字符，名称过长时自动截短。",
+          "支持在未全部加载的大型堆叠中直接拖动调整顺序，排序菜单在堆叠内显示为「手动顺序」，其他窗口的改动会即时同步且不打断浏览位置。",
+          "绿框只标示已选中的素材，打开图库或列表刷新后不再自动出现在第一张素材上。"
+        ],
+        "fixed": [
+          "退出后立即重新打开应用时，不再提示素材库已被占用。",
+          "堆叠更换封面或素材移出当前视图后，批量操作只作用于已选中的素材。",
+          "收藏和待整理的数量与筛选不再把只打了评分的素材计入收藏或已整理。",
+          "带文档类型声明或较长前导注释的 SVG 可以正常导入。",
+          "只含音轨的 MP4 不再被当作视频导入。",
+          "WebM 和 MKV 视频显示尺寸与时长，替换视频后不再显示旧视频的封面和信息。",
+          "素材库路径含 # 等特殊字符时，视频不再被识别为图片；部分旧素材库中的图片与视频分类也已更正。",
+          "MCP 列表和搜索结果正确标记 HEIC、HEIF、TIFF 和 MKV 类型。",
+          "从搜索结果或筛选后的查看器使用「在素材库中显示」时，能定位到素材当前所在的堆叠。",
+          "桌面版取消导出后不再提示导出成功，后台导出完成前撤销按钮不再提前消失。",
+          "复制 Pinterest 图片后粘贴的是这张图片，不再粘贴之前剪切的素材；连续复制文件、文字和图片时保留最新一次。",
+          "列表前部插入新素材后，按住 Shift 选择范围的起点不再偏移。",
+          "清空选择后，详情栏的版本树正常显示。"
+        ],
+        "other": [
+          "改用 Apache License 2.0 开源许可，允许自由使用、修改和再分发，包括商业用途。"
+        ]
+      },
+      "en": {
+        "new": [
+          "Opened Pinterest connections: a business account shows its boards and Pins. Personal accounts can be converted for free in Pinterest settings.",
+          "Added import of JFIF, JPE and SVGZ images, and of MOV videos with the legacy QuickTime layout or a compressed index.",
+          "Added in-app playback of public Pinterest video Pins.",
+          "Added keyboard navigation in Pinterest boards: arrow keys select a Pin and Return opens it; the desktop app can also copy the image.",
+          "Added shortcut labels for Copy Files, Cut, Paste and Move to Trash in context menus."
+        ],
+        "improved": [
+          "Eliminated stalls in large libraries while paging, opening groups or stacks, viewing history and generating thumbnails in the background.",
+          "Sharpened small SVGs on cards and in previews; the viewer now shows the vector original.",
+          "Videos that cannot be played show “Preview unavailable” instead of a black tile.",
+          "Pinterest multi-image Pins show their image count, board columns are better balanced, and the viewer opens and switches images faster.",
+          "Group exports keep Chinese, emoji and other valid characters in file names and shorten overlong names.",
+          "Enabled drag reordering in large stacks before every page has loaded, with a Custom order entry in the sort menu and live sync across windows.",
+          "Limited the green outline to selected assets; it no longer appears on the first asset when the gallery opens."
+        ],
+        "fixed": [
+          "Reopening the app right after quitting no longer reports that the library is already open.",
+          "Batch actions now affect only the selected assets after a stack cover changes or assets leave the current view.",
+          "Favorites and Inbox counts and filters no longer treat assets that only have a rating as favorited or organized.",
+          "SVGs that start with a DOCTYPE declaration or a long leading comment now import correctly.",
+          "MP4 files that contain only audio are no longer imported as videos.",
+          "WebM and MKV videos now show dimensions and duration, and a replaced video no longer shows its old poster and details.",
+          "Videos are no longer treated as images when the library path contains characters such as #; affected libraries are corrected.",
+          "MCP lists and search results now label HEIC, HEIF, TIFF and MKV files correctly.",
+          "Show in Library from search results or a filtered viewer now finds the stack the asset is currently in.",
+          "Cancelling an export in the desktop app no longer reports success, and Undo stays available until a background export finishes.",
+          "Pasting after copying a Pinterest image pastes that image, and rapid copies keep the latest one.",
+          "Shift-selecting a range no longer starts from the wrong asset after new assets appear at the top.",
+          "The version tree no longer stays blank after the selection is cleared."
+        ],
+        "other": [
+          "Adopted the open-source Apache License 2.0, which permits free use, modification and redistribution, also commercially."
+        ]
+      }
+    },
+    {
       "version": "0.3.21",
       "date": "2026-12-12",
       "zh": {

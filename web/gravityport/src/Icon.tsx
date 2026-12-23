@@ -37,7 +37,6 @@ const glyphs: Record<string, ReactNode> = {
   user: <><circle cx="12" cy="8" r="3.5" /><path d="M5 20v-1a7 7 0 0 1 14 0v1" /></>,
   check: <path d="m5 12 4.5 4.5L19 7" />,
   enter: <path d="M19 5v8H5m5-5-5 5 5 5" />,
-  backspace: <><path d="M9 5h10a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H9l-6-7Z" /><path d="m11 9 6 6M11 15l6-6" /></>,
   tree: <><rect x="3" y="8" width="5" height="7" rx="1.3" /><rect x="16" y="3" width="5" height="7" rx="1.3" /><rect x="16" y="15" width="5" height="7" rx="1.3" /><path d="M8 11.5h4a2 2 0 0 0 2-2v-1a2 2 0 0 1 2-2M8 11.5h4a2 2 0 0 1 2 2v3a2 2 0 0 0 2 2" /></>,
   branch: <><circle cx="5" cy="5" r="2" /><circle cx="19" cy="5" r="2" /><circle cx="5" cy="19" r="2" /><path d="M5 7v10M7 17c8 0 12-2 12-10" /></>,
   list: <><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01" /></>,

@@ -2,6 +2,8 @@
 // bounded in-memory fetch behind write-clipboard-remote-image.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { registerClipboardIpc } from "../desktop/ipc/clipboard.mjs";
+import { makeFakeIpcMain } from "./helpers/fake-ipc-main.mjs";
 import { fetchRemoteImageBytes, remoteClipboardImageUrl } from "../desktop/remote-image-clipboard.mjs";
 
 const ok = (body, headers = {}, url = "") => {
@@ -42,4 +44,56 @@ test("refuses redirects off the CDN, non-images, HTTP errors and oversized bodie
   assert.equal(await code(async () => { throw new TypeError("offline"); }), "network");
   assert.equal(await code((url, init) => new Promise((_, reject) => init.signal.addEventListener("abort", () => reject(new Error("aborted")))), { timeoutMs: 20 }), "timeout");
   assert.equal(await code(async () => ok("x")), "ok");
+});
+
+// Use the real IPC handler and hold the older response, even after abort:
+// a fetch that already delivered its bytes can race the cancellation.
+function pendingImageCopy() {
+  const ipc = makeFakeIpcMain();
+  const writes = [];
+  const pending = [];
+  registerClipboardIpc({
+    ipcMain: ipc,
+    trustedRendererEvent: event => event.trusted,
+    remoteImageFetch: (_, { signal }) => new Promise(resolve => {
+      pending.push({ signal, finish: bytes => resolve(ok(bytes)) });
+    }),
+    nativeImage: { createFromBuffer: bytes => ({ id: bytes.toString(), isEmpty: () => false }) },
+    clipboard: {
+      writeImage: image => writes.push(image.id),
+      writeText: text => writes.push(text),
+    },
+    MAX_CLIPBOARD_TEXT_LENGTH: 100,
+  });
+  return {
+    copy: id => ipc.handlers.get("write-clipboard-remote-image")({ trusted: true }, `https://i.pinimg.com/${id}.jpg`),
+    text: trusted => ipc.handlers.get("write-clipboard-text")({ trusted }, "text"),
+    pending,
+    writes,
+  };
+}
+
+test("a slower first Pin cannot overwrite a newer image, even if fetch ignores abort", async () => {
+  const { copy, pending, writes } = pendingImageCopy();
+  const a = copy("A");
+  const b = copy("B");
+  pending[1].finish("B");
+  assert.equal((await b).ok, true);
+  pending[0].finish("A");
+  const stale = await a;
+  assert.deepEqual(writes, ["B"]);
+  assert.equal(stale.ok, false);
+  assert.equal(pending[0].signal.aborted, true);
+});
+
+test("only a trusted clipboard write can cancel a pending Pin download", async () => {
+  const { copy, text, pending, writes } = pendingImageCopy();
+  const a = copy("A");
+  await text(false);
+  assert.equal(pending[0].signal.aborted, false);
+  await text(true);
+  pending[0].finish("A");
+  await a;
+  assert.deepEqual(writes, ["text"]);
+  assert.equal(pending[0].signal.aborted, true);
 });

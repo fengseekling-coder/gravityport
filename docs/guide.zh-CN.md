@@ -4,11 +4,11 @@ GravityPort 是一个 AI 素材管理工具：把 ChatGPT、Gemini、Flow、Goog
 
 ## 许可与商用
 
-GravityPort 采用 [PolyForm Shield License 1.0.0](../LICENSE)，源码公开，但不是 OSI 认可的开源软件。
+GravityPort 是开源软件，采用 [Apache License 2.0](../LICENSE)。
 
-- 任何人都可以免费使用，包括工作中使用和接单使用。
-- 可以修改和转发；转发原版或修改版时，必须保留许可证条款和 Required Notice。
-- 不允许用 GravityPort 的代码做和它竞争的产品，包括改名或稍作修改后发布，免费提供也不行。拿不准时见 [商用说明](../COMMERCIAL-LICENSE.md)。
+- 任何人都可以免费使用，包括工作中使用、接单使用和其他商业用途。
+- 可以修改和再分发；分发原版或修改版时，须附上许可证和 [NOTICE](../NOTICE) 文件。
+- 许可证不授予 GravityPort 名称和图标的使用权，分发修改版须另起名称，见[商标说明](../README.zh-CN.md#商标)。
 
 ## 产品边界
 
@@ -190,7 +190,7 @@ Cowart 快照可提供画布说明与来源，但不保证具有完整生图 Pro
 
 ### 侧栏
 
-左侧栏从上到下是「所有素材」「Pinterest」「待整理」「收藏」「回收站」，各自显示数量；下方是两个可折叠的分组区：「智能分组」按来源自动汇总素材（ChatGPT、Gemini、Flow、Google AI Studio、即梦、Midjourney、Lovart、Pinterest、Codex、Grok、Cowart，只显示有素材的来源），「我的分组」是你自己建的分组，旁边的加号可以新建。侧栏的 Pinterest 入口标着「即将上线」：Pinterest 的接入正在等待官方审核，通过前不开放新的连接，点进去和「设置 → 连接」里的 Pinterest 卡片同样显示「即将上线」。开放后在系统浏览器里授权一次，即可浏览自己的画板和 Pin；内容只在本机实时显示，不会存进素材库。这个视图里画廊工具栏、检视器、拖放导入和快捷键都不可用；在 Pin 上右键可以在查看器中打开、在 Pinterest 打开、打开来源网页、复制图片或复制 Pin 链接；复制图片只放进剪贴板，不会存进素材库。想把 Pin 存进素材库，或之后拿去 AI 生成当参考图，在 Pinterest 网页上右键图片选「保存图片到 GravityPort」：保存的是原图，来源记为这张 Pin 的页面，出现在智能分组「Pinterest」里。
+左侧栏从上到下是「所有素材」「Pinterest」「待整理」「收藏」「回收站」，各自显示数量；下方是两个可折叠的分组区：「智能分组」按来源自动汇总素材（ChatGPT、Gemini、Flow、Google AI Studio、即梦、Midjourney、Lovart、Pinterest、Codex、Grok、Cowart，只显示有素材的来源），「我的分组」是你自己建的分组，旁边的加号可以新建。侧栏的 Pinterest 入口在未连接时标着「企业账号」：Pinterest 只允许读取企业账号的画板和 Pin，个人账号需先在 Pinterest 设置中免费转为企业账号（Pin 和关注者不变，也可随时转回），点进去的引导页和「设置 → 连接」里的 Pinterest 卡片都有「转换方法」链接。用企业账号在系统浏览器里授权一次，即可浏览自己的画板和 Pin；内容只在本机实时显示，不会存进素材库。这个视图里画廊工具栏、检视器、拖放导入和快捷键都不可用；在 Pin 上右键可以在查看器中打开、在 Pinterest 打开、打开来源网页、复制图片或复制 Pin 链接；复制图片只放进剪贴板，不会存进素材库。想把 Pin 存进素材库，或之后拿去 AI 生成当参考图，在 Pinterest 网页上右键图片选「保存图片到 GravityPort」：保存的是原图，来源记为这张 Pin 的页面，出现在智能分组「Pinterest」里。
 
 ### 画廊
 

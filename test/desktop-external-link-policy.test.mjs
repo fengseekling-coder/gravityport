@@ -6,11 +6,15 @@ import {
   openExternalLinkOutcome,
   truncateExternalLinkForDialog,
 } from "../desktop/open-external-link.mjs";
+import { isPinterestEmbedUrl, pinterestEmbedLink } from "../desktop/pinterest-embed.mjs";
 
 test("allowlisted destinations open without a dialog", () => {
   const allowed = [
     "https://www.pinterest.com/pin/123456/",
     "https://pinterest.com/pin/1/",
+    // The business account help page, in both interface languages.
+    "https://help.pinterest.com/zh-hans/business/article/get-a-business-account",
+    "https://help.pinterest.com/en/business/article/get-a-business-account",
     "https://gravityport.azhuilab.com/#download",
     "https://gravityport.azhuilab.com/releases/0.3.7",
     "https://github.com/fengseekling-coder/gravityport",
@@ -54,6 +58,10 @@ test("everything else http/https asks for confirmation, including http to allowl
     "https://platform.claude.com/docs",
     "https://platform.openai.com/docs",
     "https://aistudio.google.com/compare",
+    // Only the business account article is allowlisted on the help host.
+    "https://help.pinterest.com/en/business/article/something-else",
+    "https://help.pinterest.com/",
+    "https://help.pinterest.com/de/business/article/get-a-business-account",
   ];
   for (const url of confirmed) {
     const decision = externalLinkDecision(url);
@@ -197,4 +205,33 @@ test("openExternalLinkOutcome keeps its original protocol/length contract", () =
   assert.deepEqual(openExternalLinkOutcome("file:///etc/hosts"), { ok: false });
   assert.deepEqual(openExternalLinkOutcome(""), { ok: false });
   assert.deepEqual(openExternalLinkOutcome(`https://example.com/${"a".repeat(2100)}`), { ok: false });
+});
+
+test("a sub-frame may hold Pinterest's player page and nothing else", () => {
+  assert.equal(isPinterestEmbedUrl("https://assets.pinterest.com/ext/embed.html?id=1"), true);
+  for (const url of [
+    "", "about:blank", "not a url", undefined,
+    "http://assets.pinterest.com/ext/embed.html?id=1",
+    "https://assets.pinterest.com/ext/embed.html/x",
+    "https://assets.pinterest.com/js/pinit.js",
+    "https://assets.pinterest.com:8443/ext/embed.html",
+    "https://user@assets.pinterest.com/ext/embed.html",
+    "https://assets.pinterest.com.example/ext/embed.html",
+    "https://www.pinterest.com/ext/embed.html",
+    "http://127.0.0.1/ext/embed.html",
+  ]) assert.equal(isPinterestEmbedUrl(url), false, String(url));
+});
+
+test("only the player's Pinterest links leave for the browser, and only while it is there", () => {
+  const app = "http://127.0.0.1:1/";
+  const player = [app, "https://assets.pinterest.com/ext/embed.html?id=1"];
+  for (const url of ["https://www.pinterest.com/pin/1/", "https://www.pinterest.com/pin/1/repin/x/?guid=a", "https://www.pinterest.com/publisher/"]) {
+    assert.equal(pinterestEmbedLink(url, player), url);
+    assert.equal(pinterestEmbedLink(url, [app]), "", "no player in the window");
+  }
+  for (const url of [
+    "", "about:blank", "javascript:alert(1)", "file:///etc/hosts", "http://www.pinterest.com/pin/1/",
+    "https://user:pass@www.pinterest.com/pin/1/", "https://evil.pinterest.com.example/pin/1/",
+    "https://github.com/fengseekling-coder/gravityport", "https://gravityport.azhuilab.com/", "https://example.com/",
+  ]) assert.equal(pinterestEmbedLink(url, player), "", url);
 });

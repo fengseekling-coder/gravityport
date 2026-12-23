@@ -348,7 +348,10 @@ export function createStackUiFlowSource() {
   const memberA = plainCard();
   if (!memberA) throw new Error('stack member card missing');
 
-  // Cut a member and paste it into stack B via the stacks move endpoint.
+  // Pick a member (the one the app focused on entry is no target), cut it and
+  // paste it into stack B via the stacks move endpoint.
+  memberA.click();
+  await waitFor(() => memberA.classList.contains('asset-selected'), 'stack member picked');
   window.dispatchEvent(new KeyboardEvent('keydown', { key: 'x', ctrlKey: true, bubbles: true }));
   await waitFor(() => (document.querySelector('.toast')?.textContent || '').includes('已剪切'), 'cut acknowledged'); // REVERT-359
   document.querySelector('.toolbar-left button').click();

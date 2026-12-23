@@ -175,6 +175,12 @@ describe("paste-import / synthesized file names", () => {
     assert.equal(pasteDisplayName({ name: "image.png", type: "image/jpeg" }, 0, "zh", FIXED_NOW), `粘贴的图片 ${FIXED_STAMP}.jpg`);
   });
 
+  it("uses managed MIME types and never synthesizes BMP names", () => {
+    for (const [type, suffix] of [["image/bmp", ".png"], ["image/tiff", ".tif"], ["image/avif", ".avif"]]) {
+      assert.ok(pasteDisplayName({ name: "image.png", type }, 0, "zh", FIXED_NOW).endsWith(suffix));
+    }
+  });
+
   it("the English interface names them Pasted image", () => {
     assert.equal(pasteDisplayName({ name: "image.png", type: "image/png" }, 0, "en", FIXED_NOW), `Pasted image ${FIXED_STAMP}.png`);
     assert.equal(pasteDisplayName({ name: "image.png", type: "image/png" }, 2, "en", FIXED_NOW), `Pasted image ${FIXED_STAMP} 3.png`);

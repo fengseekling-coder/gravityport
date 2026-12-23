@@ -43,9 +43,15 @@ const PUBLISH_RETRY_DELAYS_MS = [100, 200, 300, 400];
 const PUBLISH_RETRY_ERROR_CODES = new Set(["EPERM", "EBUSY", "EACCES"]);
 
 export async function publishDerivativeFile(tempPath: string, finalPath: string): Promise<void> {
+  return withDerivativePublishRetry(() => rename(tempPath, finalPath));
+}
+
+// A poster can also publish with a synchronous rename inside a short SQLite
+// transaction. Wait between attempts outside that transaction.
+export async function withDerivativePublishRetry(publish: () => Promise<void> | void): Promise<void> {
   for (let attempt = 0; ; attempt += 1) {
     try {
-      await rename(tempPath, finalPath);
+      await publish();
       return;
     } catch (error) {
       const code = (error as NodeJS.ErrnoException | undefined)?.code;

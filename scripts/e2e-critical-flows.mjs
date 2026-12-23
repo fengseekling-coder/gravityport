@@ -13,7 +13,7 @@ import sharp from "sharp";
 import { launchDesktopGui } from "./desktop-gui-launcher.mjs";
 import { ensureElectronExecutablePath } from "./desktop-runtime-paths.mjs";
 import { createCriticalUiFlowSource, createTrashUiFlowSource, E2E_DROP_GROUP_NAME } from "./e2e-ui-flow.mjs";
-import { applyCiLikeEmulation, ciLikeConfig, clearActiveCiLikeFlow, formatCiLikeBanner, setActiveCiLikeFlow, writeCiLikeWindowBounds } from "./e2e-ci-like.mjs";
+import { applyCiLikeEmulation, ciLikeConfig, clearActiveCiLikeFlow, formatCiLikeBanner, setActiveCiLikeFlow, summarizeFlowAttempts, writeCiLikeWindowBounds } from "./e2e-ci-like.mjs";
 import { systemClipboardAllowed, systemClipboardPlan } from "./e2e-system-clipboard.mjs";
 import { signalProcessTree } from "./process-tree.mjs";
 import { libraryDigest, readLibraryId } from "../lib/library-identity.mjs";
@@ -159,9 +159,8 @@ await Promise.all([
 ]);
 
 let verdict = { ok: false, storage: "sqlite", flows: [], restartVerified: false, error: "incomplete" };
-// Task 461: every system-clipboard flow/step this machine skipped, reported
-// in the verdict so a green run never silently drops clipboard coverage.
-const skippedSystemClipboard = [];
+// Include both platform skips and individual clipboard steps in the verdict.
+const skippedFlows = [];
 let repeatVerdictFields = null;
 try {
   const flowsRun = [];
@@ -198,7 +197,7 @@ try {
   const pluginOutcome = await runPluginFlows();
   flowsRun.push(...pluginOutcome.ran);
 
-  if (!flowsRun.length) throw new Error(`MOSA_E2E_ONLY matched no flow: ${[...onlyFlows].join(",")}`);
+  if (!flowsRun.length && !skippedFlows.length) throw new Error(`MOSA_E2E_ONLY matched no flow: ${[...onlyFlows].join(",")}`);
   if (ciLike.repeat > 1) {
     console.log(`[e2e] repeat summary ${JSON.stringify(pluginOutcome.repeatSummary)}`);
     repeatVerdictFields = {
@@ -216,8 +215,8 @@ try {
     ok: true,
     storage: "sqlite",
     flows: flowsRun,
-    restartVerified: true,
-    skipped: skippedSystemClipboard,
+    restartVerified: flowsRun.length > 0,
+    skipped: skippedFlows,
     systemClipboard: systemClipboardGranted,
     ...(repeatVerdictFields || {}),
   };
@@ -229,7 +228,7 @@ try {
     flows: [],
     restartVerified: false,
     error: String(error?.message || error),
-    skipped: skippedSystemClipboard,
+    skipped: skippedFlows,
     systemClipboard: systemClipboardGranted,
     ...(repeatVerdictFields || {}),
   };
@@ -269,50 +268,38 @@ async function runPluginFlows() {
     const plan = systemClipboardPlan({ flow: flow.name, declared: flow.systemClipboard, allowed: systemClipboardGranted, explicitlyNamed: onlyFlows.has(flow.name) });
     if (plan === "skip") {
       console.log(`[e2e] flow ${flow.name} skipped: needs the real system clipboard (set MOSA_E2E_SYSTEM_CLIPBOARD=1 on CI only)`);
-      skippedSystemClipboard.push({ flow: flow.name, step: null, reason: "system-clipboard" });
+      skippedFlows.push({ flow: flow.name, step: null, reason: "system-clipboard" });
       continue;
     }
     if (plan === "refuse") {
       throw new Error(`E2E flow ${flow.name} needs the real system clipboard; it only runs with MOSA_E2E_SYSTEM_CLIPBOARD=1 (CI). Refusing to take over this machine's clipboard.`);
     }
-    if (ciLike.repeat === 1) {
-      console.log(`[e2e] flow ${flow.name}: ${flow.description || file}`);
-      const ctx = createFlowContext(flow.name);
-      setActiveCiLikeFlow({ flowName: flow.name, userDataDir: ctx.userDataDir });
-      try {
-        const summary = await flow.run(ctx);
-        if (summary !== undefined) console.log(`[e2e] flow ${flow.name} result ${JSON.stringify(summary)}`);
-      } catch (error) {
-        console.error(ctx.serverDiagnostics());
-        throw new Error(`E2E flow ${flow.name} failed: ${error?.message || error}`, { cause: error });
-      } finally {
-        clearActiveCiLikeFlow();
-      }
-      ran.push(flow.name);
-      continue;
-    }
-
-    let passed = 0;
+    const summaries = [];
     for (let attempt = 1; attempt <= ciLike.repeat; attempt += 1) {
-      console.log(`[e2e] flow ${flow.name} (${attempt}/${ciLike.repeat}): ${flow.description || file}`);
-      const ctx = createFlowContext(flow.name, { runTag: `flow-${flow.name}-r${attempt}` });
+      const repeating = ciLike.repeat > 1;
+      const label = repeating ? `${flow.name} (${attempt}/${ciLike.repeat})` : flow.name;
+      console.log(`[e2e] flow ${label}: ${flow.description || file}`);
+      const ctx = createFlowContext(flow.name, repeating ? { runTag: `flow-${flow.name}-r${attempt}` } : {});
       setActiveCiLikeFlow({ flowName: flow.name, userDataDir: ctx.userDataDir });
       try {
         const summary = await flow.run(ctx);
-        if (summary !== undefined) console.log(`[e2e] flow ${flow.name} (${attempt}/${ciLike.repeat}) result ${JSON.stringify(summary)}`);
-        passed += 1;
+        if (summary !== undefined) console.log(`[e2e] flow ${label} result ${JSON.stringify(summary)}`);
+        summaries.push(summary);
       } catch (error) {
         console.error(ctx.serverDiagnostics());
-        const wrapped = new Error(`E2E flow ${flow.name} (${attempt}/${ciLike.repeat}) failed: ${error?.message || error}`, { cause: error });
+        const wrapped = new Error(`E2E flow ${label} failed: ${error?.message || error}`, { cause: error });
+        if (!repeating) throw wrapped;
         console.error(wrapped.stack || wrapped.message);
-        repeatFailures.push(`${flow.name} (${attempt}/${ciLike.repeat}): ${error?.message || error}`);
+        repeatFailures.push(`${label}: ${error?.message || error}`);
       } finally {
         clearActiveCiLikeFlow();
       }
     }
-    repeatPassed[flow.name] = passed;
-    repeatSummary[flow.name] = `${passed}/${ciLike.repeat}`;
-    ran.push(flow.name);
+    const outcome = summarizeFlowAttempts(summaries, ciLike.repeat);
+    for (const reason of new Set(outcome.skips)) skippedFlows.push({ flow: flow.name, step: null, reason });
+    repeatPassed[flow.name] = outcome.passed;
+    repeatSummary[flow.name] = outcome.summary;
+    if (outcome.ran) ran.push(flow.name);
   }
   return { ran, repeatSummary, repeatPassed, repeatFailures };
 }
@@ -337,7 +324,7 @@ function createFlowContext(flowName, { runTag = `flow-${flowName}` } = {}) {
     systemClipboard: systemClipboardGranted,
     skipStep(label, reason) {
       console.log(`[e2e] flow ${flowName} step skipped (${reason}): ${label}`);
-      skippedSystemClipboard.push({ flow: flowName, step: label, reason });
+      skippedFlows.push({ flow: flowName, step: label, reason });
     },
     // Failure report for every server this flow started: whether it is still
     // running or how and when it exited, whether the flow itself stopped it,
@@ -433,7 +420,8 @@ function createFlowContext(flowName, { runTag = `flow-${flowName}` } = {}) {
     // E2E-only capability: `{ windowSize: [width, height] }` sizes the renderer
     // window (via MOSA_E2E_WEB_WINDOW_SIZE) for narrow-viewport flows; omitted
     // keeps the historical 1280x800.
-    async runInPage(server, source, { windowSize } = {}) {
+    // `pinterestPlayer` is the HTML the driver answers https://assets.pinterest.com with.
+    async runInPage(server, source, { windowSize, pinterestPlayer } = {}) {
       const sourceFile = join(root, `${runTag}-${++sourceCounter}.js`);
       await writeFile(sourceFile, source, "utf8");
       const env = {
@@ -442,6 +430,7 @@ function createFlowContext(flowName, { runTag = `flow-${flowName}` } = {}) {
         MOSA_E2E_WEB_USER_DATA: dirs.userDataDir,
         MOSA_E2E_WEB_SOURCE_FILE: sourceFile,
       };
+      if (pinterestPlayer !== undefined) env.MOSA_E2E_WEB_PINTEREST_PLAYER = pinterestPlayer;
       if (windowSize !== undefined) {
         if (!Array.isArray(windowSize) || windowSize.length !== 2
           || !windowSize.every((value) => Number.isInteger(value) && value > 0)) {

@@ -107,11 +107,27 @@ async function ingestJimengVideo(store, libraryDir, itemId) {
   return imported.asset;
 }
 
+test("a rating survives favorite toggles without affecting counts or organization", async (t) => {
+  const { store, sourcePath } = await makeStore(t);
+  const { id } = await plainAsset(store, sourcePath, "rated");
+  await store.updateMetadata("default", id, { rating: 3 });
+  for (const favorite of [false, true, false]) {
+    if ((await store.getAsset("default", id)).favorite !== favorite) await store.toggleFavorite("default", id);
+    assert.equal((await store.getAsset("default", id)).rating, 3);
+    assert.deepEqual((await store.listAssets({ projectId: "default", favorite: true })).map((a) => a.id), favorite ? [id] : []);
+    assert.equal((await store.listGroups("default")).favorites, Number(favorite));
+    assert.equal((await store.listNavigationStats("default")).favorites, Number(favorite));
+    assert.deepEqual(await unorganizedIds(store), favorite ? [] : [id]);
+  }
+  await store.createGroup({ projectId: "default", name: "Rated" });
+  await store.updateMetadata("default", id, { group: "Rated" });
+  assert.equal((await store.getGroupStats("default", "Rated")).favorites, 0);
+});
+
 test("each organized clause alone takes an asset out of Unorganized; none leaves it there", async (t) => {
   const { store, sourcePath } = await makeStore(t);
   const cases = {
     favorite: "favorite",
-    rated: "rated",
     grouped: "grouped",
     userTag: "userTag",
     curated: "curated",
@@ -126,7 +142,6 @@ test("each organized clause alone takes an asset out of Unorganized; none leaves
   const manualB = (await plainAsset(store, sourcePath, "manual-b")).id;
 
   await store.toggleFavorite("default", ids.favorite);
-  await store.updateMetadata("default", ids.rated, { rating: 3 });
   await store.createGroup({ projectId: "default", name: "Reviewed" });
   await store.updateMetadata("default", ids.grouped, { group: "Reviewed" });
   await store.updateMetadata("default", ids.userTag, { tags: ["mytag"] });

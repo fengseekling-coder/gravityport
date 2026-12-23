@@ -3,30 +3,24 @@
 // play their ORIGINAL media while the pointer rests on them.
 import { useEffect, useRef, useState } from "react"
 import Icon from "./Icon"
-import { needsImagePlaceholder } from "./original-display"
+import { isVideoUrl, needsImagePlaceholder } from "./original-display"
 
-// Videos never get a generated thumbnail (the app ships no frame extractor),
-// so their thumbnail_url falls back to the mp4 itself and an <img> shows a
-// broken icon. Let the browser paint an early frame of the video instead.
-// Task 413: the list mirrors VIDEO_EXTENSIONS in lib/library-location.mjs (the
-// single source; renderer code must not import lib/) — .mkv joined it there.
-const VIDEO_URL_PATTERN = /\.(?:mp4|m4v|mov|webm|mkv)(?:[?#].*)?$/i
-export function isVideoUrl(url: string | null | undefined): boolean {
-  return !!url && VIDEO_URL_PATTERN.test(url)
-}
+export { isVideoUrl }
 
 // Task 412: the delay keeps a quick sweep across a row of cards from loading
 // every original; a pressed pointer (drag, marquee) never triggers playback.
 const MOTION_HOVER_DELAY_MS = 150
 
-export function ThumbMedia({ src, motionSrc, motionKind, ...img }: {
+export function ThumbMedia({ src, motionSrc, motionKind, unavailableLabel, ...img }: {
   src: string
   motionSrc?: string
   motionKind?: "image" | "video"
+  unavailableLabel?: string
 } & React.ImgHTMLAttributes<HTMLImageElement>) {
   const mediaRef = useRef<HTMLImageElement | HTMLVideoElement | null>(null)
   const hoverTimer = useRef<number | null>(null)
   const motionImage = useRef<HTMLImageElement | null>(null)
+  const [failedVideo, setFailedVideo] = useState<string | null>(null)
   const [hovering, setHovering] = useState(false)
   const [motionLoaded, setMotionLoaded] = useState(false)
 
@@ -111,6 +105,7 @@ export function ThumbMedia({ src, motionSrc, motionKind, ...img }: {
         muted
         loop
         playsInline
+        onError={stopMotion}
         autoPlay
         preload="auto"
         aria-hidden="true"
@@ -121,7 +116,12 @@ export function ThumbMedia({ src, motionSrc, motionKind, ...img }: {
     : null
 
   if (isVideoUrl(src)) {
-    return <video ref={mediaRef as React.RefObject<HTMLVideoElement>} className={img.className} src={src.includes("#") ? src : `${src}#t=0.1`} muted playsInline preload="metadata" tabIndex={-1} aria-hidden="true" draggable={false} />
+    if (failedVideo === src) {
+      return <div className={img.className}>{unavailableLabel && <span className="video-unavailable">{unavailableLabel}</span>}</div>
+    }
+    return <video key={src} onError={() => setFailedVideo(src)} onLoadedMetadata={event => {
+      if (!event.currentTarget.videoWidth) setFailedVideo(src)
+    }} ref={mediaRef as React.RefObject<HTMLVideoElement>} className={img.className} src={src.includes("#") ? src : `${src}#t=0.1`} muted playsInline preload="metadata" tabIndex={-1} aria-hidden="true" draggable={false} />
   }
 
   // Undisplayable original standing in for a missing derivative (task 413):

@@ -293,7 +293,7 @@ export async function run(ctx) {
       await waitForUi(cdp, `Boolean(document.querySelector('.viewer-title')) && !document.querySelector('.workspace.preview-open')`, "inside the stack view");
       // The view load seats the app's implicit focus on the first member; the
       // "no user selection" scenario needs that settled before Esc.
-      await waitForUi(cdp, `document.querySelectorAll('.asset-card.asset-selected').length === 1`, "implicit focus seated");
+      await waitForUi(cdp, `Boolean(window.__mosaLibrarySync.selection().selected && document.querySelectorAll('.asset-card.asset-selected').length === 0)`, "implicit focus seated without a ring");
       await sleep(400);
       await pressEscape(cdp);
       await waitForUi(cdp, `!document.querySelector('.viewer-title')`, "Esc left the stack");
@@ -303,7 +303,7 @@ export async function run(ctx) {
       // elsewhere); select two members; Esc clears the batch and stays; Esc leaves.
       await waitForUi(cdp, `[...document.querySelectorAll('.asset-card')].some((el) => el.querySelector('.stack-mark'))`, "stack card back in the grid");
       await doubleClick(cdp, stackCardExpr, { label: "stack card for re-entry" });
-      await waitForUi(cdp, `Boolean(document.querySelector('.viewer-title')) && document.querySelectorAll('.asset-card.asset-selected').length === 1`, "back inside the stack, implicit focus seated");
+      await waitForUi(cdp, `Boolean(document.querySelector('.viewer-title') && window.__mosaLibrarySync.selection().selected && document.querySelectorAll('.asset-card.asset-selected').length === 0)`, "back inside the stack, implicit focus seated");
       await sleep(400);
       const memberIds = await cdp.evaluate(`[...document.querySelectorAll('.asset-card')].map((el) => el.getAttribute('data-asset-id')).filter(Boolean)`);
       if (memberIds.length < 2) throw new Error(`stack members visible: ${memberIds.length}`);

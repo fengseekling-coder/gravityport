@@ -9,6 +9,7 @@ import {
   applyCiLikeEmulation,
   ciLikeConfig,
   formatCiLikeBanner,
+  summarizeFlowAttempts,
   writeCiLikeWindowBounds,
 } from "../scripts/e2e-ci-like.mjs";
 
@@ -175,4 +176,21 @@ test("writeCiLikeWindowBounds writes exact {width:1008,height:689} within deskto
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("platform skips never count as successful HEVC runs", () => {
+  const reason = "Requires macOS HEVC decoding";
+  const skip = { skipped: reason };
+  for (const repeat of [1, 3]) {
+    assert.deepEqual(summarizeFlowAttempts(Array(repeat).fill(skip), repeat), {
+      passed: 0, summary: "skipped", skips: Array(repeat).fill(reason), ran: false,
+    });
+  }
+  assert.deepEqual(summarizeFlowAttempts([undefined, { played: true }, skip], 3), {
+    passed: 2, summary: "2/3 (1 skipped)", skips: [reason], ran: true,
+  });
+  // A thrown attempt is absent from the summaries and still counts against the total.
+  assert.deepEqual(summarizeFlowAttempts([undefined, { played: true }], 3), {
+    passed: 2, summary: "2/3", skips: [], ran: true,
+  });
 });

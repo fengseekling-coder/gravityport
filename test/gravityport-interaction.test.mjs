@@ -41,47 +41,47 @@ describe("selection unity", () => {
   before(() => { ({ logicalSelection, toggleModifierSelection, replaceSelection } = modules.selection); });
 
   it("falls back to the inspected asset when no multi-selection exists", () => {
-    assert.deepEqual(logicalSelection([], "a"), ["a"]);
-    assert.deepEqual(logicalSelection(["a", "b"], "a"), ["a", "b"]);
-    assert.deepEqual(logicalSelection([], ""), []);
+    assert.deepEqual(logicalSelection({ keys: [], focus: "a:a" }), ["a:a"]);
+    assert.deepEqual(logicalSelection({ keys: ["a:a", "a:b"], focus: "a:a" }), ["a:a", "a:b"]);
+    assert.deepEqual(logicalSelection({ keys: [], focus: "" }), []);
   });
 
   it("keeps ctrl/cmd selection and inspector focus in the same set", () => {
-    // Plain-selected A, then ctrl-click B: the modifier click re-targets the
+    // Automatically focused A, then ctrl-click B: the modifier click re-targets the
     // selection onto B and the inspector follows — the logical selection and
     // the highlighted cards can never drift apart.
-    let state = toggleModifierSelection([], "a", "b");
-    assert.deepEqual(state.selectedIds, ["b"]);
-    assert.equal(state.selected, "b");
-    assert.deepEqual(logicalSelection(state.selectedIds, state.selected), ["b"]);
+    let state = toggleModifierSelection([], "a:a", "a:b");
+    assert.deepEqual(state.keys, ["a:b"]);
+    assert.equal(state.focus, "a:b");
+    assert.deepEqual(logicalSelection(state), ["a:b"]);
 
     // Ctrl-clicking another card accumulates it.
-    state = toggleModifierSelection(["b"], "b", "a");
-    assert.deepEqual(state.selectedIds, ["b", "a"]);
-    assert.equal(state.selected, "a");
+    state = toggleModifierSelection(["a:b"], "a:b", "a:a");
+    assert.deepEqual(state.keys, ["a:b", "a:a"]);
+    assert.equal(state.focus, "a:a");
 
     // Ctrl-click B again removes it and moves the inspector to the survivor.
-    state = toggleModifierSelection(["a", "b"], "b", "b");
-    assert.deepEqual(state.selectedIds, ["a"]);
-    assert.equal(state.selected, "a");
+    state = toggleModifierSelection(["a:a", "a:b"], "a:b", "a:b");
+    assert.deepEqual(state.keys, ["a:a"]);
+    assert.equal(state.focus, "a:a");
 
     // Removing a non-inspected member keeps the inspector.
-    state = toggleModifierSelection(["a", "b"], "a", "b");
-    assert.deepEqual(state.selectedIds, ["a"]);
-    assert.equal(state.selected, "a");
+    state = toggleModifierSelection(["a:a", "a:b"], "a:a", "a:b");
+    assert.deepEqual(state.keys, ["a:a"]);
+    assert.equal(state.focus, "a:a");
 
     // Removing the last member clears the selection entirely.
-    state = toggleModifierSelection(["a"], "a", "a");
-    assert.deepEqual(state.selectedIds, []);
-    assert.equal(state.selected, "");
+    state = toggleModifierSelection(["a:a"], "a:a", "a:a");
+    assert.deepEqual(state.keys, []);
+    assert.equal(state.focus, "");
   });
 
   it("keeps the inspector inside a replaced (marquee / select-all) set", () => {
-    assert.equal(replaceSelection(["a", "b"], "a"), "a");
-    assert.equal(replaceSelection(["a", "b"], "z"), "a");
-    assert.equal(replaceSelection(["a", "b"], ""), "a");
-    assert.equal(replaceSelection([], "a"), "");
-    assert.equal(replaceSelection([], ""), "");
+    assert.equal(replaceSelection(["a:a", "a:b"], "a:a").focus, "a:a");
+    assert.equal(replaceSelection(["a:a", "a:b"], "a:z").focus, "a:a");
+    assert.equal(replaceSelection(["a:a", "a:b"], "").focus, "a:a");
+    assert.equal(replaceSelection([], "a:a").focus, "");
+    assert.equal(replaceSelection([], "").focus, "");
   });
 });
 
@@ -93,59 +93,174 @@ describe("explicit focus switch selection unity", () => {
     // Multi-select A/B, then the inspector moves to C (version row, related
     // recommendation, viewer arrow): the batch target becomes the visible C —
     // never the out-of-sight A/B.
-    const next = focusSelection(["a", "b"], "a", "c");
-    assert.deepEqual(next.selectedIds, []);
-    assert.equal(next.selected, "c");
-    assert.deepEqual(logicalSelection(next.selectedIds, next.selected), ["c"]);
+    const next = focusSelection(["a:a", "a:b"], "a:c");
+    assert.deepEqual(next.keys, []);
+    assert.equal(next.focus, "a:c");
+    assert.deepEqual(logicalSelection(next), ["a:c"]);
   });
 
   it("keeps the multi-selection when the focus stays inside it", () => {
     // Right-clicking a member of the selection refocuses the inspector while
     // the whole selection stays the batch target.
-    const next = focusSelection(["a", "b"], "a", "b");
-    assert.deepEqual(next.selectedIds, ["a", "b"]);
-    assert.equal(next.selected, "b");
+    const next = focusSelection(["a:a", "a:b"], "a:b");
+    assert.deepEqual(next.keys, ["a:a", "a:b"]);
+    assert.equal(next.focus, "a:b");
   });
 
   it("lands a single focus without inventing a set", () => {
-    const next = focusSelection([], "", "d");
-    assert.deepEqual(next.selectedIds, []);
-    assert.equal(next.selected, "d");
-    assert.deepEqual(logicalSelection(next.selectedIds, next.selected), ["d"]);
+    const next = focusSelection([], "a:d");
+    assert.deepEqual(next.keys, []);
+    assert.equal(next.focus, "a:d");
+    assert.deepEqual(logicalSelection(next), ["a:d"]);
   });
 });
 
-describe("selection pruning on same-view refresh", () => {
-  let pruneSelection;
-  before(() => { ({ pruneSelection } = modules.selection); });
+describe("stable selection across window replacements", () => {
+  let model;
+  before(() => { model = modules.selection; });
+  const cards = (...ids) => model.indexCards(ids.map(id => ({ id })), false);
+  const empty = { keys: [], focus: "" };
 
-  it("keeps entries that are still visible in the refreshed view", () => {
-    const valid = (id) => id === "a" || id === "c";
-    const pruned = pruneSelection(["a", "b", "c"], "a", valid);
-    assert.deepEqual(pruned.selectedIds, ["a", "c"]);
-    assert.equal(pruned.selected, "a");
-    assert.equal(pruned.changed, true);
+  it("keeps stack and asset identities distinct, including ids with colons", () => {
+    const card = { id: "x:y", stack: { id: "x:y" } };
+    assert.equal(model.keyOfCard(card, false), "s:x:y");
+    assert.equal(model.keyOfCard(card, true), "a:x:y");
+    assert.deepEqual(model.parseKey(model.assetKey("x:y")), { kind: "asset", id: "x:y" });
+    assert.deepEqual(model.parseKey(model.stackKey("x:y")), { kind: "stack", stackId: "x:y" });
+    assert.throws(() => model.parseKey("x:y"));
+    assert.deepEqual(model.splitSelectionStacks(["a:x", "s:x", "s:x"]), { plainIds: ["x"], stackIds: ["x"] });
   });
 
-  it("drops the inspector target when its asset left the view", () => {
-    const pruned = pruneSelection(["a"], "gone", (id) => id === "a");
-    assert.deepEqual(pruned.selectedIds, ["a"]);
-    assert.equal(pruned.selected, "", "the caller re-lands the inspector on a visible card");
-    assert.equal(pruned.changed, true);
+  it("drops previously loaded missing keys, including past-window rows, and keeps never-loaded keys", () => {
+    const state = { keys: ["a:a", "a:b", "a:d", "a:x", "a:y"], focus: "a:b" };
+    const result = model.pruneSelection(state, cards("a", "b", "c", "d"), cards("a", "c"));
+    assert.deepEqual(result, { keys: ["a:a", "a:x", "a:y"], focus: "a:a" });
+    assert.deepEqual(model.displaySelection(result, cards("a", "c")), { selected: "a", selectedIds: ["a"] });
+    assert.equal(model.sameSelection(state, result), false);
   });
 
-  it("reports no change when every entry survived", () => {
-    const pruned = pruneSelection(["a", "b"], "b", () => true);
-    assert.deepEqual(pruned.selectedIds, ["a", "b"]);
-    assert.equal(pruned.selected, "b");
-    assert.equal(pruned.changed, false);
+  it("a single target must be the loaded, displayed focus, even between renders", () => {
+    const index = cards("a", "c");
+    for (const keys of [[], ["a:b"]]) {
+      assert.deepEqual(model.normalizeSelection({ keys, focus: "a:b" }, index.idByKey, "a:b"), empty);
+    }
+    const state = { keys: ["a:a"], focus: "a:a" };
+    assert.deepEqual(model.normalizeSelection(state, index.idByKey, "a:c"), empty);
+    assert.deepEqual(model.operationKeys(state, index, "c", new Set()), []);
+    assert.deepEqual(model.operationKeys(state, index, "a", new Set()), ["a:a"]);
+    assert.deepEqual(model.operationKeys(state, index, "a", new Set(["a"])), []);
+    // The inspector may show the first card with nothing picked: not a target.
+    assert.deepEqual(model.operationKeys({ keys: [], focus: "" }, index, "a", new Set()), []);
+    assert.deepEqual(model.operationKeys({ keys: [], focus: "a:gone" }, index, "a", new Set()), []);
+    assert.deepEqual(model.pruneSelection({ keys: [], focus: "a:b" }, cards("b"), index), empty);
+    assert.deepEqual(model.pruneSelection({ keys: ["a:b", "a:z"], focus: "a:b" }, cards("b"), index), empty);
   });
 
-  it("handles an empty selection", () => {
-    const pruned = pruneSelection([], "", () => false);
-    assert.deepEqual(pruned.selectedIds, []);
-    assert.equal(pruned.selected, "");
-    assert.equal(pruned.changed, false);
+  it("neither rings nor targets a card the app focused by itself", () => {
+    const index = cards("a", "b");
+    const seated = { keys: [], focus: "a:a" };
+    // The inspector and the arrow keys still start from it.
+    assert.deepEqual(model.displaySelection(seated, index, "a:a"), { selected: "a", selectedIds: [] });
+    assert.deepEqual(model.pickedSelection(seated, "a:a"), empty);
+    assert.deepEqual(model.operationKeys(model.pickedSelection(seated, "a:a"), index, "a", new Set()), []);
+    // The same card once the user picked it, and a batch that starts with it.
+    assert.deepEqual(model.displaySelection(seated, index, ""), { selected: "a", selectedIds: ["a"] });
+    assert.equal(model.pickedSelection(seated, ""), seated);
+    const batch = { keys: ["a:a", "a:b"], focus: "a:a" };
+    assert.deepEqual(model.displaySelection(batch, index, "a:a"), { selected: "a", selectedIds: ["a", "b"] });
+    assert.deepEqual(model.operationKeys(model.pickedSelection(batch, "a:a"), index, "a", new Set()), batch.keys);
+    // Nothing focused at all is nothing picked.
+    assert.deepEqual(model.displaySelection(empty, index, ""), { selected: "", selectedIds: [] });
+  });
+
+  it("repairs focus inside a batch and allows a fully off-page batch without a hidden single target", () => {
+    const keys = ["a:b", "a:c", "a:d"];
+    const state = { keys, focus: "a:a" };
+    const index = cards("a", "c");
+    assert.deepEqual(model.normalizeSelection(state, index.idByKey, "a:a"), { keys, focus: "a:c" });
+    const offPage = model.normalizeSelection(state, cards("a").idByKey, "");
+    assert.deepEqual(offPage, { keys, focus: "" });
+    assert.deepEqual(model.operationKeys(offPage, cards("a"), "", new Set()), keys);
+    const pair = model.toggleModifierSelection(keys, "", "a:b");
+    const single = model.toggleModifierSelection(pair.keys, pair.focus, "a:c");
+    assert.deepEqual(model.normalizeSelection(single, cards("a").idByKey, single.focus), empty);
+  });
+
+  it("follows a changed stack cover without changing keys or expanding a newly folded asset", () => {
+    const stack = id => ({ id, stack: { id: "s" } });
+    const old = model.indexCards([stack("A"), { id: "B" }, { id: "D" }], false);
+    const next = model.indexCards([stack("B"), { id: "A" }, { id: "D" }], false);
+    const state = model.selectionFromCards(["A", "B", "D"], "A", old);
+    const pruned = model.pruneSelection(state, old, next);
+    assert.deepEqual(pruned, { keys: ["s:s", "a:D"], focus: "s:s" });
+    assert.deepEqual(model.displaySelection(pruned, next), { selected: "B", selectedIds: ["B", "D"] });
+    assert.deepEqual(model.pruneSelection({ keys: [], focus: "a:B" }, old, next), empty);
+    assert.deepEqual(model.pruneSelection({ keys: [], focus: "s:s" }, old, cards("A")), empty);
+    assert.equal(model.coverHints(pruned.keys, next, new Map([["s", "A"]])).s, "B");
+  });
+
+  it("restores a stack by key and never replaces a hidden last member with automatic focus", () => {
+    const opts = { fallback: "a", excluded: new Set() };
+    const old = cards("b");
+    const next = model.indexCards([{ id: "a" }, { id: "new", stack: { id: "s" } }], false);
+    const restore = { keys: [], focus: "s:s" };
+    assert.deepEqual(model.windowSelection(empty, old, next, { ...opts, restore }), { selection: restore, automatic: false });
+    assert.deepEqual(model.windowSelection(empty, old, next, opts), { selection: { keys: [], focus: "a:a" }, automatic: true });
+    const pair = { keys: ["a:b", "a:z"], focus: "a:b" };
+    assert.deepEqual(model.windowSelection(pair, old, next, opts), { selection: empty, automatic: false });
+  });
+
+  it("removes an already selected viewer pin even while its card stays loaded", () => {
+    const index = cards("a", "b");
+    const held = new Set(["a"]);
+    assert.deepEqual(model.pruneSelection({ keys: [], focus: "a:a" }, index, index, held), empty);
+    assert.deepEqual(model.pruneSelection({ keys: ["a:a", "a:b", "a:z"], focus: "a:a" }, index, index, held),
+      { keys: ["a:b", "a:z"], focus: "a:b" });
+  });
+  it("keeps the viewer's picture what it was when opened, and never takes a newer selection away", () => {
+    const loose = cards("a", "b");
+    const merged = model.indexCards([{ id: "a", stack: { id: "s" } }], false);
+    const calm = { held: false, busy: false, selection: empty, intent: 1 };
+    const own = { id: "a", key: "a:a", intent: 1, byApp: false };
+    const back = { key: "a:a", byApp: false };
+    const view = (pinned, previous, next, options) => model.viewerPicture("a", pinned, previous, next, { ...calm, ...options });
+    // A plain picture that became a stack's cover stays only itself, sync after sync.
+    assert.deepEqual(view(null, loose, merged), { pinned: own });
+    assert.deepEqual(view(own, merged, merged), { pinned: own });
+    assert.deepEqual(view(own, merged, loose), { pinned: null, restore: back });
+    // An unchanged card, stack or not, needs no pin; one stack never turns into another.
+    assert.deepEqual(view(null, merged, merged), { pinned: null });
+    const other = model.indexCards([{ id: "a", stack: { id: "t" } }], false);
+    assert.deepEqual(view(null, merged, other), { pinned: { ...own, key: "s:s" } });
+    // Held outside the view, then back: focused again unless the user picked something since.
+    const batch = { keys: ["a:a", "a:b"], focus: "a:a" };
+    assert.deepEqual(view(null, loose, loose, { held: true }), { pinned: own });
+    assert.deepEqual(view(null, loose, loose, { held: true, selection: batch }), { pinned: { ...own, intent: -1 } });
+    assert.deepEqual(view(own, loose, loose), { pinned: null, restore: back });
+    for (const since of [{ selection: { keys: [], focus: "a:b" } }, { busy: true }, { intent: 2 }]) {
+      assert.deepEqual(view(own, loose, loose, since), { pinned: own });
+    }
+    assert.deepEqual(view(own, loose, cards("b")), { pinned: null });
+    // Whose picture it was survives the round trip: one the app moved the viewer
+    // to comes back as the app's, one the user picked as the user's.
+    const seated = { selection: { keys: [], focus: "a:a" }, held: true };
+    assert.deepEqual(view(null, loose, loose, { ...seated, implicitFocus: "a:a" }), { pinned: { ...own, byApp: true } });
+    assert.deepEqual(view(null, loose, loose, { ...seated, implicitFocus: "" }), { pinned: own });
+    assert.deepEqual(view({ ...own, byApp: true }, loose, loose), { pinned: null, restore: { ...back, byApp: true } });
+  });
+
+  it("does not blacklist returned select-all rows, but excludes viewer-only pins and duplicate keys", () => {
+    assert.deepEqual(model.selectAllKeys(["a:back", "s:s", "s:s", "a:held"], new Set(["held"])), ["a:back", "s:s"]);
+  });
+
+  it("keeps surviving entries, re-lands a lone loaded focus and reports unchanged selections", () => {
+    const before = cards("a", "b", "c");
+    const next = cards("a", "c");
+    const state = { keys: ["a:a", "a:b", "a:c"], focus: "a:a" };
+    assert.deepEqual(model.pruneSelection(state, before, next), { keys: ["a:a", "a:c"], focus: "a:a" });
+    assert.deepEqual(model.pruneSelection({ keys: ["a:a"], focus: "a:gone" }, before, next), { keys: ["a:a"], focus: "a:a" });
+    assert.ok(model.sameSelection(state, model.pruneSelection(state, before, before)));
+    assert.deepEqual(model.pruneSelection(empty, before, next), empty);
   });
 });
 
@@ -506,6 +621,24 @@ describe("generation display resolution", () => {
 });
 
 describe("legacy feature parity helpers", () => {
+  it("preserves Unicode, spaces and punctuation in group manifest names", () => {
+    const { groupExportFilename } = modules.featureParity;
+    assert.equal(groupExportFilename("中文 分组・🎵-1.2"), "gravityport-group-中文 分组・🎵-1.2.json");
+    assert.equal(groupExportFilename('A<>:"/\\|?*\u0000\u001fB'), "gravityport-group-AB.json");
+    assert.equal(groupExportFilename("/"), "gravityport-group-group.json");
+  });
+
+  it("fits the whole manifest filename in 255 UTF-8 bytes without splitting a grapheme", () => {
+    const { groupExportFilename } = modules.featureParity;
+    const longName = groupExportFilename("图".repeat(80));
+    assert.ok(Buffer.byteLength(longName) <= 255, String(Buffer.byteLength(longName)));
+    assert.equal(longName, `gravityport-group-${"图".repeat(77)}.json`);
+    const full = groupExportFilename("图".repeat(76) + "🎵尾");
+    assert.equal(Buffer.byteLength(full), 255);
+    assert.equal(full, `gravityport-group-${"图".repeat(76)}🎵.json`);
+    assert.equal(groupExportFilename("图".repeat(75) + "👩‍🎨"), `gravityport-group-${"图".repeat(75)}.json`);
+  });
+
   it("group export removes local paths and media URLs without rewriting authored text", () => {
     const input = {
       id: "asset-1", prompt: "/Users/this-is-user-authored-text",

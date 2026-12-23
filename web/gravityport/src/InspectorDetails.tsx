@@ -23,12 +23,10 @@ export type InspectorDetailsProps = {
   project: string
   writeText: (text: string) => Promise<void>
   /** Copies one text of this asset read from its complete row
-   * (MosaAsset.complete), never from a card's prefix; `write` defaults to
-   * writeText. */
+   * (MosaAsset.complete), never from a card's prefix. */
   copyCompleteText: (
     pick: (full: MosaAsset) => string,
     notices: { done: string; empty: string; failed: string },
-    write?: (text: string) => Promise<void>,
   ) => Promise<void>
   headerLine: string
   trashReasonInfo: ReturnType<typeof trashReasonNotice>
@@ -36,7 +34,7 @@ export type InspectorDetailsProps = {
   tagsRowRef: React.RefObject<HTMLDivElement | null>
   tagsMeasureRef: React.RefObject<HTMLDivElement | null>
   setDetail: React.Dispatch<React.SetStateAction<boolean>>
-  setPreview: React.Dispatch<React.SetStateAction<boolean>>
+  openViewer: () => void
   /** The big-image viewer is open: the "open in viewer" link would only repeat it. */
   previewOpen: boolean
   toggleFavorite: () => Promise<void>
@@ -84,7 +82,7 @@ export function InspectorDetails(props: InspectorDetailsProps) {
   const {
     asset, language, tr, fillNamed, notify, notifyWithAction, project, writeText, copyCompleteText, headerLine,
     trashReasonInfo, sourceInfo, tagsRowRef, tagsMeasureRef,
-    setDetail, setPreview, previewOpen, toggleFavorite, applyAssetResponse,
+    setDetail, openViewer, previewOpen, toggleFavorite, applyAssetResponse,
     expandedTags, setExpandedTags, tagItems, collapsedTagCount, tagVendor, currentTags,
     addingTag, setAddingTag, tagDraft, setTagDraft, tagError, setTagError,
     promptVariant, setPromptVariant, promptEdit, setPromptEdit,
@@ -174,7 +172,7 @@ export function InspectorDetails(props: InspectorDetailsProps) {
           {/* 标题行固定在上面，下面这一段自己滚动（DESIGN.md「详情栏」）。 */}
           <div className="details-scroll">
           <div className="asset-summary">
-            <button className="summary-image" aria-label={tr("在查看器中打开")} onClick={() => setPreview(true)}>{asset.thumbnail_url ? <ThumbMedia src={asset.thumbnail_url} motionSrc={asset.mediaKind === "video" || asset.animated ? asset.image_url : undefined} motionKind={asset.mediaKind === "video" ? "video" : asset.animated ? "image" : undefined} alt="" /> : null}{(asset.mediaKind === "video" || asset.animated) && <VideoMark />}<Icon name="expand" /></button>
+            <button className="summary-image" aria-label={tr("在查看器中打开")} onClick={openViewer}>{asset.thumbnail_url ? <ThumbMedia src={asset.thumbnail_url} motionSrc={asset.mediaKind === "video" || asset.animated ? asset.image_url : undefined} motionKind={asset.mediaKind === "video" ? "video" : asset.animated ? "image" : undefined} alt="" /> : null}{(asset.mediaKind === "video" || asset.animated) && <VideoMark />}<Icon name="expand" /></button>
             <div className="asset-meta">
               <div className="asset-title">
                 <span className="asset-name" title={asset.name}>{asset.name}</span>
@@ -190,7 +188,7 @@ export function InspectorDetails(props: InspectorDetailsProps) {
               <span className="muted">{headerLine}</span>
               {trashReasonInfo && <span className="trash-reason">{tr(trashReasonInfo.text)}</span>}
               {/* UI 审查 11-16：已经在查看器里时不再显示「在查看器中打开」。 */}
-              {!previewOpen && <button className="summary-preview" onClick={() => setPreview(true)}>{tr("在查看器中打开")}<Icon name="right" size={12} /></button>}
+              {!previewOpen && <button className="summary-preview" onClick={openViewer}>{tr("在查看器中打开")}<Icon name="right" size={12} /></button>}
             </div>
           </div>
           <div className="asset-properties">
@@ -279,7 +277,7 @@ export function InspectorDetails(props: InspectorDetailsProps) {
                 onClick={async () => {
                   // 任务 359（TOAST-06i）：失败不能再报「已复制」。
                   try {
-                    try { await writeText(c) } catch { await navigator.clipboard?.writeText(c) }
+                    await writeText(c)
                     notify(fillNamed("已复制颜色 {color}", { color: c }))
                   } catch { notify("无法复制颜色") }
                 }}
@@ -408,8 +406,7 @@ export function InspectorDetails(props: InspectorDetailsProps) {
                 aria-label={tr("复制内容介绍")}
                 // 任务 359（TOAST-06g）：复制失败要有反馈，不再静默。
                 onClick={() => void copyCompleteText(full => full.introduction,
-                  { done: "已复制内容介绍", empty: "无法复制内容介绍", failed: "无法复制内容介绍" },
-                  async text => { try { await writeText(text) } catch { await navigator.clipboard?.writeText(text) } })}
+                  { done: "已复制内容介绍", empty: "无法复制内容介绍", failed: "无法复制内容介绍" })}
               >
                 <Icon name="copy" size={16} />
               </button>

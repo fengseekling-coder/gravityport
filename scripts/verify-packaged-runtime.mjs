@@ -14,6 +14,9 @@ import { LICENSES_DIR_NAME, verifyPackagedLicenses } from "./third-party-license
 const rootDir = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const NATIVE_BINARY_PATTERN = /\.(?:node|dylib|dll)$/iu;
 export const PACKAGED_MCP_SERVER = "mcp/server.mjs";
+// Started with `new Worker(new URL(...))`, which no import chain reaches: the
+// resident read worker (lib/sqlite-read-worker.mjs).
+export const PACKAGED_READ_WORKER_ENTRY = "lib/sqlite-read-worker-entry.mjs";
 const RELATIVE_IMPORT_PATTERN = /(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+)["'](\.{1,2}\/[^"']+)["']/gu;
 
 // `lipo -archs` names the Intel architecture "x86_64", while the packaging
@@ -40,11 +43,11 @@ function runLipoArchs(binaryPath) {
  * Every packaged module the bundled MCP server reaches through relative
  * imports. A missing one means AI clients would get a server that cannot start.
  */
-export function missingMcpServerModules(packagedPaths, readModule) {
+export function missingMcpServerModules(packagedPaths, readModule, entry = PACKAGED_MCP_SERVER) {
   const available = new Set(packagedPaths);
   const missing = [];
   const seen = new Set();
-  const pending = [PACKAGED_MCP_SERVER];
+  const pending = [entry];
   while (pending.length) {
     const path = pending.pop();
     if (seen.has(path)) continue;
@@ -232,6 +235,16 @@ export async function verifyPackagedRuntime({
   );
   if (missingMcpModules.length) {
     throw new Error(`Bundled MCP server is incomplete; missing from app.asar: ${missingMcpModules.join(", ")}`);
+  }
+  // Same walk from the read worker's entry. Without it the service still
+  // runs, every read on the service thread, so nothing else would notice.
+  const missingReadWorkerModules = missingMcpServerModules(
+    files.map(({ path }) => path),
+    (path) => extractFile(asarPath, join(...path.split("/"))).toString("utf8"),
+    PACKAGED_READ_WORKER_ENTRY,
+  );
+  if (missingReadWorkerModules.length) {
+    throw new Error(`Read worker is incomplete; missing from app.asar: ${missingReadWorkerModules.join(", ")}`);
   }
 
   const sourceIdentity = JSON.parse(await readFile(resolve(projectRoot, "web", "gravityport", "dist", "build-identity.json"), "utf8"));

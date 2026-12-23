@@ -24,8 +24,8 @@ export const DISCORD_INVITE_URL = "https://discord.gg/rArXAShSkQ"
 export const GITHUB_DISCUSSIONS_URL = "https://github.com/fengseekling-coder/gravityport/discussions"
 
 // Pinterest browsing (tasks 135/138/147). The sidebar row and Settings → 连接
-// are shown (the row says 即将上线 only while PINTEREST_CONNECT_OPEN is off); false hides
-// both while the view, the connection card, and the local token API stay.
+// are shown (the row carries a 企业账号 tag until an account is connected); false
+// hides both while the view, the connection card, and the local token API stay.
 export const PINTEREST_ENTRY = true
 
 export type SettingsDialogProps = {
@@ -72,7 +72,7 @@ export function SettingsDialog(props: SettingsDialogProps) {
     tr, notify, onPinterestStatus, checkForUpdates, downloadAndInstallUpdate, restartToUpdate,
     cancelUpdateDownload, openDownloadPage, changeLibraryLocation, openStorageLocation,
   } = props
-  // The Pinterest guide's 打开设置 lands on 连接, where the Pinterest card is
+  // The Pinterest guide's 打开设置 (shown when the authorization has to be reconnected) lands on 连接, where the Pinterest card is
   // the last one. Bring it into view; the cards above grow as their status
   // arrives, so keep it in view until the page settles or the user takes over
   // the scrolling. Done once per opening: coming back to 连接 later does not

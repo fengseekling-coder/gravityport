@@ -3,8 +3,8 @@
 // brightest-frame fallback, and the candidate seek-time schedule. The module
 // ships as TypeScript inside web/gravityport; it is compiled to a temp tree
 // with tsc (same approach as gravityport-release-notes-view.test.mjs) and
-// only its pure functions are exercised here — DOM-dependent extraction is
-// covered by the video-poster e2e flow.
+// exercised with a simulated video and canvas. Real decoding is covered
+// by the video-poster e2e flow.
 import { execFileSync } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -134,5 +134,65 @@ describe("posterSeekTimes", () => {
     assert.deepEqual(poster.posterSeekTimes(null), [0.5]);
     assert.deepEqual(poster.posterSeekTimes(Number.NaN), [0.5]);
     assert.deepEqual(poster.posterSeekTimes(0), [0.5]);
+  });
+});
+
+// Exercise the actual queue and canvas path without requiring a video codec.
+async function withFrame(t, metadata, run) {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "document");
+  const video = Object.assign(new EventTarget(), {
+    readyState: 1, videoWidth: 1920, videoHeight: 1080, duration: 5,
+    load() {}, removeAttribute() {}, ...metadata,
+  });
+  let time = 0;
+  Object.defineProperty(video, "currentTime", {
+    get: () => time,
+    set(value) { time = value; queueMicrotask(() => video.dispatchEvent(new Event("seeked"))); },
+  });
+  globalThis.document = {
+    createElement: (tag) => tag === "video" ? video : {
+      getContext: () => ({ drawImage() {}, getImageData: () => ({ data: halfBlackHalfColourFrame() }) }),
+      toBlob: (callback) => callback(new Blob(["frame"], { type: "image/webp" })),
+    },
+  };
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, "document", previous);
+    else delete globalThis.document;
+  });
+  const uploaded = Promise.withResolvers();
+  const queue = new poster.VideoPosterQueue(async (target, frame) => uploaded.resolve({ target, frame }));
+  t.after(() => queue.stop());
+  const target = { project_id: "default", id: "test", thumbnail_url: "/library/default/images/A%23%201.mkv?v=abc123456789", duration_seconds: null };
+  assert.equal(queue.enqueue(target), true);
+  await run(queue, target, await uploaded.promise);
+}
+
+it("an unversioned video never produces an upload", async () => {
+  assert.equal(await poster.extractVideoPoster("/images/A.mkv", null), null);
+});
+
+it("the queue captures the decoded version and retries a new version at the same path", async (t) => {
+  await withFrame(t, {}, async (queue, target, { frame }) => {
+    assert.equal(queue.enqueue({ ...target }), false);
+    assert.equal(queue.enqueue({ ...target, thumbnail_url: "/library/default/images/A%23%201.mkv?v=def123456789" }), true);
+    assert.equal(poster.posterParams(frame).get("contentVersion"), "abc123456789");
+  });
+});
+
+it("a decoded poster survives an overlong duration and out-of-range edge", async (t) => {
+  await withFrame(t, { duration: 604801, videoWidth: 65536 }, async (_queue, _target, { frame }) => {
+    assert.equal(await frame.blob.text(), "frame");
+    assert.equal(frame.duration, null);
+    assert.equal(frame.videoWidth, null);
+    assert.equal(frame.videoHeight, 1080);
+    assert.deepEqual(Object.fromEntries(poster.posterParams(frame)), { contentVersion: "abc123456789", videoHeight: "1080" });
+  });
+});
+
+it("poster metadata includes the largest valid duration and edge", async (t) => {
+  await withFrame(t, { duration: 604800, videoWidth: 65535 }, async (_queue, _target, { frame }) => {
+    assert.equal(frame.duration, 604800);
+    assert.equal(frame.videoWidth, 65535);
+    assert.equal(poster.posterParams(frame).get("duration"), "604800");
   });
 });

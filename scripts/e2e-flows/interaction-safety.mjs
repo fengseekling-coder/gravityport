@@ -177,7 +177,7 @@ function interactionSafetySource(config) {
 
     // ── 3) Selection unity ────────────────────────────────────────────────
     // The rings are the batch target. Plain click A, modifier-click B: the
-    // inspected A is the implicit selection, so both carry a ring (task 155).
+    // picked A stays in the selection, so both carry a ring (task 155).
     // Modifier-click A again drops it, and a menu trash removes exactly B.
     clickCard(cardA());
     await waitFor(() => rings().length === 1 && rings()[0].getAttribute('data-asset-id') === config.alphaId,
@@ -214,10 +214,9 @@ function interactionSafetySource(config) {
     // cards into the seeded stack. Escape first so the batch-favorite cleanup
     // cannot race the selection this segment builds.
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
-    // Clearing never shows a multi-ring again; the refresh the batch favorite
-    // triggered may legally re-land the design's implicit single ring on the
-    // first card, so the gate is "no batch selection left", not "zero rings".
-    await waitFor(() => rings().length <= 1, 'selection cleared before the cut round');
+    // The refresh the batch favorite triggered may move the app's own focus to
+    // the first card, but that never shows a ring.
+    await waitFor(() => rings().length === 0, 'selection cleared before the cut round');
     clickCard(cardA());
     await waitFor(() => rings().length === 1 && rings()[0].getAttribute('data-asset-id') === config.alphaId, 'one ring on A');
     clickCard(cardB(), { ctrlKey: true });

@@ -32,8 +32,9 @@ export async function run(ctx) {
       action: "favorite", projectId: "default", assetIds: ids.slice(0, 2), favorite: true,
     });
     // Cards render as 1:1 placeholders until the import backfill fills real
-    // dimensions; wait for it so the layout does not shift mid-measure.
-    const allDimsSettled = async () => {
+    // dimensions; wait for it so the layout does not shift mid-measure. The
+    // thumbnails come from the same queue and journal changes of their own.
+    const allDerivativesSettled = async () => {
       let cursor = "";
       let count = 0;
       do {
@@ -41,17 +42,17 @@ export async function run(ctx) {
           `/api/assets?project=default&view=gallery&limit=250${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`);
         for (const asset of data.assets || []) {
           const fields = asset.business_fields || {};
-          if (!(Number(fields.width) > 0 && Number(fields.height) > 0)) return false;
+          if (!(Number(fields.width) > 0 && Number(fields.height) > 0) || !asset.thumbnail_ready) return false;
           count += 1;
         }
         cursor = data.page?.nextCursor || "";
       } while (cursor);
       return count >= PLAIN_TOTAL;
     };
-    for (let i = 0; i < 120 && !(await allDimsSettled()); i += 1) {
+    for (let i = 0; i < 120 && !(await allDerivativesSettled()); i += 1) {
       await new Promise(resolve => setTimeout(resolve, 500)); /* e2e-sleep: polling the server-side dimension backfill, no page event to wait on */
     }
-    if (!(await allDimsSettled())) throw new Error("import dimension backfill never settled");
+    if (!(await allDerivativesSettled())) throw new Error("import derivative backfill never settled");
 
     const result = await ctx.runInPage(server, pageSource({ fixturePath }), { windowSize: [1440, 940] });
     if (result?.failed) throw new Error(`view return failed: ${JSON.stringify(result)}`);
@@ -140,6 +141,25 @@ function pageSource({ fixturePath }) {
       if (Math.abs(grid().scrollTop - target) <= 2) break;
     }
     await settle('mid scroll');
+    // A view left while a change is still being merged is not kept as it is:
+    // the app reads its pages again on return, by design. This flow is about
+    // the kept view, so leave only once the library has gone quiet and the app
+    // has taken in all of it. Nothing below awaits before the click away.
+    const syncIdle = () => {
+      const stats = window.__mosaLibrarySync.stats();
+      return !stats.inFlight && !stats.settleWaiting && !stats.pendingRerun && !stats.pendingAfterPause && !stats.paused;
+    };
+    let quietRevision = null, quietSince = 0;
+    await waitFor(async () => {
+      const current = await revision();
+      const synced = syncIdle() && window.__mosaLibrarySync.baseline() === current;
+      if (!synced || current !== quietRevision) {
+        quietRevision = synced ? current : null;
+        quietSince = Date.now();
+        return false;
+      }
+      return Date.now() - quietSince >= 1500;
+    }, 'library quiet and synced before leaving', 90000);
     const before = measure();
     if (!(before.scrollTop > 500) || !before.anchorId) throw new Error('not scrolled into the middle: ' + JSON.stringify(before));
     // Two cards below the viewport (mounted: the gallery mounts everything

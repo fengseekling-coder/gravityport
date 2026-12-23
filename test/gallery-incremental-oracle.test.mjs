@@ -33,6 +33,7 @@ const ORACLE_SOURCE = "web-chatgpt";
 
 let api;
 let syncFactory;
+let reconcile;
 let tempRoot;
 // The compiled mosa-api fetches relative paths (same-origin in the browser);
 // in Node every request must carry the runtime base explicitly.
@@ -63,6 +64,7 @@ before(async () => {
   ], { stdio: "pipe" });
   api = await import(join(outDir, "mosa-api.js"));
   syncFactory = (await import(join(outDir, "library-sync.js"))).createLibrarySync;
+  reconcile = await import(join(outDir, "gallery-reconcile.js"));
 });
 
 after(async () => {
@@ -112,6 +114,8 @@ function makeClient(syncFactory, id, view) {
         for (let index = 0; index < count; index += 1) {
           const page = await api.fetchAssetPage(clientAssetQuery(client), {
             ...(client.nextCursor ? { cursor: client.nextCursor } : {}),
+            // A2: small pages put the cursor boundary inside the stack.
+            ...(client.view.pageLimit ? { limit: client.view.pageLimit } : {}),
           });
           if (first) client.pageTotal = page.total;
           first = false;
@@ -273,7 +277,23 @@ async function verifyClient(runtime, client, label) {
   if (client.view.scope === "favorite" || client.view.scope === "trash") {
     const nav = await (await fetch(`${runtime.url}/api/navigation?project=default`)).json();
     const navCount = client.view.scope === "favorite" ? nav.navigation.favorites : nav.navigation.trash;
-    assert.equal(client.pageTotal, navCount, `${label}: view total disagrees with the sidebar count`);
+    if (client.view.scope === "trash") {
+      assert.equal(client.pageTotal, navCount, `${label}: view total disagrees with the sidebar count`);
+    } else {
+      // The sidebar counts favorite assets; the favorites gallery collapses
+      // stacks, so two favorites in one stack are one node there. The sidebar
+      // must match the flat favorite list, and the view can only be smaller.
+      const flat = [];
+      let cursor;
+      for (let guard = 0; guard < 60; guard += 1) {
+        const page = await (await fetch(`${runtime.url}/api/assets?project=default&favorite=1&limit=250${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`)).json();
+        for (const asset of page.assets || []) flat.push(asset.id);
+        cursor = page.page?.nextCursor;
+        if (!cursor) break;
+      }
+      assert.equal(navCount, flat.length, `${label}: sidebar favorites disagree with the favorite assets`);
+      assert.ok(client.pageTotal <= navCount, `${label}: favorites view total ${client.pageTotal} exceeds the sidebar count ${navCount}`);
+    }
   }
 }
 
@@ -348,6 +368,9 @@ async function runOracle(seed) {
     for (let i = 0; i < 20; i += 1) seedIds.push(await newAsset());
     const stackA = (await post("/api/asset-stacks", { projectId: "default", assetIds: [seedIds[0], seedIds[1], seedIds[2]] })).stack.id;
     const stackB = (await post("/api/asset-stacks", { projectId: "default", assetIds: [seedIds[3], seedIds[4]] })).stack.id;
+    // A2: a larger stack whose manual-order clients load two cards a page, so
+    // moves cross the cursor boundary.
+    const stackC = (await post("/api/asset-stacks", { projectId: "default", assetIds: seedIds.slice(8, 14) })).stack.id;
     await post("/api/groups", { projectId: "default", name: "Oracle组" });
     await post("/api/assets/batch", { projectId: "default", action: "group", assetIds: [seedIds[5], seedIds[6], seedIds[7]], group: "Oracle组" });
 
@@ -358,6 +381,8 @@ async function runOracle(seed) {
       makeClient(syncFactory, "trash", { scope: "trash" }),
       makeClient(syncFactory, "group", { groupName: "Oracle组" }),
       makeClient(syncFactory, "stackA", { stackId: stackA, sort: "newest" }),
+      makeClient(syncFactory, "stackA-manual", { stackId: stackA, sort: "manual", pageLimit: 2 }),
+      makeClient(syncFactory, "stackC-manual", { stackId: stackC, sort: "manual", pageLimit: 2 }),
       makeClient(syncFactory, "search", { query: "asset" }),
       makeClient(syncFactory, "name-sort", { sort: "name" }),
       makeClient(syncFactory, "source", { source: ORACLE_SOURCE }),
@@ -443,8 +468,56 @@ async function runOracle(seed) {
         await patch(`/api/asset-stacks/${stackId}/order`, { projectId: "default", assetIds: [...members.slice(1), members[0]] });
         return "reorder";
       },
+      // A2: a manual-order client drags a block of its loaded cards onto
+      // another loaded card, exactly as App.runReorderDrop does — one
+      // relative move with the client's cursor, then the local echo of the
+      // answer (only when the sync has not merged that revision yet).
       async () => {
-        const keep = new Set([stackA, stackB]); // a stack client watches these
+        const movers = clients.filter(entry => !entry.viewGone && entry.view.sort === "manual" && entry.cards.length >= 2);
+        if (!movers.length) return "client-move-skip";
+        const client = pick(movers);
+        const ids = client.cards.map(card => card.id);
+        const size = Math.min(ids.length - 1, 1 + Math.floor(random() * 2));
+        const start = Math.floor(random() * (ids.length - size + 1));
+        const block = ids.slice(start, start + size);
+        const anchor = pick(ids.filter(id => !block.includes(id)));
+        // A cross-page selection drags members that were never loaded too
+        // (review-1 M1): the cursor must not step over them.
+        if (client.nextCursor && random() < 0.4) {
+          const members = (await json(`/api/asset-stacks/${encodeURIComponent(client.view.stackId)}/assets?project=default&sort=manual&limit=250`)).assets.map(a => a.id);
+          const unloaded = members.filter(id => !ids.includes(id));
+          if (unloaded.length) block.push(pick(unloaded));
+        }
+        const placement = random() < 0.5 ? "before" : "after";
+        const cursorAtRequest = client.nextCursor;
+        const moved = await post(`/api/asset-stacks/${encodeURIComponent(client.view.stackId)}/move`, {
+          projectId: "default", assetIds: block, anchorId: anchor, placement,
+          ...(cursorAtRequest ? { cursor: cursorAtRequest } : {}),
+        });
+        const baseline = client.controller.getBaseline();
+        if (baseline == null || baseline < moved.revision) {
+          const echoed = reconcile.applyStackPositions(client.cards, moved.positions, moved.afterCursorIds);
+          if (echoed) {
+            client.cards = echoed;
+            client.loadedCardIds = echoed.map(card => card.id);
+          }
+          if (moved.nextCursor && client.nextCursor === cursorAtRequest) client.nextCursor = moved.nextCursor;
+        }
+        return "client-move";
+      },
+      // A2: someone else (another window, the MCP) moves members of a
+      // watched stack; no client cursor rides along.
+      async () => {
+        const target = pick([stackA, stackC]);
+        const members = (await json(`/api/asset-stacks/${target}/assets?project=default&sort=manual&limit=250`)).assets.map(a => a.id);
+        if (members.length < 2) return "move-skip";
+        const block = [pick(members)];
+        const anchor = pick(members.filter(id => id !== block[0]));
+        await post(`/api/asset-stacks/${target}/move`, { projectId: "default", assetIds: block, anchorId: anchor, placement: random() < 0.5 ? "before" : "after" });
+        return "move";
+      },
+      async () => {
+        const keep = new Set([stackA, stackB, stackC]); // a stack client watches these
         const dissolvable = (await stackIds()).filter(id => !keep.has(id));
         if (!dissolvable.length) return "dissolve-skip";
         await del(`/api/asset-stacks/${pick(dissolvable)}`, { projectId: "default" });
@@ -493,7 +566,7 @@ async function runOracle(seed) {
     const BENIGN_OP_CODES = new Set([
       "ASSET_ALREADY_STACKED", "STACK_ORDER_MISMATCH", "STACK_NEEDS_MULTIPLE_ASSETS",
       "STACK_NOT_FOUND", "ASSET_NOT_FOUND", "GROUP_ALREADY_EXISTS", "GROUP_NAME_REQUIRED",
-      "ASSET_NOT_IN_STACK", "STACK_COVER_NOT_MEMBER",
+      "ASSET_NOT_IN_STACK", "STACK_COVER_NOT_MEMBER", "STACK_MOVE_STALE",
     ]);
     const runMutation = async () => {
       for (let attempt = 0; attempt < 3; attempt += 1) {

@@ -135,6 +135,8 @@ try {
   assertPackagedWindowChrome(restartRenderer);
   await verifyPersistedAsset(activeLaunch.origin, importedAssetId, renderer.clientToken);
   await verifyPackagedNavigation(activeLaunch.origin, renderer.clientToken);
+  await verifyPackagedReadWorker(activeLaunch.origin, renderer.clientToken, importedAssetId);
+  console.log("PACKAGED_READ_WORKER_PASS");
   const mcpConfig = await readPackagedMcpConfig(activeLaunch.origin, activeLaunch.cdpPort);
   await stopChild(activeLaunch.child);
   activeLaunch = null;
@@ -494,6 +496,25 @@ async function verifyPackagedNavigation(origin, clientToken) {
   const navigation = (await response.json()).navigation;
   if (!(Number(navigation?.total) >= 1)) {
     throw new Error(`Packaged navigation counts are missing the imported asset: ${JSON.stringify(navigation)}`);
+  }
+}
+
+// The resident read worker (lib/sqlite-read-worker-entry.mjs) has to load
+// from inside app.asar with the packaged better-sqlite3. Reads fall back to
+// the service thread silently when it cannot, so check the read-path header:
+// a worker that failed to start would answer "main".
+async function verifyPackagedReadWorker(origin, clientToken, importedAssetId) {
+  for (const path of ["/api/assets?project=default&limit=20", "/api/groups?project=default"]) {
+    const response = await fetch(`${origin}${path}`, { headers: { "x-mosa-client-token": clientToken } });
+    if (!response.ok) throw new Error(`Packaged read ${path} failed (${response.status}).`);
+    const readPath = response.headers.get("x-gravityport-read-path");
+    if (readPath !== "worker") {
+      throw new Error(`Packaged read ${path} was not served by the read worker (read path: ${readPath || "missing"}).`);
+    }
+    const body = await response.json();
+    if (path.startsWith("/api/assets") && !body.assets?.some((asset) => asset.id === importedAssetId)) {
+      throw new Error(`Packaged read worker page is missing the imported asset ${importedAssetId}.`);
+    }
   }
 }
 

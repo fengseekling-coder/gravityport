@@ -4,8 +4,9 @@
 // is gone. A stack plus a plain card dropped on a plain card builds a new
 // stack with that card as cover. Undo rebuilds every dragged stack with its
 // old members, order, cover and name. A stack dropped on itself does nothing.
+// When the list changes under a still pointer, the release stacks nothing.
 export const name = "stack-merge-drag";
-export const description = "stack merge: stack onto stack (members appended, name + cover kept, source gone) + undo rebuilds it -> stack + plain card onto a plain card makes a new stack + undo -> stack onto itself is inert";
+export const description = "stack merge: stack onto stack (members appended, name + cover kept, source gone) + undo rebuilds it -> stack + plain card onto a plain card makes a new stack + undo -> stack onto itself is inert -> a card that slid under the still pointer is not a target";
 
 export async function run(ctx) {
   await ctx.prepare();
@@ -101,7 +102,7 @@ function pageSource(config) {
     // Press the source card, walk to the target card and release on where it
     // sits at that moment (re-read until two reads agree). Returns the cards
     // that showed the drop highlight just before release.
-    async function drag(fromId, toId) {
+    async function drag(fromId, toId, beforeRelease) {
       await waitForGalleryStable();
       const fromEl = cardFor(fromId);
       const from = centerOf(fromEl);
@@ -127,6 +128,7 @@ function pageSource(config) {
       // give a slow runner time before reading it (a self drop never gets one).
       if (!self) await waitFor(() => cardFor(toId)?.classList.contains('card-drop-target'), 'drop highlight on the target', 3000).catch(() => null);
       const highlighted = Array.from(document.querySelectorAll('.asset-card.card-drop-target')).map((card) => card.getAttribute('data-asset-id'));
+      if (beforeRelease) await beforeRelease(to);
       window.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, pointerId: DRAG_ID, clientX: to.x, clientY: to.y }));
       fromEl.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
       return highlighted;
@@ -209,6 +211,36 @@ function pageSource(config) {
       const after = JSON.stringify((await stacks()).map((s) => s.id).sort());
       if (before !== after) throw new Error('stacks changed: ' + before + ' -> ' + after);
       return true;
+    });
+
+    await step('a card that slid under the still pointer is not a target', async () => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      const order = Array.from(document.querySelectorAll('.asset-grid .asset-card')).map((card) => card.getAttribute('data-asset-id'));
+      const [dragged, leaving, aimed] = order;
+      if (order.length < 4 || leaving !== config.target) throw new Error('unexpected order: ' + JSON.stringify(order));
+      const before = JSON.stringify(await stacks());
+      const lit = () => Array.from(document.querySelectorAll('.asset-card.card-drop-target')).map((card) => card.getAttribute('data-asset-id'));
+      let under = '';
+      let aimedAt = [];
+      await select([dragged]);
+      await drag(dragged, aimed, async (at) => {
+        aimedAt = lit();
+        const response = await fetch('/api/assets/batch', {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ projectId: 'default', action: 'trash', assetIds: [leaving] }),
+        });
+        if (!response.ok) throw new Error('trash -> ' + response.status);
+        under = await waitFor(() => {
+          const id = document.elementFromPoint(at.x, at.y)?.closest('.asset-card')?.getAttribute('data-asset-id');
+          return id && id !== aimed && !cardFor(leaving) ? id : '';
+        }, 'another card under the pointer');
+        await waitForGalleryStable();
+      });
+      await waitFor(() => (document.querySelector('.toast')?.textContent || '').includes('目标素材已变化，请重新拖动。'), 'the retry toast ' + JSON.stringify({ order, aimedAt, under }));
+      if (!same(aimedAt, [aimed])) throw new Error('target highlight: ' + JSON.stringify(aimedAt));
+      const after = JSON.stringify(await stacks());
+      if (before !== after) throw new Error('stacks changed: ' + before + ' -> ' + after);
+      return { aimed, under };
     });
 
     return { steps, failedSteps };

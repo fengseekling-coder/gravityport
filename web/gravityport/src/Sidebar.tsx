@@ -6,7 +6,6 @@ import Icon from "./Icon"
 import ToolbarSelect from "./ToolbarSelect"
 import { SMART_SOURCE_GROUPS } from "./tag-display"
 import { PINTEREST_ENTRY } from "./SettingsDialog"
-import { PINTEREST_CONNECT_OPEN } from "./use-pinterest-connection"
 import { LEARNING_LIBRARY_ENTRY } from "./learning-library-entry"
 import type { MosaNavigation } from "./mosa-api"
 
@@ -17,7 +16,7 @@ export type SidebarProps = {
   switchProject: (next: string) => void
   active: string
   goTo: (partial: Partial<{ active: string; stackId: string; stackName: string; query: string; sortOrder: string; assetType: string }>, options?: { replace?: boolean }) => void
-  setSelectedIds: React.Dispatch<React.SetStateAction<string[]>>
+  clearSelection: () => void
   cardDropSide: { kind: "group"; name: string } | { kind: "ungrouped" } | { kind: "learning-library"; id: string } | null
   navigation: MosaNavigation | null
   expandedSections: boolean[]
@@ -37,11 +36,13 @@ export type SidebarProps = {
   // A remote announcement notice (batch 2026-12-11b): sits at the top of the
   // fixed footer, above the update-ready line and the settings button.
   announcementNotice: React.ReactNode
+  /** The Pinterest row's 企业账号 tag: shown while no account is connected. */
+  pinterestBusinessTag: boolean
 }
 
 export function Sidebar(props: SidebarProps) {
   const {
-    tr, projects, project, switchProject, active, goTo, setSelectedIds, cardDropSide,
+    tr, projects, project, switchProject, active, goTo, clearSelection, cardDropSide,
     navigation, expandedSections, setExpandedSections, createNamedGroup, createLearningLibrary,
     updateReadyLine, restartPending, restartToUpdate, installationId, setSettings,
     preview, settings, importDroppedFiles, openGroupMenu, openLearningLibraryMenu,
@@ -76,7 +77,7 @@ export function Sidebar(props: SidebarProps) {
                   {...(label === "待整理" ? { "data-drop-ungroup": "" } : {})}
                   onClick={() => {
                     goTo({ active: label, stackId: "", stackName: "" })
-                    setSelectedIds([])
+                    clearSelection()
                   }}
                 >
                   {label === "Pinterest" ? <span className="brand-icon" aria-hidden="true" /> : <Icon
@@ -88,10 +89,9 @@ export function Sidebar(props: SidebarProps) {
                     {label === "所有素材"
                       ? navigation?.total ?? 0
                       : label === "Pinterest"
-                        // The count slot says 即将上线 while first connections are
-                        // closed (even once a connected account's boards have
-                        // loaded) and stays empty while they are open.
-                        ? (PINTEREST_CONNECT_OPEN ? null : <span className="nav-soon">{tr("即将上线")}</span>)
+                        // The count slot carries the 企业账号 tag until an account
+                        // is connected, and stays empty after.
+                        ? (props.pinterestBusinessTag ? <span className="nav-tag">{tr("企业账号")}</span> : null)
                         : label === "待整理"
                           ? navigation?.unorganized ?? 0
                           : label === "收藏"
@@ -139,7 +139,7 @@ export function Sidebar(props: SidebarProps) {
                   aria-label={tr(g.name)}
                   aria-current={active === g.id ? "page" : undefined}
                   {...(g.id.startsWith("group:") ? { "data-drop-group": g.name } : {})}
-                  onClick={() => { goTo({ active: g.id, stackId: "", stackName: "" }); setSelectedIds([]) }}
+                  onClick={() => { goTo({ active: g.id, stackId: "", stackName: "" }); clearSelection() }}
                   onContextMenu={event => {
                     if (section !== 1) return
                     event.preventDefault()
@@ -193,7 +193,7 @@ export function Sidebar(props: SidebarProps) {
                     aria-label={tr(library.name)}
                     aria-current={active === `learn:${library.id}` ? "page" : undefined}
                     data-drop-learning-library={library.id}
-                    onClick={() => { goTo({ active: `learn:${library.id}`, stackId: "", stackName: "" }); setSelectedIds([]) }}
+                    onClick={() => { goTo({ active: `learn:${library.id}`, stackId: "", stackName: "" }); clearSelection() }}
                     onContextMenu={event => {
                       event.preventDefault()
                       openLearningLibraryMenu(library.id, library.name, event.clientX, event.clientY)

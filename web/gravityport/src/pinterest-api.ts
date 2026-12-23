@@ -29,6 +29,15 @@ export type PinterestBoard = {
   cover_url: string;
 };
 
+/** A Pin video address the server let through (0 = unknown dimension or duration). */
+export type PinterestPinVideo = {
+  url: string;
+  kind: "mp4" | "hls";
+  width: number;
+  height: number;
+  duration_ms: number;
+};
+
 export type PinterestPin = {
   id: string;
   title: string;
@@ -38,9 +47,18 @@ export type PinterestPin = {
   board_id: string;
   created_at: string;
   media_type: string;
+  /** Total images in a multiple_images Pin. Only its lead image is delivered. */
+  image_count?: number;
+  /** What the Pin shows first: a video for video and multiple_videos Pins, and for multiple_mixed Pins that open on a video. */
+  lead_media_type: "image" | "video";
+  /** Still of the lead item (a video's cover for a video lead). */
   image: { url: string; width: number; height: number } | null;
   thumbnail: { url: string; width: number; height: number } | null;
+  /** Playable address of the Pin's video, when Pinterest provides one. */
+  video: PinterestPinVideo | null;
   video_cover_url: string;
+  /** The Pin this one was saved from; "" for an original. */
+  source_pin_id: string;
 };
 
 export type PinterestPage<T> = {
@@ -397,7 +415,7 @@ export function pinterestErrorMessage(error: unknown): string {
   const messages: Record<string, string> = {
     PINTEREST_NOT_CONNECTED: "尚未连接 Pinterest",
     PINTEREST_RECONNECT_REQUIRED: "Pinterest 授权已失效。请重新连接。",
-    PINTEREST_ACCESS_DENIED: "Pinterest 未允许读取此账号的内容。",
+    PINTEREST_ACCESS_DENIED: "Pinterest 未允许读取此账号。个人账号需先转为企业账号。",
     PINTEREST_RATE_LIMITED: "Pinterest 请求过于频繁，请稍后重试。",
     PINTEREST_PORT_MISMATCH: "无法连接 Pinterest。本机服务所用的端口已被占用。",
     PINTEREST_UNAVAILABLE: "无法连接 Pinterest。连接服务暂不可用，请稍后重试。",
@@ -444,6 +462,43 @@ function normalizeBoard(item: unknown): PinterestBoard {
   };
 }
 
+/** A positive finite number, else 0. */
+function finiteDimension(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+/**
+ * Structural checks only. Which hosts may serve a Pin video is decided by the
+ * server's allowlist and enforced by CSP media-src; the renderer does not
+ * repeat the host rule.
+ */
+function normalizePinVideo(value: unknown): PinterestPinVideo | null {
+  if (!value || typeof value !== "object") return null;
+  const obj = value as Record<string, unknown>;
+  if (typeof obj.url !== "string" || !obj.url) return null;
+  return {
+    url: obj.url,
+    kind: obj.kind === "hls" ? "hls" : "mp4",
+    width: finiteDimension(obj.width),
+    height: finiteDimension(obj.height),
+    duration_ms: finiteDimension(obj.duration_ms),
+  };
+}
+
+/** The Pin shows a video first (its grid card carries the video badge). */
+export function isPinterestVideoPin(pin: PinterestPin): boolean {
+  return pin.lead_media_type === "video";
+}
+
+/**
+ * The Pin menu offers 复制图片: the desktop clipboard bridge is there
+ * (`hasRemoteClipboard`), the Pin shows an image first (a video Pin's still
+ * is only its cover) and it has a still to copy.
+ */
+export function canCopyPinterestImage(pin: PinterestPin, hasRemoteClipboard: boolean): boolean {
+  return hasRemoteClipboard && !isPinterestVideoPin(pin) && Boolean(pin.image?.url || pin.thumbnail?.url);
+}
+
 function normalizePin(item: unknown): PinterestPin {
   const obj = item && typeof item === "object" ? (item as Record<string, unknown>) : {};
   const image = obj.image && typeof obj.image === "object" ? (obj.image as Record<string, unknown>) : null;
@@ -458,6 +513,9 @@ function normalizePin(item: unknown): PinterestPin {
     board_id: String(obj.board_id || ""),
     created_at: String(obj.created_at || ""),
     media_type: String(obj.media_type || ""),
+    ...(obj.media_type === "multiple_images" && typeof obj.image_count === "number" && Number.isSafeInteger(obj.image_count)
+      ? { image_count: obj.image_count } : {}),
+    lead_media_type: obj.lead_media_type === "video" ? "video" : "image",
     image: image
       ? {
           url: String(image.url || ""),
@@ -472,6 +530,8 @@ function normalizePin(item: unknown): PinterestPin {
           height: Number(thumbnail.height || 0),
         }
       : null,
+    video: normalizePinVideo(obj.video),
     video_cover_url: String(obj.video_cover_url || ""),
+    source_pin_id: String(obj.source_pin_id || ""),
   };
 }

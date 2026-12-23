@@ -45,6 +45,7 @@ import { createAnnouncementService, readQaAnnouncementsFixture } from "./announc
 import { ensureInstallationId, prepareAnonymousUsage } from "./anonymous-usage.mjs";
 import { acknowledgeRenameNotice, evaluateRenameNoticeState } from "./rename-notice.mjs";
 import { openExternalLinkByPolicy } from "./open-external-link.mjs";
+import { isPinterestEmbedUrl, pinterestEmbedLink } from "./pinterest-embed.mjs";
 import { clipboardImageTarget } from "./clipboard-image-path.mjs";
 import { disableSpellcheckDownloads } from "./spellcheck-policy.mjs";
 import { writeClipboardFiles } from "./clipboard-files.mjs";
@@ -93,6 +94,7 @@ import { createAiSettingsStore } from "./ai/settings-store.mjs";
 import { settlePendingOldLibraryCleanup } from "./library-relocation-cleanup.mjs";
 import { createLibraryVolumeWatch } from "./library-volume-watch.mjs";
 import { registerMiscIpc } from "./ipc/misc.mjs";
+import { observeExportDownloads } from "./export-downloads.mjs";
 import { registerAnnouncementIpc } from "./ipc/announcements.mjs";
 import { macosUpdateInstallPromise, registerUpdateIpc, windowsUpdateInstallPromise } from "./ipc/updates.mjs";
 import { createMosaDesktopStartupHandoff } from "../lib/runtime-handoff.mjs";
@@ -1164,6 +1166,7 @@ async function createMainWindow() {
   });
   const windowRef = mainWindow;
 
+  observeExportDownloads(windowRef.webContents, verifiedServiceOrigin);
   console.info(`[MOSA] preload-path=${preloadPath}`);
   mainWindow.webContents.once("preload-error", (_event, attemptedPath, error) => {
     console.error(`[MOSA] preload-error path=${attemptedPath} ${error?.stack || error}`);
@@ -1232,7 +1235,17 @@ async function createMainWindow() {
     if (!mainWindow || mainWindow.isDestroyed()) return;
     mainWindow.webContents.send("window-full-screen-change", false);
   });
-  mainWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  // No page ever gets a window of its own. The embedded Pinterest player's links
+  // (the Pin, its publisher, Save) go to the system browser.
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    const frameUrls = windowRef.webContents.mainFrame.framesInSubtree.map((frame) => frame.url);
+    const link = pinterestEmbedLink(url, frameUrls);
+    if (link) {
+      Promise.resolve(screenGuard.openExternal(link))
+        .catch((error) => console.warn(`[MOSA] unable to open Pinterest link: ${error?.message || error}`));
+    }
+    return { action: "deny" };
+  });
 
   buildMenu();
   registerIPC();
@@ -1253,6 +1266,10 @@ async function createMainWindow() {
   };
   windowRef.webContents.on("will-navigate", blockForeignNavigation);
   windowRef.webContents.on("will-redirect", blockForeignNavigation);
+  // will-navigate covers the main frame only: a sub-frame may hold the Pinterest player and nothing else.
+  windowRef.webContents.on("will-frame-navigate", (event) => {
+    if (!event.isMainFrame && !isPinterestEmbedUrl(event.url)) event.preventDefault();
+  });
   // Task 311: the URL fragment no longer carries the client credential. The
   // renderer pulls it through electronAPI.getClientToken() before its first
   // request; the main process only answers on the verified service origin.

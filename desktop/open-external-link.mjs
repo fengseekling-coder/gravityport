@@ -44,6 +44,16 @@ const EXTERNAL_LINK_ALLOWLIST = [
     hosts: ["www.pinterest.com", "pinterest.com"],
   },
   {
+    // The Pinterest help page on switching to a business account (the 转换方法
+    // link beside the business account note), one path per interface language.
+    hosts: ["help.pinterest.com"],
+    pathPrefix: "/zh-hans/business/article/get-a-business-account",
+  },
+  {
+    hosts: ["help.pinterest.com"],
+    pathPrefix: "/en/business/article/get-a-business-account",
+  },
+  {
     // The official GravityPort site (download page, release notes).
     hosts: ["gravityport.azhuilab.com"],
   },

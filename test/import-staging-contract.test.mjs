@@ -256,7 +256,8 @@ test("preload surface and Electron security boundaries stay narrowly approved", 
   assert.match(main, /contextIsolation: true/, "contextIsolation must remain");
   assert.match(main, /nodeIntegration: false/, "nodeIntegration must remain disabled");
   assert.match(main, /sandbox: true/, "sandbox must remain enabled");
-  assert.match(main, /setWindowOpenHandler\(\(\) => \(\{ action: "deny" \}\)/, "window open handler must stay deny");
+  assert.match(main, /setWindowOpenHandler\([\s\S]*?return \{ action: "deny" \};\n  \}\);/, "window open handler must stay deny");
+  assert.doesNotMatch(main, /action: "allow"/, "no in-app window may be allowed");
 });
 
 // ── runtime integration: trust boundary and cleanup ──────────────────────────

@@ -156,3 +156,14 @@ export function getActiveCiLikeFlow() {
     userDataDir: activeCiLikeFlow.lastWindowBoundsDir || activeCiLikeFlow.userDataDir,
   };
 }
+
+// A plugin may finish without exercising its scenario (e.g. HEVC outside
+// macOS). Undefined is a normal successful return. Throws are recorded by
+// the runner and never appear in summaries.
+export function summarizeFlowAttempts(summaries, repeat) {
+  const skips = summaries.filter((result) => result?.skipped).map((result) => String(result.skipped));
+  const passed = summaries.length - skips.length;
+  const summary = skips.length === repeat ? "skipped"
+    : `${passed}/${repeat}${skips.length ? ` (${skips.length} skipped)` : ""}`;
+  return { passed, summary, skips, ran: skips.length !== repeat };
+}
